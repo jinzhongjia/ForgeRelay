@@ -1,0 +1,460 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "../env";
+import type { HubContext, SocketTransport } from "./context";
+import { doSql } from "../db/sql";
+import { migrate } from "../db/schema";
+import { ingest, type IngestInput, type IngestResult } from "./ingest";
+import { replayReceipt } from "./process";
+import { runDue, nextAlarmAt } from "./scheduler";
+import { simulate } from "./simulate";
+import { createGitHubClient } from "../github/client";
+import { createWorkersAiClassifier, type WorkersAiLike } from "../ai/classifier";
+import {
+  authenticateDaemon,
+  createEnrollmentToken,
+  handleDaemonDelete,
+  handleDaemonPatch,
+  handleEnroll,
+} from "../daemons/enrollment";
+import {
+  cancelQueuedRun,
+  revokeDaemon,
+  setDaemonExecute,
+  setDaemonMaxConcurrent,
+} from "../daemons/admin";
+import { acceptSession, closeSession, handleFrame } from "../daemons/session";
+import { createDispatcher } from "../daemons/dispatcher";
+import { handleMcp } from "../executions/mcp";
+import { handlePanel } from "../panel/router";
+import type { PanelDeps, PanelServices } from "../panel/services";
+
+// The single HubDO (design §2): SQLite storage, one Alarm driving all timers
+// (§6), hibernatable WebSockets tagged by daemonId. Every entry point ends by
+// re-arming the alarm; errors are logged (never with secrets) and never leave
+// the alarm unset — the Worker's */10 cron + reconcile() is the backstop.
+
+interface SocketAttachment {
+  daemonId: string;
+  generation: number;
+}
+
+const SENSITIVE_KEY = /secret|token|authorization|private|pepper|credential|password|api[_-]?key/i;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function redactFields(fields?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (fields === undefined) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (!SENSITIVE_KEY.test(key)) out[key] = value;
+  }
+  return out;
+}
+
+/** Accept a PEM pasted with literal "\n" escapes (common with secret stores). */
+function normalizePem(pem: string | undefined): string {
+  const value = pem ?? "";
+  return value.includes("\\n") ? value.replace(/\\n/g, "\n") : value;
+}
+
+export class HubDO extends DurableObject<Env> {
+  private readonly hub: HubContext;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+
+    const sql = doSql(ctx.storage);
+    const sockets: SocketTransport = {
+      send: (daemonId, frame) => {
+        let list: WebSocket[];
+        try {
+          list = this.ctx.getWebSockets(daemonId);
+        } catch {
+          return false;
+        }
+        // Newest socket first; older (superseded) sockets are closed on
+        // upgrade, but stay as a fallback if the newest send throws.
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          try {
+            list[i]!.send(frame);
+            return true;
+          } catch {
+            // Try the next socket.
+          }
+        }
+        return false;
+      },
+      close: (daemonId, code, reason) => {
+        let list: WebSocket[];
+        try {
+          list = this.ctx.getWebSockets(daemonId);
+        } catch {
+          return;
+        }
+        for (const ws of list) {
+          try {
+            ws.close(code, reason);
+          } catch {
+            // Already closed.
+          }
+        }
+      },
+      connected: (daemonId) => {
+        let list: WebSocket[];
+        try {
+          list = this.ctx.getWebSockets(daemonId);
+        } catch {
+          return undefined;
+        }
+        if (list.length === 0) return undefined;
+        const newest = list[list.length - 1]!;
+        const attachment = this.attachmentFor(newest);
+        if (attachment === null || attachment.daemonId !== daemonId) {
+          return { generation: 0 };
+        }
+        return { generation: attachment.generation };
+      },
+    };
+
+    const ai: WorkersAiLike =
+      env.AI !== undefined && env.AI !== null
+        ? (env.AI as unknown as WorkersAiLike)
+        : {
+            run: () => Promise.reject(new Error("Workers AI binding unavailable")),
+          };
+
+    this.hub = {
+      sql,
+      now: () => Date.now(),
+      uuid: () => crypto.randomUUID(),
+      randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+      secrets: {
+        webhookSecret: env.WEBHOOK_SECRET ?? "",
+        pepper: env.PEPPER ?? "",
+        completionSecret: env.COMPLETION_SECRET ?? "",
+        appId: env.GITHUB_APP_ID ?? "",
+        appPrivateKeyPem: normalizePem(env.GITHUB_APP_PRIVATE_KEY),
+      },
+      publicUrl: (env.PUBLIC_URL ?? "").replace(/\/+$/, ""),
+      github: createGitHubClient({
+        appId: env.GITHUB_APP_ID ?? "",
+        privateKeyPem: normalizePem(env.GITHUB_APP_PRIVATE_KEY),
+        // Empty GITHUB_API_BASE (the wrangler.jsonc var default) means the
+        // real api.github.com; a non-empty value (local dev / tests) wins.
+        apiBase: env.GITHUB_API_BASE ? env.GITHUB_API_BASE : undefined,
+        sql,
+        pepper: env.PEPPER ?? "",
+        now: () => Date.now(),
+      }),
+      classifier: createWorkersAiClassifier({ ai, model: env.AI_MODEL ?? "" }),
+      sockets,
+      dispatcher: createDispatcher(),
+      log: (level, event, fields) => {
+        try {
+          console.log(JSON.stringify({ level, event, ...redactFields(fields) }));
+        } catch {
+          console.log(`${level} ${event}`);
+        }
+      },
+    };
+
+    ctx.blockConcurrencyWhile(async () => {
+      try {
+        migrate(sql);
+      } catch (error) {
+        this.hub.log("error", "hub.migrate_failed", { error: errorMessage(error) });
+      }
+      await this.armAlarm();
+    });
+  }
+
+  // -- RPC entry points (called from the Worker via stub) ---------------------
+
+  async ingest(v: IngestInput): Promise<IngestResult> {
+    try {
+      const result = ingest(this.hub, v);
+      return result;
+    } catch (error) {
+      this.hub.log("error", "hub.ingest_failed", { error: errorMessage(error) });
+      // Propagate: the Worker answers 500 so GitHub marks the delivery failed
+      // and reconciliation (§6) redelivers it. Nothing was committed.
+      throw error;
+    } finally {
+      await this.armAlarm();
+    }
+  }
+
+  async reconcile(): Promise<void> {
+    try {
+      const now = this.hub.now();
+      this.hub.sql.run(
+        "INSERT INTO meta (key, value) VALUES ('next_reconcile_at', ?) " +
+          "ON CONFLICT(key) DO NOTHING",
+        String(now),
+      );
+    } catch (error) {
+      this.hub.log("error", "hub.reconcile_failed", { error: errorMessage(error) });
+    } finally {
+      await this.armAlarm();
+    }
+  }
+
+  // -- HTTP / WebSocket entry point -------------------------------------------
+
+  async fetch(request: Request): Promise<Response> {
+    try {
+      const response = await this.route(request);
+      return response;
+    } catch (error) {
+      this.hub.log("error", "hub.fetch_failed", {
+        path: safePath(request),
+        error: errorMessage(error),
+      });
+      return Response.json({ error: "internal_error" }, { status: 500 });
+    } finally {
+      await this.armAlarm();
+    }
+  }
+
+  private async route(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    // Daemon WebSocket upgrade.
+    if (path === "/api/daemons/socket") {
+      const upgrade = (request.headers.get("Upgrade") ?? "").toLowerCase();
+      if (upgrade !== "websocket") {
+        return Response.json({ error: "not_found" }, { status: 404 });
+      }
+      return this.handleDaemonSocket(request);
+    }
+
+    // Daemon enrollment + self-service patch/delete.
+    if (path === "/api/daemons/enroll" && request.method === "POST") {
+      return handleEnroll(this.hub, request);
+    }
+    const daemonMatch = /^\/api\/daemons\/([^/]+)$/u.exec(path);
+    if (daemonMatch !== null) {
+      const daemonId = decodeSegment(daemonMatch[1]!);
+      if (request.method === "PATCH") {
+        return handleDaemonPatch(this.hub, request, daemonId);
+      }
+      if (request.method === "DELETE") {
+        return handleDaemonDelete(this.hub, request, daemonId);
+      }
+      return Response.json({ error: "method_not_allowed" }, { status: 405 });
+    }
+
+    // Agent execution completion MCP endpoint.
+    const mcpMatch = /^\/agent-executions\/([^/]+)\/mcp$/u.exec(path);
+    if (mcpMatch !== null) {
+      return handleMcp(this.hub, decodeSegment(mcpMatch[1]!), request);
+    }
+
+    // Panel (owns "/" and "/panel/*"; null otherwise).
+    const panelResponse = await handlePanel(request, this.panelDeps());
+    if (panelResponse !== null) return panelResponse;
+
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+
+  private async handleDaemonSocket(request: Request): Promise<Response> {
+    const daemon = await authenticateDaemon(this.hub, request.headers);
+    if (daemon === null) {
+      return Response.json({ error: "unauthorized" }, { status: 401 });
+    }
+
+    // Supersede any older socket for this daemon (upstream registry
+    // semantics: the previous generation is closed with 4409).
+    for (const ws of this.ctx.getWebSockets(daemon.id)) {
+      try {
+        ws.close(4409, "superseded");
+      } catch {
+        // Already closed.
+      }
+    }
+
+    let generation: number;
+    let helloFrame: string;
+    try {
+      const accepted = acceptSession(this.hub, daemon);
+      generation = accepted.generation;
+      helloFrame = accepted.helloFrame;
+    } catch (error) {
+      this.hub.log("warn", "hub.daemon_socket_accept_failed", {
+        daemonId: daemon.id,
+        error: errorMessage(error),
+      });
+      return Response.json({ error: "unauthorized" }, { status: 401 });
+    }
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server, [daemon.id]);
+    server.serializeAttachment({ daemonId: daemon.id, generation } satisfies SocketAttachment);
+    try {
+      server.send(helloFrame);
+    } catch (error) {
+      this.hub.log("warn", "hub.daemon_hello_send_failed", {
+        daemonId: daemon.id,
+        generation,
+        error: errorMessage(error),
+      });
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // -- Hibernatable WebSocket handlers -----------------------------------------
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    try {
+      const attachment = this.attachmentFor(ws);
+      if (attachment === null) {
+        this.hub.log("warn", "hub.ws_message_no_attachment", {});
+        return;
+      }
+      const text =
+        typeof message === "string"
+          ? message
+          : new TextDecoder().decode(new Uint8Array(message as ArrayBuffer));
+      await handleFrame(this.hub, attachment.daemonId, attachment.generation, text);
+    } catch (error) {
+      this.hub.log("error", "hub.ws_message_failed", { error: errorMessage(error) });
+    } finally {
+      await this.armAlarm();
+    }
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    try {
+      const attachment = this.attachmentFor(ws);
+      if (attachment !== null) {
+        closeSession(this.hub, attachment.daemonId, attachment.generation);
+      }
+    } catch (error) {
+      this.hub.log("error", "hub.ws_close_failed", { error: errorMessage(error) });
+    } finally {
+      await this.armAlarm();
+    }
+  }
+
+  async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
+    try {
+      const attachment = this.attachmentFor(ws);
+      if (attachment !== null) {
+        closeSession(this.hub, attachment.daemonId, attachment.generation);
+      }
+    } catch (closeError) {
+      this.hub.log("error", "hub.ws_error_close_failed", {
+        error: errorMessage(error),
+        closeError: errorMessage(closeError),
+      });
+    } finally {
+      await this.armAlarm();
+    }
+  }
+
+  // -- Alarm --------------------------------------------------------------------
+
+  async alarm(): Promise<void> {
+    try {
+      await runDue(this.hub);
+    } catch (error) {
+      this.hub.log("error", "hub.alarm_failed", { error: errorMessage(error) });
+    } finally {
+      await this.armAlarm();
+    }
+  }
+
+  private async armAlarm(): Promise<void> {
+    try {
+      const next = nextAlarmAt(this.hub);
+      if (next === null) {
+        await this.ctx.storage.deleteAlarm();
+      } else {
+        await this.ctx.storage.setAlarm(Math.max(next, this.hub.now() + 50));
+      }
+    } catch (error) {
+      this.hub.log("error", "hub.arm_alarm_failed", { error: errorMessage(error) });
+    }
+  }
+
+  // -- Helpers --------------------------------------------------------------------
+
+  private attachmentFor(ws: WebSocket): SocketAttachment | null {
+    try {
+      const raw: unknown = ws.deserializeAttachment();
+      if (raw === null || typeof raw !== "object") return null;
+      const record = raw as Record<string, unknown>;
+      const daemonId = record["daemonId"];
+      const generation = record["generation"];
+      if (typeof daemonId !== "string" || daemonId === "") return null;
+      if (typeof generation !== "number" || !Number.isFinite(generation)) return null;
+      return { daemonId, generation };
+    } catch {
+      return null;
+    }
+  }
+
+  private panelDeps(): PanelDeps {
+    const hub = this.hub;
+    const env = this.env;
+    const services: PanelServices = {
+      createEnrollmentToken: () => createEnrollmentToken(hub),
+      revokeDaemon: async (daemonId, actor) => {
+        revokeDaemon(hub, daemonId, actor);
+      },
+      setDaemonExecute: async (daemonId, enabled, actor) => {
+        setDaemonExecute(hub, daemonId, enabled, actor);
+      },
+      setDaemonMaxConcurrent: async (daemonId, n, actor) => {
+        await setDaemonMaxConcurrent(hub, daemonId, n, actor);
+      },
+      cancelQueuedRun: async (runId, actor) => {
+        cancelQueuedRun(hub, runId, actor);
+      },
+      replayReceipt: async (receiptId) => {
+        replayReceipt(hub, receiptId);
+      },
+      simulate: (input) => simulate(hub, input),
+      isConnected: (daemonId) => hub.sockets.connected(daemonId) !== undefined,
+    };
+    const isSet = (value: string | undefined): boolean => value !== undefined && value !== "";
+    return {
+      ctx: hub,
+      services,
+      env: {
+        ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN,
+        ACCESS_AUD: env.ACCESS_AUD,
+        DEV_ALLOW_UNAUTHENTICATED: env.DEV_ALLOW_UNAUTHENTICATED,
+      },
+      // Boolean-only secret presence flags (never the values).
+      secrets: {
+        webhookSecretSet: isSet(env.WEBHOOK_SECRET),
+        pepperSet: isSet(env.PEPPER),
+        completionSecretSet: isSet(env.COMPLETION_SECRET),
+        appIdSet: isSet(env.GITHUB_APP_ID),
+        appPrivateKeySet: isSet(env.GITHUB_APP_PRIVATE_KEY),
+      },
+    };
+  }
+}
+
+function safePath(request: Request): string {
+  try {
+    return new URL(request.url).pathname;
+  } catch {
+    return "(unknown)";
+  }
+}
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}

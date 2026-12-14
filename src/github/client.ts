@@ -83,7 +83,13 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
   const fetchFn: FetchLike =
     options.fetch ?? options.fetchFn ?? ((input, init) => fetch(input as string, init));
   const now = options.now;
-  const apiBase = (options.apiBase ?? "https://api.github.com").replace(/\/+$/, "");
+  // Empty apiBase (e.g. the wrangler.jsonc GITHUB_API_BASE="" var default)
+  // means the real GitHub API; a non-empty value overrides it (local dev).
+  const apiBase = (
+    options.apiBase !== undefined && options.apiBase.trim() !== ""
+      ? options.apiBase
+      : "https://api.github.com"
+  ).replace(/\/+$/, "");
 
   const tokens = new InstallationTokens({
     appId,

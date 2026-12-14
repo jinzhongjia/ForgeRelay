@@ -27,7 +27,9 @@
     "PUBLIC_URL": "https://forge-relay.example.com",
     "ACCESS_TEAM_DOMAIN": "example.cloudflareaccess.com",
     "ACCESS_AUD": "placeholder-access-aud",
-    "AI_MODEL": "@cf/meta/llama-3.1-8b-instruct"
+    "AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
+    "GITHUB_API_BASE": "",
+    "DEV_ALLOW_UNAUTHENTICATED": "0"
   },
   "observability": {
     "enabled": true
