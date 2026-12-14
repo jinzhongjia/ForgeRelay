@@ -22,7 +22,12 @@ import {
   handleSetMaxConcurrent,
   handleToggleExecute,
 } from "./pages/devices";
-import { handleGithub, handleReplayReceipt } from "./pages/github";
+import {
+  handleGithub,
+  handleReplayReceipt,
+  handleSyncGitHub,
+  handleToggleRepository,
+} from "./pages/github";
 import { handleSimulatorGet, handleSimulatorPost } from "./pages/simulator";
 import { handleActivity, handleActivityDetail } from "./pages/activity";
 import { handleInbox } from "./pages/inbox";
@@ -32,8 +37,11 @@ import { audit } from "../hub/audit";
 
 export type { PanelDeps } from "./services";
 
-// Panel router (design §8). Owns `/` and `/panel/*`; returns null for every
-// other path so the Worker can route webhooks / daemon endpoints elsewhere.
+// Panel router (design §8, Fix 3). Owns `/panel` (exact, the home page) and
+// `/panel/*`; `GET /` is a bare 302 to `/panel` with NO Access check (it
+// serves no data) so Cloudflare Access can protect only the `panel` path and
+// never covers /webhook, /api/daemons/*, /agent-executions/* or /health.
+// Returns null for every other path so the Worker can route elsewhere.
 // Order on every owned request: Access auth (401 page) -> CSRF for POST
 // (403 page) -> handler -> audit row for writes (actor = email). POST
 // handlers are HTML forms; successful writes redirect 303 with a flash
@@ -101,17 +109,13 @@ async function dispatch(pc: PanelPageContext, method: string): Promise<PanelHand
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
   const segments = path.split("/").filter((part) => part !== "").map(decodeSegment);
 
-  // Home owns exactly `/`.
-  if (path === "/") {
-    if (method !== "GET") return methodNotAllowed();
-    return handleHome(pc);
-  }
   if (segments[0] !== "panel") return null;
 
   const rest = segments.slice(1);
   if (rest.length === 0) {
-    // `/panel` -> home.
-    return { response: redirect303("/", "面板首页") };
+    // Home owns exactly `/panel` (Fix 3: `/` is only a redirect, see below).
+    if (method !== "GET") return methodNotAllowed();
+    return handleHome(pc);
   }
 
   const [section, a, b, c, d] = rest as [string, string?, string?, string?, string?];
@@ -160,6 +164,14 @@ async function dispatch(pc: PanelPageContext, method: string): Promise<PanelHand
       if (rest.length === 1) {
         if (method !== "GET") return methodNotAllowed();
         return handleGithub(pc);
+      }
+      if (a === "sync" && rest.length === 2) {
+        if (method !== "POST") return methodNotAllowed();
+        return handleSyncGitHub(pc);
+      }
+      if (a === "repositories" && rest.length === 5 && d === "toggle" && b !== undefined && c !== undefined) {
+        if (method !== "POST") return methodNotAllowed();
+        return handleToggleRepository(pc, b, c);
       }
       if (a === "replay" && rest.length === 2) {
         if (method !== "POST") return methodNotAllowed();
@@ -300,7 +312,7 @@ function methodNotAllowed(): PanelHandlerResult {
 }
 
 function notFound(pc: PanelPageContext, message: string): PanelHandlerResult {
-  const body = `<h1>404</h1><p>${message}</p><p><a href="/">返回首页</a></p>`;
+  const body = `<h1>404</h1><p>${message}</p><p><a href="/panel">返回首页</a></p>`;
   return { response: htmlResponse(pc, "未找到", "", body, 404) };
 }
 
@@ -313,6 +325,17 @@ export async function handlePanel(request: Request, deps: PanelDeps): Promise<Re
     path === "/panel" ||
     path.startsWith("/panel/");
   if (!owns) return null;
+
+  // Fix 3: `GET /` is a bare 302 to `/panel` and is NOT access-checked — it
+  // serves no data, and keeping `/` outside Access is what lets Access cover
+  // only the `panel` path (webhooks/daemons/MCP stay reachable).
+  if (path === "/") {
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      return simplePage("方法不允许", "405", "<p>该页面不支持此请求方法。</p>", 405);
+    }
+    return new Response(null, { status: 302, headers: { location: "/panel" } });
+  }
 
   const { ctx, services } = deps;
   const env = deps.env ?? {};

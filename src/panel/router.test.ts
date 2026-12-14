@@ -4,6 +4,7 @@ import { makeTestContext, type TestContext } from "../../test/helpers";
 import { getActiveConfig, listProjects, saveConfig } from "../config/store";
 import { handlePanel } from "./router";
 import type { PanelDeps, PanelSecretFlags, PanelServices } from "./services";
+import { audit } from "../hub/audit";
 
 const DAY = 86_400_000;
 
@@ -68,6 +69,8 @@ interface FakeServices extends PanelServices {
     replayReceipt: string[];
     simulate: Array<{ eventName: string; payload: unknown; yaml?: string; callAi: boolean }>;
     enrollCount: number;
+    syncGitHub: number;
+    setRepositoryEnabled: Array<[number, number, boolean, string]>;
   };
   connectedIds: Set<string>;
   simulateResult: unknown;
@@ -82,6 +85,8 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     replayReceipt: [],
     simulate: [],
     enrollCount: 0,
+    syncGitHub: 0,
+    setRepositoryEnabled: [],
   };
   const connectedIds = new Set<string>();
   const fake: FakeServices = {
@@ -127,6 +132,24 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     },
     isConnected(daemonId) {
       return connectedIds.has(daemonId);
+    },
+    async syncGitHub() {
+      calls.syncGitHub += 1;
+    },
+    async setRepositoryEnabled(installationId, repositoryId, enabled, actor) {
+      calls.setRepositoryEnabled.push([installationId, repositoryId, enabled, actor]);
+      // Mimic the real service (github-sync.ts): update + audit with actor.
+      ctx.sql.run(
+        "UPDATE github_repositories SET enabled = ? WHERE installation_id = ? AND repository_id = ?",
+        enabled ? 1 : 0,
+        installationId,
+        repositoryId,
+      );
+      audit(ctx, actor, "github.repository.enabled.set", `${installationId}/${repositoryId}`, {
+        installationId,
+        repositoryId,
+        enabled,
+      });
     },
   };
   return fake;
@@ -363,9 +386,18 @@ describe("handlePanel routing & auth & CSRF", () => {
   it("answers 401 when Access auth fails (no dev bypass, no JWT)", async () => {
     const ctx = makeTestContext();
     const deps = makeDeps(ctx, makeFakeServices(ctx), { DEV_ALLOW_UNAUTHENTICATED: undefined });
-    const response = await panel(get("/"), deps);
+    const response = await panel(get("/panel"), deps);
     expect(response.status).toBe(401);
     expect(await response.text()).toContain("未登录");
+  });
+
+  it("GET / is a 302 to /panel and is not access-checked (Fix 3)", async () => {
+    const ctx = makeTestContext();
+    // No dev bypass and no JWT: /panel would 401, but / must still redirect.
+    const deps = makeDeps(ctx, makeFakeServices(ctx), { DEV_ALLOW_UNAUTHENTICATED: undefined });
+    const response = await panel(get("/"), deps);
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/panel");
   });
 
   it("answers 403 for a cross-origin POST and does not call the service", async () => {
@@ -423,7 +455,7 @@ describe("handlePanel pages", () => {
     const deps = makeDeps(ctx, services);
 
     const expectations: Array<[string, string]> = [
-      ["/", "linux-box"],
+      ["/panel", "linux-box"],
       ["/panel/devices", "linux-box"],
       ["/panel/github", "https://hub.test/webhook"],
       ["/panel/github", "owner"],
@@ -458,7 +490,7 @@ describe("handlePanel pages", () => {
       received_at: ctx.now() - 8 * DAY,
     });
     const deps = makeDeps(ctx, services);
-    const response = await panel(get("/"), deps);
+    const response = await panel(get("/panel"), deps);
     expect(response.status).toBe(200);
     const body = await response.text();
     expect(body).toContain("近 7 天未匹配回执");
@@ -475,7 +507,7 @@ describe("handlePanel pages", () => {
       repo_full_name: "owner/<script>alert(1)</script>",
     });
     const deps = makeDeps(ctx, services);
-    const response = await panel(get("/"), deps);
+    const response = await panel(get("/panel"), deps);
     const body = await response.text();
     expect(body).not.toContain("<script>alert");
     expect(body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
@@ -757,6 +789,43 @@ describe("device & receipt actions", () => {
     expect(replay.status).toBe(303);
     expect(services.calls.replayReceipt).toEqual(["receipt-1"]);
     expect(runId).toBe("run-1");
+  });
+
+  it("github sync button and per-repo toggle post to the services and audit (Fix 2d)", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    ctx.sql.run(
+      "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 100, 'owner/repo', 1)",
+    );
+    const deps = makeDeps(ctx, services);
+
+    const sync = await panel(postForm("/panel/github/sync", {}), deps);
+    expect(sync.status).toBe(303);
+    expect(services.calls.syncGitHub).toBe(1);
+
+    const toggle = await panel(
+      postForm("/panel/github/repositories/42/100/toggle", { enabled: "0" }),
+      deps,
+    );
+    expect(toggle.status).toBe(303);
+    expect(services.calls.setRepositoryEnabled).toEqual([[42, 100, false, "dev@local"]]);
+    const row = ctx.sql.one<{ enabled: number }>(
+      "SELECT enabled FROM github_repositories WHERE installation_id = 42 AND repository_id = 100",
+    );
+    expect(row?.enabled).toBe(0);
+
+    const auditRows = ctx.sql.all<{ actor: string; action: string }>(
+      "SELECT actor, action FROM audit_log ORDER BY id ASC",
+    );
+    expect(auditRows.map((entry) => entry.action)).toContain("github.sync");
+    expect(auditRows.map((entry) => entry.action)).toContain("github.repository.enabled.set");
+    expect(auditRows.every((entry) => entry.actor === "dev@local")).toBe(true);
+
+    // The GitHub page renders the sync button and the toggle form.
+    const page = await panel(get("/panel/github"), deps);
+    const pageBody = await page.text();
+    expect(pageBody).toContain("立即同步");
+    expect(pageBody).toContain("/panel/github/repositories/42/100/toggle");
   });
 
   it("github and system pages expose secret presence from deps flags", async () => {

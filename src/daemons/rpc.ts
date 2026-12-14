@@ -285,12 +285,46 @@ export async function sendCreateAgentRequest(
     env,
   };
   if (intent.worktree !== undefined) message["worktree"] = intent.worktree;
-  message["background"] = intent.background === false ? false : true;
+  // Default false (upstream step `background` defaults to false); only an
+  // explicit true hides the agent in the Paseo UI.
+  message["background"] = intent.background === true;
   return sendRpc(ctx, execution.daemonId, "create_agent", message, executionId);
 }
 
 /** Alias. */
 export const resendCreateAgent = sendCreateAgentRequest;
+
+/**
+ * Fixed instruction block appended to every delivered agent prompt (Fix 5):
+ * without it agents do not know about the Hub MCP tools and completions end
+ * with the generic "agent finished without calling finish_execution".
+ * Kept in this one exported function so the wording is easy to edit.
+ */
+export function hubToolInstructions(
+  repo: string,
+  itemNumber: number | null | undefined,
+): string {
+  const task =
+    repo !== ""
+      ? itemNumber !== null && itemNumber !== undefined
+        ? `${repo}#${itemNumber}`
+        : repo
+      : "this task";
+  return [
+    "---",
+    `You are running as a ForgeRelay Hub task for ${task}. When you are done, call the \`finish_execution\` tool on the \`hub\` MCP server with status "succeeded" or "failed" and a one-paragraph summary (include the PR URL if you opened one). Use the \`reply\` tool only if you need to post an intermediate comment on the issue/PR.`,
+  ].join("\n");
+}
+
+/** Append {@link hubToolInstructions} unless the prompt already carries it. */
+export function withHubToolInstructions(
+  prompt: string,
+  repo: string,
+  itemNumber: number | null | undefined,
+): string {
+  if (prompt.includes("You are running as a ForgeRelay Hub task")) return prompt;
+  return `${prompt}\n\n${hubToolInstructions(repo, itemNumber)}`;
+}
 
 /**
  * Send the rendered step prompt to a created agent
@@ -307,6 +341,22 @@ export function sendAgentPrompt(
   if (execution.agentId === null) return null;
   const prompt = execution.launchIntent.prompt;
   if (typeof prompt !== "string" || prompt === "") return null;
+  // Resolve repo#number for the fixed Hub-tools block: the launch intent
+  // carries them (dispatcher), with the trigger_runs row as fallback.
+  let repo = typeof execution.launchIntent.repo === "string" ? execution.launchIntent.repo : "";
+  let itemNumber: number | null =
+    typeof execution.launchIntent.itemNumber === "number" ? execution.launchIntent.itemNumber : null;
+  if (repo === "") {
+    const run = ctx.sql.one<{ repo_full_name: string; item_number: number | null }>(
+      "SELECT repo_full_name, item_number FROM trigger_runs WHERE id = ?",
+      execution.runId,
+    );
+    if (run !== undefined) {
+      repo = run.repo_full_name;
+      itemNumber = run.item_number;
+    }
+  }
+  const text = withHubToolInstructions(prompt, repo, itemNumber);
   return sendRpc(
     ctx,
     execution.daemonId,
@@ -315,7 +365,7 @@ export function sendAgentPrompt(
       type: "send_agent_message_request",
       agentId: execution.agentId,
       messageId: executionId,
-      text: prompt,
+      text,
       activeTurnBehavior: "steer",
     },
     executionId,

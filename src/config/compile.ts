@@ -68,6 +68,8 @@ export interface CompiledStep {
   title?: string;
   prompt: string[];
   env?: Record<string, string>;
+  /** Upstream step `background` (default false): hide agent in the Paseo UI. */
+  background: boolean;
   github?: CompiledGitHubAuthority;
 }
 
@@ -742,6 +744,7 @@ export function compileConfig(yamlText: string): CompileResult {
         ...(step.title !== undefined ? { title: step.title } : {}),
         prompt: step.prompt.map((block) => block.text),
         ...(step.env !== undefined ? { env: { ...step.env } } : {}),
+        background: step.background ?? false,
         ...(step.github !== undefined
           ? {
               github: {

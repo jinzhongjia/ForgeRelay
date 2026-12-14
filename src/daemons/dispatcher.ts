@@ -399,7 +399,9 @@ export async function tryDispatchRun(
       },
     },
     toolPolicy,
-    background: true,
+    // Upstream step `background` (default false): only hide the agent in
+    // the Paseo UI when the authored step opts in.
+    background: step.background === true,
     idleTimeoutMs: step.idleTimeoutMs,
     startupTimeoutMs: step.startupTimeoutMs ?? DEFAULT_STEP_STARTUP_TIMEOUT_MS,
     maxRuntimeMs: step.maxRuntimeMs,

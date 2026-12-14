@@ -57,7 +57,7 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { key: "home", label: "首页", href: "/" },
+  { key: "home", label: "首页", href: "/panel" },
   { key: "devices", label: "设备", href: "/panel/devices" },
   { key: "github", label: "GitHub", href: "/panel/github" },
   { key: "config", label: "配置", href: "/panel/config" },
@@ -78,9 +78,11 @@ function normalizeActiveNav(activeNav: string | null | undefined): string {
     }
   }
   for (const item of NAV_ITEMS) {
-    if (item.href !== "/" && value.startsWith(item.href)) return item.key;
+    // Home's href is now "/panel", a prefix of every other section — only
+    // exact matches (handled above) may resolve to it here.
+    if (item.key !== "home" && value.startsWith(item.href)) return item.key;
   }
-  if (value === "/") return "home";
+  if (value === "/" || value === "/panel") return "home";
   if (value.startsWith("/panel/config")) return "config";
   if (value.startsWith("/panel/activity")) return "activity";
   if (value.startsWith("/panel/simulator")) return "simulator";

@@ -383,6 +383,8 @@ describe("dispatcher", () => {
       server: "hub",
       tool: "finish_execution",
     });
+    // Fix 4: background defaults to false (agent visible in the Paseo UI).
+    expect(message["background"]).toBe(false);
     const env = message["env"] as Record<string, string>;
     expect(env["GH_TOKEN"]).toBe("test-installation-token");
     expect(env["GITHUB_TOKEN"]).toBe("test-installation-token");
@@ -436,6 +438,12 @@ describe("dispatcher", () => {
       activeTurnBehavior: "steer",
     });
     expect(promptMessage?.["text"]).toContain("Do it: fix it please in owner/repo");
+    // Fix 5: the delivered prompt carries the fixed Hub-tools instructions.
+    expect(promptMessage?.["text"]).toContain(
+      "You are running as a ForgeRelay Hub task for owner/repo#7",
+    );
+    expect(promptMessage?.["text"]).toContain("`finish_execution`");
+    expect(promptMessage?.["text"]).toContain("`reply`");
 
     await respondPromptOk(ctx, daemonId, generation, "exec-1");
     expect(executionRow(ctx, "exec-1").status).toBe("running");
@@ -711,5 +719,32 @@ describe("dispatcher", () => {
     expect(
       comments[comments.length - 1]?.trimEnd().endsWith("<!-- forge:reply -->"),
     ).toBe(true);
+  });
+
+  it("dispatches with background: true when the step configures it (Fix 4)", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+
+    const yaml = configYaml(false).replace(
+      "        startup_timeout: 30m\n",
+      "        startup_timeout: 30m\n        background: true\n",
+    );
+    const saved = saveConfig(
+      { sql: ctx.sql, now: ctx.now, uuid: ctx.uuid },
+      { yaml, author: "test", baseVersion: null },
+    );
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) throw new Error("seed config with background failed");
+    seedRun(ctx, { projectId: saved.projectId, version: saved.version }, { waitingForDaemonId: daemonId });
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const message = messageOf(frames(ctx, daemonId)[0] as Record<string, unknown>);
+    expect(message["type"]).toBe("create_agent_request");
+    expect(message["background"]).toBe(true);
+    const intent = JSON.parse(executionRow(ctx, "exec-1").launch_intent) as Record<string, unknown>;
+    expect(intent["background"]).toBe(true);
   });
 });

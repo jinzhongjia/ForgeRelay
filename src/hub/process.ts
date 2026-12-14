@@ -40,6 +40,7 @@ interface ReceiptRow {
   event_name: string;
   payload: string;
   status: string;
+  repository_id: number | null;
 }
 
 interface RunRow {
@@ -58,6 +59,14 @@ function markReceipt(
     dropReason,
     ctx.now(),
     receiptId,
+  );
+}
+
+function setMeta(ctx: HubContext, key: string, value: string): void {
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    key,
+    value,
   );
 }
 
@@ -250,7 +259,7 @@ export function replayReceipt(ctx: HubContext, receiptId: string): boolean {
 export async function processReceipt(ctx: HubContext, receiptId: string): Promise<void> {
   try {
     const receipt = ctx.sql.one<ReceiptRow>(
-      "SELECT id, delivery_id, event_name, payload, status FROM receipts WHERE id = ?",
+      "SELECT id, delivery_id, event_name, payload, status, repository_id FROM receipts WHERE id = ?",
       receiptId,
     );
     if (receipt === undefined) {
@@ -258,6 +267,18 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       return;
     }
     const initialStatus = receipt.status;
+
+    // GitHub App installation changes (Fix 2b): schedule a sync on the next
+    // alarm tick instead of trigger matching. Handled before normalize —
+    // installation payloads may carry no repository at all.
+    if (
+      receipt.event_name === "installation" ||
+      receipt.event_name === "installation_repositories"
+    ) {
+      setMeta(ctx, "next_github_sync_at", String(ctx.now()));
+      dropReceipt(ctx, receiptId, "installation_event");
+      return;
+    }
 
     let payload: unknown;
     try {
@@ -279,6 +300,21 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
     }
 
     const classified = classifyGitHubEvent(event);
+
+    // Per-repository enable switch (Fix 2c, design §8 GitHub page): a known
+    // repo that is disabled never reaches matching. No row -> allowed, so a
+    // fresh deploy works before the first sync populates the table.
+    const repoId = event.repositoryId ?? receipt.repository_id;
+    if (repoId !== null && repoId !== undefined) {
+      const disabled = ctx.sql.one<{ enabled: number }>(
+        "SELECT enabled FROM github_repositories WHERE repository_id = ? AND enabled = 0 LIMIT 1",
+        repoId,
+      );
+      if (disabled !== undefined) {
+        dropReceipt(ctx, receiptId, "repo_disabled");
+        return;
+      }
+    }
 
     // Loop guard (design §4.3): never act on our own comments.
     if (classified.text.includes(HUB_REPLY_MARKER)) {

@@ -2,6 +2,7 @@ import type { HubContext } from "./context";
 import { processReceipt } from "./process";
 import { reconcileDeliveries } from "./reconcile";
 import { runRetention } from "./retention";
+import { syncGitHub } from "./github-sync";
 import { queuedNotice, startupTimeoutNotice } from "./replies";
 
 // Alarm driver (design §6, plan §7): the single HubDO alarm always targets
@@ -205,6 +206,17 @@ export async function runDue(ctx: HubContext): Promise<void> {
       });
     }
   }
+  // GitHub installation/repo sync (Fix 2b): missing meta = due now (bootstrap
+  // on a fresh deploy); syncGitHub itself never throws and re-arms +24h.
+  if (isDue(ctx, "next_github_sync_at")) {
+    try {
+      await syncGitHub(ctx);
+    } catch (error) {
+      ctx.log("warn", "scheduler_github_sync_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   await ctx.dispatcher.runTimers(ctx);
 }
 
@@ -232,6 +244,9 @@ export function nextAlarmAt(ctx: HubContext): number | null {
   // timestamp exists — runDue still treats a missing retention time as due,
   // so the next alarm (at the latest the reconcile time) bootstraps it.
   candidates.push(metaTime(ctx, "next_reconcile_at", ctx.now()));
+  // GitHub sync follows the reconcile rule: missing meta means due now, so
+  // the first alarm bootstraps it (sync then sets it 24h out).
+  candidates.push(metaTime(ctx, "next_github_sync_at", ctx.now()));
   const retentionAt = getMeta(ctx, "next_retention_at");
   if (retentionAt !== null) {
     const parsed = Number(retentionAt);

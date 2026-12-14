@@ -27,6 +27,8 @@ import { createDispatcher } from "../daemons/dispatcher";
 import { handleMcp } from "../executions/mcp";
 import { handlePanel } from "../panel/router";
 import type { PanelDeps, PanelServices } from "../panel/services";
+import { pickCurrentSocket } from "./socket-select";
+import { setRepositoryEnabled as setGithubRepositoryEnabled, syncGitHub } from "./github-sync";
 
 // The single HubDO (design §2): SQLite storage, one Alarm driving all timers
 // (§6), hibernatable WebSockets tagged by daemonId. Every entry point ends by
@@ -74,17 +76,17 @@ export class HubDO extends DurableObject<Env> {
         } catch {
           return false;
         }
-        // Newest socket first; older (superseded) sockets are closed on
-        // upgrade, but stay as a fallback if the newest send throws.
-        for (let i = list.length - 1; i >= 0; i -= 1) {
-          try {
-            list[i]!.send(frame);
-            return true;
-          } catch {
-            // Try the next socket.
-          }
+        // Fix 1: listing order is not guaranteed and just-superseded sockets
+        // may still appear — send only to the current (OPEN, highest
+        // generation) socket, never fall back to an older generation.
+        const picked = pickCurrentSocket(list, daemonId, (ws) => this.attachmentFor(ws));
+        if (picked === undefined) return false;
+        try {
+          picked.socket.send(frame);
+          return true;
+        } catch {
+          return false;
         }
-        return false;
       },
       close: (daemonId, code, reason) => {
         let list: WebSocket[];
@@ -108,13 +110,10 @@ export class HubDO extends DurableObject<Env> {
         } catch {
           return undefined;
         }
-        if (list.length === 0) return undefined;
-        const newest = list[list.length - 1]!;
-        const attachment = this.attachmentFor(newest);
-        if (attachment === null || attachment.daemonId !== daemonId) {
-          return { generation: 0 };
-        }
-        return { generation: attachment.generation };
+        // Fix 1: same selection rule as send — OPEN sockets only, highest
+        // generation wins; no suitable socket means not connected.
+        const picked = pickCurrentSocket(list, daemonId, (ws) => this.attachmentFor(ws));
+        return picked === undefined ? undefined : { generation: picked.generation };
       },
     };
 
@@ -253,7 +252,7 @@ export class HubDO extends DurableObject<Env> {
       return handleMcp(this.hub, decodeSegment(mcpMatch[1]!), request);
     }
 
-    // Panel (owns "/" and "/panel/*"; null otherwise).
+    // Panel (owns "/" redirect, "/panel" and "/panel/*"; null otherwise).
     const panelResponse = await handlePanel(request, this.panelDeps());
     if (panelResponse !== null) return panelResponse;
 
@@ -421,6 +420,12 @@ export class HubDO extends DurableObject<Env> {
       },
       simulate: (input) => simulate(hub, input),
       isConnected: (daemonId) => hub.sockets.connected(daemonId) !== undefined,
+      syncGitHub: async () => {
+        await syncGitHub(hub);
+      },
+      setRepositoryEnabled: async (installationId, repositoryId, enabled, actor) => {
+        setGithubRepositoryEnabled(hub, installationId, repositoryId, enabled, actor);
+      },
     };
     const isSet = (value: string | undefined): boolean => value !== undefined && value !== "";
     return {

@@ -238,6 +238,17 @@ describe("compileConfig: valid documents", () => {
     });
   });
 
+  it("defaults step background to false and compiles true when authored (Fix 4)", () => {
+    const doc = validDoc();
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.steps[0]!.background).toBe(false);
+
+    const doc2 = validDoc();
+    stepsOf(doc2)[0]!["background"] = true;
+    const result2 = expectOk(compileDoc(doc2));
+    expect(result2.config.triggers[0]!.steps[0]!.background).toBe(true);
+  });
+
   it("produces plain JSON-serializable config", () => {
     const result = expectOk(compileConfig(FULL_EXAMPLE_YAML));
     expect(JSON.parse(JSON.stringify(result.config))).toEqual(result.config);

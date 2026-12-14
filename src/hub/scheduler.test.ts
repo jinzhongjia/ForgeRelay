@@ -220,6 +220,7 @@ describe("nextAlarmAt", () => {
     );
     setMeta(ctx, "next_reconcile_at", now + 10_000);
     setMeta(ctx, "next_retention_at", now + 20_000);
+    setMeta(ctx, "next_github_sync_at", now + 15_000);
 
     ctx.fakes.dispatcher.nextTimer = now + 1_000;
     expect(nextAlarmAt(ctx)).toBe(now + 1_000);
@@ -232,7 +233,50 @@ describe("nextAlarmAt", () => {
     ctx.sql.run("UPDATE wakeups SET available_at = ? WHERE run_id = ?", now + 40 * 60_000, runId);
     setMeta(ctx, "next_reconcile_at", now + 50 * 60_000);
     setMeta(ctx, "next_retention_at", now + 60 * 60_000);
+    setMeta(ctx, "next_github_sync_at", now + 70 * 60_000);
     expect(nextAlarmAt(ctx)).toBe(now + 30 * 60_000);
+
+    // GitHub sync participates in the minimum too.
+    setMeta(ctx, "next_github_sync_at", now + 2_000);
+    expect(nextAlarmAt(ctx)).toBe(now + 2_000);
+  });
+});
+
+describe("runDue: github sync scheduling (Fix 2b)", () => {
+  it("syncs when next_github_sync_at is missing, then not again until due", async () => {
+    const ctx = makeTestContext();
+    ctx.fakes.github.results.listInstallations = [
+      { id: 42, account: "owner", suspended: false },
+    ];
+    ctx.fakes.github.results.listInstallationRepos = [
+      { id: 123, fullName: "owner/repo" },
+    ];
+    // Keep the other periodic passes out of the way.
+    setMeta(ctx, "next_reconcile_at", ctx.now() + 10 * 60_000);
+    setMeta(ctx, "next_retention_at", ctx.now() + DAY_MS);
+
+    await runDue(ctx);
+
+    expect(
+      ctx.sql.one("SELECT installation_id FROM github_installations WHERE installation_id = 42"),
+    ).toBeDefined();
+    expect(
+      ctx.sql.one("SELECT repository_id FROM github_repositories WHERE repository_id = 123"),
+    ).toBeDefined();
+    expect(Number(getMeta(ctx, "next_github_sync_at"))).toBe(ctx.now() + DAY_MS);
+
+    const listCalls = () =>
+      ctx.fakes.github.calls.filter((call) => call.method === "listInstallations").length;
+    expect(listCalls()).toBe(1);
+
+    // Not due anymore: a second tick does not re-list.
+    await runDue(ctx);
+    expect(listCalls()).toBe(1);
+
+    // Due again exactly at the deadline.
+    ctx.clock.advance(DAY_MS);
+    await runDue(ctx);
+    expect(listCalls()).toBe(2);
   });
 });
 

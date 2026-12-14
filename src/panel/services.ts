@@ -14,6 +14,15 @@ export interface PanelServices {
   replayReceipt(receiptId: string): Promise<void>;
   simulate(input: { eventName: string; payload: unknown; yaml?: string; callAi: boolean }): Promise<unknown>;
   isConnected(daemonId: string): boolean;
+  /** Sync GitHub installations/repositories now (Fix 2; never throws). */
+  syncGitHub(): Promise<void>;
+  /** Per-repository enable switch; audited by the implementation. */
+  setRepositoryEnabled(
+    installationId: number,
+    repositoryId: number,
+    enabled: boolean,
+    actor: string,
+  ): Promise<void>;
 }
 
 /** Minimal fetch shape: the JWKS fetch in auth.ts is the panel's only use. */

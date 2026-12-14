@@ -3,7 +3,8 @@ import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
 import { formatInt, formatTime, htmlResponse, seg } from "./shared";
 
-// 首页 `/` (design §8): device online/total, today's running/queued runs,
+// 首页 `/panel` (design §8, Fix 3: `/` is only a 302 redirect): device
+// online/total, today's running/queued runs,
 // the last 10 runs, and the unmatched-receipt count for the last 7 days.
 
 interface DaemonRow {

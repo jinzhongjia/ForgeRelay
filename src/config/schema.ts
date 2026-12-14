@@ -300,6 +300,8 @@ export const StepSchema = z
     title: z.string().min(1).optional(),
     prompt: z.array(PromptBlockSchema).min(1),
     env: z.record(z.string(), z.string()).optional(),
+    /** Hide the dispatched agent in the Paseo UI (upstream step field; default false). */
+    background: z.boolean().optional(),
     github: AuthoredGitHubAuthoritySchema.optional(),
   })
   .strict();

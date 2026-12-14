@@ -304,6 +304,18 @@ async function main() {
       await waitForHealth(base, wrangler, logs);
     });
 
+    // Fix 3: panel home lives at /panel; GET / is an unauthenticated 302.
+    await step("(a0) GET / redirects 302 to /panel; GET /panel serves home", async () => {
+      const root = await fetch(`${base}/`, { redirect: "manual" });
+      assert(root.status === 302, `expected 302 from /, got ${root.status}`);
+      const location = root.headers.get("location") ?? "";
+      assert(location === "/panel", `expected Location: /panel, got ${location}`);
+      const home = await fetch(`${base}/panel`, { redirect: "manual" });
+      const homeText = await home.text();
+      assert(home.ok, `expected GET /panel ok, got ${home.status}: ${homeText.slice(0, 300)}`);
+      assert(homeText.includes("首页"), "panel home page did not render");
+    });
+
     // (a) ------------------------------------------------------------
     const yaml = [
       `repo: tester/repo`,

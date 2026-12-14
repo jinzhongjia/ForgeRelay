@@ -8,14 +8,14 @@ ForgeRelay 是 [Paseo Hub](https://github.com/getpaseo/hub) 的 Cloudflare Worke
 
 ```
 GitHub webhook ─▶ Worker POST /webhook（HMAC 验签在 Worker 内完成）
-面板（Cloudflare Access 保护）─▶ Worker /panel/*、/
+面板（Cloudflare Access 只保护 panel 路径）─▶ Worker `GET /` 302 → `/panel`、`/panel/*`
 daemon ──wss──▶ Worker /api/daemons/socket ─▶ HubDO（唯一实例）
 Cron 每 10 分钟 ─▶ hub.reconcile() 兜底重设 Alarm
 ```
 
 - `src/worker.ts`：路由（`/health`、`/webhook` 验签后转发 DO，其余全部转发给 HubDO）、`scheduled()`。
 - `src/hub/durable-object.ts`：`HubDO` 类，在 DO 内组装唯一的 `HubContext`（SQL、GitHub 客户端、Workers AI 分类器、Socket 传输、dispatcher），驱动 Alarm。
-- 路由表：`POST /webhook`、`POST /api/daemons/enroll`、`PATCH/DELETE /api/daemons/{id}`、`GET /api/daemons/socket`（WS）、`/agent-executions/{id}/mcp`、面板 `/` 与 `/panel/*`。
+- 路由表：`POST /webhook`、`POST /api/daemons/enroll`、`PATCH/DELETE /api/daemons/{id}`、`GET /api/daemons/socket`（WS）、`/agent-executions/{id}/mcp`、`GET /`（302 跳转 `/panel`，不鉴权、无数据）、面板 `/panel` 与 `/panel/*`。
 
 ## 部署
 
@@ -39,6 +39,7 @@ Cron 每 10 分钟 ─▶ hub.reconcile() 兜底重设 Alarm
 
   转换后应为 `BEGIN PRIVATE KEY`。
 - 按需把 App 安装到目标账号/组织并勾选仓库（或安装时选具体仓库）。
+- 安装完成后，打开面板「GitHub」页点击「立即同步」，把安装与仓库列表同步进 Hub（之后也会每天自动同步一次，安装变更事件会触发即时同步）；同步后可用每仓库的启用开关决定是否接收该仓库的事件。
 
 ### 2. 修改 wrangler.jsonc 的 vars
 
@@ -60,7 +61,16 @@ WEBHOOK_SECRET / PEPPER / COMPLETION_SECRET 各用 32 字节随机值，例如 `
 
 ### 4. 给面板域名配置 Cloudflare Access
 
-在 Zero Trust → Access → Applications 里为面板域名（与 `PUBLIC_URL` 同主机）建一个 Self-hosted 应用，策略只放行你自己的身份（建议叠加 WebAuthn）。Worker 会直接校验 `Cf-Access-Jwt-Assertion` 头（团队域名 + AUD 见 vars），所以绕过 Access 的直连请求也会被拒（401）。
+在 Zero Trust → Access → Applications 里建一个 Self-hosted 应用：**Hostname = Hub 主机名（与 `PUBLIC_URL` 同主机），Path = `panel`**。这样只覆盖 `/panel` 与 `/panel/*`（面板首页现在就在 `/panel`，`GET /` 只是个不鉴权的 302 跳转、不返回任何数据）；策略只放行你自己的身份（建议叠加 WebAuthn）。
+
+**以下路径必须留在 Access 之外，不要把整个主机名都保护起来**，否则机器对机器的流量会被挡住、全部失效：
+
+- `/webhook` —— GitHub webhook，靠 HMAC-SHA256 验签鉴权；
+- `/api/daemons/*` —— daemon 配对与 WebSocket，靠 daemon 凭证鉴权；
+- `/agent-executions/*` —— agent 完成回调（MCP），靠按执行派生的 token 鉴权；
+- `/health` —— 健康检查。
+
+作为纵深防御，Worker 在 Access 之外还会自己校验 `Cf-Access-Jwt-Assertion` 头（团队域名 + AUD 见 vars），所以绕过 Access 的直连请求也会被拒（401）。注意：`wrangler dev` 本地没有 Access，第 4 步的生产环境才生效；本地用 `DEV_ALLOW_UNAUTHENTICATED=1`。
 
 ### 5. 部署
 

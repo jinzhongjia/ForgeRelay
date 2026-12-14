@@ -682,3 +682,68 @@ describe("replies resilience", () => {
     ).toBe(true);
   });
 });
+
+describe("processReceipt: github sync gating (Fix 2b/2c)", () => {
+  it("drops a disabled repository with repo_disabled and creates no run", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedBothDaemons(ctx, true);
+    ctx.sql.run(
+      "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 123, 'owner/repo', 0)",
+    );
+
+    const receipt = await ingestAndProcess(
+      ctx,
+      "d-disabled",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge device=win fix it" }),
+    );
+
+    expect(receipt).toMatchObject({ status: "dropped", drop_reason: "repo_disabled" });
+    expect(count(ctx, "trigger_runs")).toBe(0);
+    expect(count(ctx, "pending_work")).toBe(0);
+    expect(githubCalls(ctx, "addReaction")).toHaveLength(0);
+  });
+
+  it("allows the event when the repository row is enabled", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedBothDaemons(ctx, true);
+    ctx.sql.run(
+      "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 123, 'owner/repo', 1)",
+    );
+
+    const receipt = await ingestAndProcess(
+      ctx,
+      "d-enabled",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge device=win fix it" }),
+    );
+
+    expect(receipt.status).toBe("processed");
+    expect(count(ctx, "trigger_runs")).toBe(1);
+  });
+
+  it("installation events schedule a sync and drop with installation_event, without matching", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+
+    for (const [deliveryId, eventName] of [
+      ["d-inst", "installation"],
+      ["d-inst-repos", "installation_repositories"],
+    ] as const) {
+      const receipt = await ingestAndProcess(ctx, deliveryId, eventName, {
+        action: "created",
+        installation: { id: 42 },
+        // Deliberately no repository object: handled before normalize.
+      });
+      expect(receipt).toMatchObject({ status: "dropped", drop_reason: "installation_event" });
+      const meta = ctx.sql.one<{ value: string }>(
+        "SELECT value FROM meta WHERE key = 'next_github_sync_at'",
+      );
+      expect(Number(meta?.value)).toBe(ctx.now());
+    }
+    expect(count(ctx, "trigger_runs")).toBe(0);
+    expect(count(ctx, "pending_work")).toBe(0);
+  });
+});
