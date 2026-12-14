@@ -183,15 +183,25 @@ describe("pull request files and listings", () => {
   it("listInstallations maps account login and suspension", async () => {
     const { fetchFn, recorded } = makeFetch(() =>
       Response.json([
-        { id: 1, account: { login: "acme" }, suspended_at: null },
-        { id: 2, account: { login: "globex" }, suspended_at: "2026-07-01T00:00:00Z" },
+        {
+          id: 1,
+          account: { login: "acme" },
+          suspended_at: null,
+          permissions: { contents: "write", issues: "write", metadata: "read" },
+        },
+        { id: 2, account: { login: "globex" }, suspended_at: "2026-07-01T00:00:00Z", permissions: {} },
       ]),
     );
     const client = makeClient(fetchFn);
 
     await expect(client.listInstallations()).resolves.toEqual([
-      { id: 1, account: "acme", suspended: false },
-      { id: 2, account: "globex", suspended: true },
+      {
+        id: 1,
+        account: "acme",
+        suspended: false,
+        permissions: { contents: "write", issues: "write", metadata: "read" },
+      },
+      { id: 2, account: "globex", suspended: true, permissions: {} },
     ]);
     const calls = requestsTo(recorded, "/app/installations");
     expect(calls).toHaveLength(1);

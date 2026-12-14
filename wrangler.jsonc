@@ -33,7 +33,10 @@
   },
   "observability": {
     "enabled": true
+  },
+  "secrets": {
+    "required": ["WEBHOOK_SECRET", "PEPPER", "COMPLETION_SECRET", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"]
   }
-  // Required secrets (set with `wrangler secret put`, never commit values):
+  // Required secrets (set with `pnpm exec wrangler secret put`, never commit values):
   // WEBHOOK_SECRET, PEPPER, COMPLETION_SECRET, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY
 }

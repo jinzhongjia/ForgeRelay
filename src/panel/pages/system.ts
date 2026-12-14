@@ -1,5 +1,6 @@
 import { getActiveConfig, listProjects } from "../../config/store";
 import type { CompiledConfig } from "../../config/compile";
+import { getLastGitHubSync } from "../../hub/github-sync";
 import { html, raw } from "../html";
 import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
@@ -32,6 +33,7 @@ const TABLES = [
   "pending_rpcs",
   "daemons",
   "enrollment_tokens",
+  "pairing_keys",
   "github_installations",
   "github_repositories",
   "token_leases",
@@ -44,6 +46,33 @@ interface ChecklistItem {
   label: string;
   ok: boolean;
   detail: string;
+}
+
+/** Same literal-`\n` normalization the DO applies to the configured PEM (Fix 3). */
+export function normalizePemText(pem: string): string {
+  return pem.includes("\\n") ? pem.replace(/\\n/g, "\n") : pem;
+}
+
+/**
+ * Validate the configured GitHub App private key format (Fix 3): WebCrypto
+ * imports PKCS#8 only, so a PKCS#1 key ("BEGIN RSA PRIVATE KEY") or a PEM
+ * missing its BEGIN/END lines is flagged as 格式无效.
+ */
+export function validatePrivateKeyPem(pemRaw: string): { ok: boolean; detail: string } {
+  const pem = normalizePemText(pemRaw);
+  if (pem.includes("BEGIN RSA PRIVATE KEY")) {
+    return {
+      ok: false,
+      detail: "格式无效：检测到 PKCS#1（BEGIN RSA PRIVATE KEY），请先转换为 PKCS#8（BEGIN PRIVATE KEY）",
+    };
+  }
+  if (!pem.includes("-----BEGIN PRIVATE KEY-----") || !pem.includes("-----END PRIVATE KEY-----")) {
+    return {
+      ok: false,
+      detail: "格式无效：缺少 BEGIN/END PRIVATE KEY 行，请粘贴 PKCS#8 PEM 全文",
+    };
+  }
+  return { ok: true, detail: "已设置（PKCS#8 格式有效）" };
 }
 
 function triggerHasAllowlist(trigger: CompiledConfig["triggers"][number]): boolean {
@@ -101,12 +130,54 @@ function buildChecklist(pc: PanelPageContext): ChecklistItem[] {
     });
   }
   if (flags.appPrivateKeySet !== undefined) {
-    items.push({
-      label: "GitHub App 私钥已设置",
-      ok: flags.appPrivateKeySet,
-      detail: setText(flags.appPrivateKeySet),
-    });
+    if (!flags.appPrivateKeySet) {
+      items.push({
+        label: "GitHub App 私钥已设置",
+        ok: false,
+        detail: "未设置：请用 stdin 方式写入 PKCS#8 PEM（见 README）",
+      });
+    } else {
+      const pemCheck = validatePrivateKeyPem(pc.ctx.secrets.appPrivateKeyPem ?? "");
+      items.push({
+        label: "GitHub App 私钥已设置",
+        ok: pemCheck.ok,
+        detail: pemCheck.detail,
+      });
+    }
   }
+
+  // Fix 2: PUBLIC_URL must be the real bound origin — a placeholder or a
+  // mismatch with the current panel request breaks pairing (409).
+  const publicUrl = pc.ctx.publicUrl ?? "";
+  const isPlaceholder = publicUrl === "" || /example|placeholder/iu.test(publicUrl);
+  let expectedOrigin = "";
+  let originMatches = false;
+  try {
+    expectedOrigin = new URL(publicUrl).origin;
+    originMatches = expectedOrigin === pc.url.origin;
+  } catch {
+    originMatches = false;
+  }
+  items.push({
+    label: "PUBLIC_URL 已绑定真实域名并与当前请求一致",
+    ok: !isPlaceholder && originMatches,
+    detail: isPlaceholder
+      ? "PUBLIC_URL 仍为占位值：请先绑定自定义域名，再把 PUBLIC_URL 改成与该域名完全一致（协议+主机名，无尾斜杠）后重新部署"
+      : originMatches
+        ? "已设置，与当前面板请求来源一致"
+        : `与当前面板请求来源不一致（PUBLIC_URL 来源 ${expectedOrigin}，当前请求 ${pc.url.origin}）`,
+  });
+
+  // Fix 4: last GitHub sync status/time.
+  const lastSync = getLastGitHubSync(pc.ctx);
+  items.push({
+    label: "GitHub 同步状态",
+    ok: lastSync?.ok ?? false,
+    detail:
+      lastSync === undefined
+        ? "尚未同步：请在 GitHub 页点击「立即同步」"
+        : `${lastSync.ok ? "成功" : "失败"}（${formatInt(lastSync.installations)} 个安装，${formatInt(lastSync.repositories)} 个仓库），上次同步 ${formatTime(lastSync.at)}${lastSync.error !== undefined ? `，错误：${lastSync.error}` : ""}`,
+  });
 
   const accessConfigured =
     (pc.env.ACCESS_TEAM_DOMAIN ?? "") !== "" && (pc.env.ACCESS_AUD ?? "") !== "";

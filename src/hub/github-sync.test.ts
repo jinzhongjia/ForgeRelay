@@ -38,9 +38,9 @@ describe("syncGitHub", () => {
     seedRepo(ctx, 99, 999, "ghost/repo", 1); // installation gone — deleted with it
 
     ctx.fakes.github.results.listInstallations = [
-      { id: 42, account: "owner", suspended: false },
-      { id: 43, account: "newbie", suspended: false },
-      { id: 44, account: "sleepy", suspended: true },
+      { id: 42, account: "owner", suspended: false, permissions: { contents: "write", issues: "write" } },
+      { id: 43, account: "newbie", suspended: false, permissions: { contents: "read" } },
+      { id: 44, account: "sleepy", suspended: true, permissions: {} },
     ];
     const reposByInstallation: Record<number, Array<{ id: number; fullName: string }>> = {
       42: [
@@ -56,7 +56,25 @@ describe("syncGitHub", () => {
       return reposByInstallation[installationId] ?? [];
     };
 
-    await syncGitHub(ctx);
+    const result = await syncGitHub(ctx);
+    // Fix 4: result carries success counts (3 installations, 3 repos synced).
+    expect(result).toEqual({ ok: true, installations: 3, repositories: 3 });
+    // Last result + time stored in meta.
+    expect(Number(getMeta(ctx, "last_github_sync_at"))).toBe(ctx.now());
+    expect(JSON.parse(getMeta(ctx, "last_github_sync_result") ?? "null")).toMatchObject({
+      ok: true,
+      installations: 3,
+      repositories: 3,
+      at: ctx.now(),
+    });
+    // Fix 9: granted permissions stored per installation.
+    const storedPermissions = ctx.sql.one<{ permissions: string | null }>(
+      "SELECT permissions FROM github_installations WHERE installation_id = 42",
+    );
+    expect(JSON.parse(storedPermissions?.permissions ?? "null")).toEqual({
+      contents: "write",
+      issues: "write",
+    });
 
     const installations = ctx.sql.all<{ installation_id: number; account_login: string; suspended: number; updated_at: number }>(
       "SELECT installation_id, account_login, suspended, updated_at FROM github_installations ORDER BY installation_id ASC",
@@ -91,7 +109,16 @@ describe("syncGitHub", () => {
       throw new Error("github unreachable");
     };
 
-    await expect(syncGitHub(ctx)).resolves.toBeUndefined();
+    await expect(syncGitHub(ctx)).resolves.toEqual({
+      ok: false,
+      installations: 0,
+      repositories: 0,
+      error: "github unreachable",
+    });
+    expect(JSON.parse(getMeta(ctx, "last_github_sync_result") ?? "null")).toMatchObject({
+      ok: false,
+      error: "github unreachable",
+    });
 
     // Nothing was deleted on the failure path.
     expect(
@@ -117,7 +144,14 @@ describe("syncGitHub", () => {
       return [{ id: 200, fullName: "newbie/repo" }];
     };
 
-    await syncGitHub(ctx);
+    const result = await syncGitHub(ctx);
+    // Partial failure: counts reflect what synced, error names the failure.
+    expect(result).toEqual({
+      ok: false,
+      installations: 2,
+      repositories: 1,
+      error: "repos unavailable",
+    });
 
     // 42's repos untouched (not treated as "no longer listed"), 43 synced.
     expect(ctx.sql.one<{ enabled: number }>(

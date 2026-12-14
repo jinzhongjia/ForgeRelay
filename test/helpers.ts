@@ -44,7 +44,12 @@ export interface GitHubFakeResults {
   createComment: { id: number; url: string };
   listPullRequestFiles: string[];
   mintScopedToken: { token: string; expiresAt: number };
-  listInstallations: Array<{ id: number; account: string; suspended: boolean }>;
+  listInstallations: Array<{
+    id: number;
+    account: string;
+    suspended: boolean;
+    permissions?: Record<string, string>;
+  }>;
   listInstallationRepos: Array<{ id: number; fullName: string }>;
   listFailedDeliveries: Array<{
     id: number;
@@ -166,7 +171,10 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     },
     async listInstallations() {
       record("listInstallations", []);
-      return results.listInstallations;
+      return results.listInstallations.map((entry) => ({
+        ...entry,
+        permissions: entry.permissions ?? {},
+      }));
     },
     async listInstallationRepos(installationId) {
       record("listInstallationRepos", [installationId]);

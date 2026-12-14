@@ -1,4 +1,4 @@
-import { checkCsrf, verifyAccessJwt } from "./auth";
+import { checkCsrf, verifyAccessJwtDetailed } from "./auth";
 import { layout } from "./html";
 import type { PanelDeps, PanelHandlerResult, PanelPageContext, PanelSecretFlags } from "./services";
 import { handleHome } from "./pages/home";
@@ -18,6 +18,7 @@ import {
   handleCreateEnrollment,
   handleDevices,
   handleDevicesPost,
+  handleRenameDaemon,
   handleRevokeDaemon,
   handleSetMaxConcurrent,
   handleToggleExecute,
@@ -142,6 +143,10 @@ async function dispatch(pc: PanelPageContext, method: string): Promise<PanelHand
       if (a !== undefined && rest.length === 3 && (b === "max-concurrent" || b === "max_concurrent")) {
         if (method !== "POST") return methodNotAllowed();
         return handleSetMaxConcurrent(pc, a);
+      }
+      if (a !== undefined && rest.length === 3 && b === "rename") {
+        if (method !== "POST") return methodNotAllowed();
+        return handleRenameDaemon(pc, a);
       }
       if (a !== undefined && rest.length === 3 && b === "revoke") {
         if (method !== "POST") return methodNotAllowed();
@@ -342,18 +347,23 @@ export async function handlePanel(request: Request, deps: PanelDeps): Promise<Re
   const fetchFn = deps.fetch ?? deps.fetchFn;
 
   // 1. Access authentication.
-  const user = await verifyAccessJwt(request, {
+  const auth = await verifyAccessJwtDetailed(request, {
     teamDomain: env.ACCESS_TEAM_DOMAIN ?? "",
     aud: env.ACCESS_AUD ?? "",
     fetch: fetchFn,
     now: ctx.now,
     env: { DEV_ALLOW_UNAUTHENTICATED: env.DEV_ALLOW_UNAUTHENTICATED },
   });
+  const user = auth.user;
   if (user === null) {
+    // Fix 8: log only the sanitized failure category, and hint the two
+    // configuration values that most commonly mismatch.
+    ctx.log("warn", "panel.access_auth_failed", { reason: auth.reason, path });
     return simplePage(
       "未登录",
       "401 未登录",
-      "<p>请通过 Cloudflare Access 登录后再访问面板。</p>",
+      "<p>请通过 Cloudflare Access 登录后再访问面板。</p>" +
+        "<p>提示：登录失败时请检查 Access 团队域名（ACCESS_TEAM_DOMAIN）与应用 AUD（ACCESS_AUD）是否与 Access 应用的配置一致。</p>",
       401,
     );
   }

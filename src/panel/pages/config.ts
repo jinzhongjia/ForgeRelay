@@ -1,10 +1,12 @@
 import { compileConfig, type ConfigIssue } from "../../config/compile";
 import {
   activateRevision,
+  daemonSlugWarnings,
   diffLines,
   getActiveConfig,
   getProject,
   getRevision,
+  githubPermissionWarnings,
   listProjects,
   listRevisions,
   saveConfig,
@@ -39,6 +41,7 @@ const STARTER_YAML = `repo: owner/repo
 environments:
   - name: linux
     kind: daemon
+    # 配对后从「设备」页复制的设备 slug;仓库必须已在该设备上克隆到 cwd 的绝对路径
     daemon: linux-box
     cwd: /src/repo
 triggers:
@@ -51,9 +54,13 @@ triggers:
         environment: linux
         max_runtime: 1h
         idle_timeout: 10m
-        agent: { provider: claude }
+        # 无人值守运行需要显式 mode,否则 agent 可能卡在权限确认上;
+        # bypassPermissions 风险较高(工具调用不再逐个确认),仅自用环境使用
+        agent: { provider: claude, mode: bypassPermissions }
         prompt:
-          - text: "请处理这个问题"
+          - text: "\${{ paseo.prompt }}"
+          - text: "\${{ paseo.context }}"
+        github: { permissions: { contents: write, issues: write, pull_requests: write } }
 `;
 
 function parseBaseVersion(rawValue: string): number | null | undefined {
@@ -361,6 +368,17 @@ type SaveAttempt =
   | { kind: "errors"; errors: ConfigIssue[]; warnings: ConfigIssue[] }
   | { kind: "conflict"; currentVersion: number | null; currentYaml: string };
 
+/** Slugs of enrolled active daemons, for the Fix 6 save/validate warnings. */
+export function knownActiveDaemonSlugs(pc: PanelPageContext): string[] {
+  try {
+    return pc.ctx.sql
+      .all<{ slug: string }>("SELECT slug FROM daemons WHERE status = 'active'")
+      .map((row) => row.slug);
+  } catch {
+    return [];
+  }
+}
+
 function attemptSave(
   pc: PanelPageContext,
   input: { yaml: string; note: string | null; baseVersion: number | null; projectId?: string },
@@ -370,6 +388,7 @@ function attemptSave(
     author: pc.email,
     note: input.note,
     baseVersion: input.baseVersion,
+    knownDaemonSlugs: knownActiveDaemonSlugs(pc),
     ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
   });
   if (result.ok) {
@@ -435,7 +454,12 @@ export function handleConfigPost(
   if (action === "validate") {
     const compiled = compileConfig(yamlText);
     if (compiled.ok) {
-      return renderEditor([], compiled.warnings, undefined, undefined, "校验通过，尚未保存。");
+      const warnings = [
+        ...compiled.warnings,
+        ...daemonSlugWarnings(compiled.config, knownActiveDaemonSlugs(pc)),
+        ...githubPermissionWarnings(pc.ctx.sql, compiled.config),
+      ];
+      return renderEditor([], warnings, undefined, undefined, "校验通过，尚未保存。");
     }
     return renderEditor(compiled.errors, compiled.warnings);
   }

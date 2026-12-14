@@ -93,6 +93,23 @@ function runsForDaemon(pc: PanelPageContext, daemon: DaemonRow): DeviceRunRow[] 
 interface EnrollmentNotice {
   token: string;
   expiresAt: number;
+  permissions: string[];
+}
+
+/** Exact real-CLI command for a pairing key (Fix 1; there is no --enroll). */
+export function pairingCommand(publicUrl: string, notice: EnrollmentNotice): string {
+  const base = publicUrl.replace(/\/+$/, "");
+  const permissionArgs = notice.permissions.includes("hub.execute")
+    ? " --permission hub.execute"
+    : "";
+  return `paseo hub connect ${base} --api-key ${notice.token}${permissionArgs}`;
+}
+
+/** Daemon slug format accepted by the rename form (Fix 6). */
+export const DAEMON_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u;
+
+export function isValidDaemonSlug(slug: string): boolean {
+  return slug.length >= 1 && slug.length <= 72 && DAEMON_SLUG_PATTERN.test(slug);
 }
 
 export function handleDevices(
@@ -110,7 +127,7 @@ export function handleDevices(
       ? html`<div class="card">
           <h2>配对码（仅显示一次）</h2>
           <p>请在设备上运行以下命令完成配对（有效期至 ${formatTime(enrollment.expiresAt)}）：</p>
-          <pre>paseo hub connect ${ctx.publicUrl.replace(/\/+$/, "")} --enroll ${enrollment.token}</pre>
+          <pre>${pairingCommand(ctx.publicUrl, enrollment)}</pre>
           <p class="muted">配对码只在本次页面显示一次，页面刷新后不再出现；请妥善保存，勿写入日志。</p>
         </div>`
       : "";
@@ -143,6 +160,10 @@ export function handleDevices(
         <form class="inline" method="post" action="/panel/devices/${seg(daemon.id)}/max-concurrent">
           <label>并发上限 <input type="number" name="max_concurrent" value="${daemon.max_concurrent}" min="0" max="100" required style="width:72px"></label>
           <button type="submit" class="secondary">保存</button>
+        </form>
+        <form class="inline" method="post" action="/panel/devices/${seg(daemon.id)}/rename">
+          <label>新 slug <input type="text" name="new_slug" value="${daemon.slug}" autocomplete="off" style="width:130px"></label>
+          <button type="submit" class="secondary">重命名</button>
         </form>
         <form class="inline" method="post" action="/panel/devices/${seg(daemon.id)}/revoke">
           <input type="text" name="confirm_slug" placeholder="输入设备 slug 确认吊销" autocomplete="off">
@@ -211,15 +232,68 @@ export function enrollmentPermissionsFromForm(pc: PanelPageContext): string[] {
   return ["hub.execute"];
 }
 
-/** POST /panel/devices/enroll — one-time enrollment token, shown once on the devices page. */
+/**
+ * POST /panel/devices/enroll — one-time pairing key, shown once on the
+ * devices page with the exact `paseo hub connect --api-key` command.
+ */
 export async function handleCreateEnrollment(pc: PanelPageContext): Promise<PanelHandlerResult> {
   const permissions = enrollmentPermissionsFromForm(pc);
-  const created = await pc.services.createEnrollmentToken({ permissions });
-  const result = handleDevices(pc, { token: created.token, expiresAt: created.expiresAt });
+  const created =
+    typeof pc.services.createPairingKey === "function"
+      ? await pc.services.createPairingKey({ permissions })
+      : await pc.services.createEnrollmentToken({ permissions });
+  const result = handleDevices(pc, {
+    token: created.token,
+    expiresAt: created.expiresAt,
+    permissions,
+  });
   return panelResult(result.response, {
-    action: "daemon.enroll_token.create",
+    action: "daemon.pairing_key.create",
     target: "enrollment",
     detail: { expiresAt: created.expiresAt, permissions },
+  });
+}
+
+/**
+ * POST /panel/devices/{id}/rename — rename a daemon slug (Fix 6). The
+ * submitted slug must already be in slug format; uniqueness is enforced
+ * by admin.renameDaemon (audited). A missing/conflicting rename flashes
+ * an error instead of silently succeeding.
+ */
+export async function handleRenameDaemon(
+  pc: PanelPageContext,
+  daemonId: string,
+): Promise<PanelHandlerResult> {
+  const daemon = getDaemon(pc, daemonId);
+  if (daemon === undefined) {
+    return panelResult(redirect303("/panel/devices", `未找到设备：${daemonId}`, "error"));
+  }
+  const newSlug = formFieldTrimmed(pc, "new_slug", "slug", "daemon_slug", "newSlug");
+  if (!isValidDaemonSlug(newSlug)) {
+    return panelResult(
+      redirect303(
+        "/panel/devices",
+        `重命名失败：slug「${newSlug}」格式无效（小写字母/数字/连字符，长度 1-72）`,
+        "error",
+      ),
+    );
+  }
+  let renamed: unknown;
+  try {
+    renamed = await pc.services.renameDaemon(daemon.id, newSlug, pc.email);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "操作失败";
+    return panelResult(redirect303("/panel/devices", `重命名设备失败：${message}`, "error"));
+  }
+  if (renamed === undefined || renamed === null || renamed === false) {
+    return panelResult(
+      redirect303("/panel/devices", `重命名失败：slug「${newSlug}」已被占用`, "error"),
+    );
+  }
+  return panelResult(redirect303("/panel/devices", `设备已重命名：${daemon.slug} → ${newSlug}`), {
+    action: "daemon.rename",
+    target: daemon.id,
+    detail: { previousSlug: daemon.slug, slug: newSlug },
   });
 }
 
@@ -350,6 +424,7 @@ export async function handleDevicesPost(pc: PanelPageContext): Promise<PanelHand
   if (daemonId === "") {
     return panelResult(redirect303("/panel/devices", "缺少设备 ID", "error"));
   }
+  if (action === "rename") return handleRenameDaemon(pc, daemonId);
   if (action === "revoke") return handleRevokeDaemon(pc, daemonId);
   if (action === "set_max_concurrent" || action === "max_concurrent") {
     return handleSetMaxConcurrent(pc, daemonId);

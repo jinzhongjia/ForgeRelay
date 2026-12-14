@@ -5,6 +5,14 @@ import type { HubContext } from "../hub/context";
 // the panel talks to them only through this interface. Everything else the
 // panel reads straight from the SQL tables (src/db/schema.ts).
 
+/** Result of a GitHub sync (Fix 4): counts on success, sanitized error otherwise. */
+export interface GitHubSyncResult {
+  ok: boolean;
+  installations: number;
+  repositories: number;
+  error?: string;
+}
+
 export interface PanelServices {
   /**
    * Create a pairing code. `permissions` is the panel-approved permission
@@ -13,6 +21,17 @@ export interface PanelServices {
   createEnrollmentToken(options?: {
     permissions?: string[];
   }): Promise<{ token: string; expiresAt: number }>;
+  /**
+   * Create a one-time pairing key for the real CLI flow
+   * (`paseo hub connect --api-key <key>`). Exchanged at
+   * POST /api/v1/daemons/enrollment-tokens for an enrollment token
+   * carrying the same approved permissions (Fix 1).
+   */
+  createPairingKey(options?: {
+    permissions?: string[];
+  }): Promise<{ token: string; expiresAt: number }>;
+  /** Rename a daemon slug (validated + unique checked by the implementation); undefined when missing/conflicting. */
+  renameDaemon(daemonId: string, slug: string, actor: string): Promise<unknown>;
   revokeDaemon(daemonId: string, actor: string): Promise<void>;
   setDaemonExecute(daemonId: string, enabled: boolean, actor: string): Promise<void>;
   setDaemonMaxConcurrent(daemonId: string, n: number, actor: string): Promise<void>;
@@ -21,7 +40,7 @@ export interface PanelServices {
   simulate(input: { eventName: string; payload: unknown; yaml?: string; callAi: boolean }): Promise<unknown>;
   isConnected(daemonId: string): boolean;
   /** Sync GitHub installations/repositories now (Fix 2; never throws). */
-  syncGitHub(): Promise<void>;
+  syncGitHub(): Promise<GitHubSyncResult>;
   /** Per-repository enable switch; audited by the implementation. */
   setRepositoryEnabled(
     installationId: number,

@@ -42,6 +42,96 @@ export interface SaveConfigInput {
   /** Active version the edit was based on; null for a brand-new project. */
   baseVersion: number | null;
   projectId?: string;
+  /**
+   * Slugs of enrolled active daemons (Fix 6). When provided, environments
+   * whose `daemon` slug is not in this set produce a WARNING (the store
+   * itself cannot see daemons; the panel supplies the set).
+   */
+  knownDaemonSlugs?: Iterable<string>;
+}
+
+const PERMISSION_LEVEL_RANK: Record<string, number> = { read: 1, write: 2, admin: 3 };
+
+/** Warnings for environments pointing at daemons that are not enrolled/active. */
+export function daemonSlugWarnings(
+  config: CompiledConfig,
+  knownDaemonSlugs: Iterable<string>,
+): ConfigIssue[] {
+  const known = new Set(knownDaemonSlugs);
+  const warnings: ConfigIssue[] = [];
+  config.environments.forEach((environment, index) => {
+    if (!known.has(environment.daemon)) {
+      warnings.push({
+        path: ["environments", index, "daemon"],
+        message:
+          `environment ${environment.name} daemon slug "${environment.daemon}" is not an enrolled active daemon; ` +
+          `pair the device first and copy its slug from the 设备 page`,
+      });
+    }
+  });
+  return warnings;
+}
+
+interface InstallationPermissionRow {
+  installation_id: number;
+  permissions: string | null;
+}
+
+/**
+ * Permission preflight (Fix 9): WARNING (not error — sync may be stale)
+ * for every step github permission/level not granted by every synced
+ * installation covering the config's repo. Installations whose granted
+ * permissions were never synced (NULL column) are skipped, and when no
+ * synced installation covers the repo there is nothing to warn about.
+ */
+export function githubPermissionWarnings(sql: Sql, config: CompiledConfig): ConfigIssue[] {
+  const rows = sql.all<InstallationPermissionRow>(
+    "SELECT i.installation_id AS installation_id, i.permissions AS permissions " +
+      "FROM github_installations i " +
+      "JOIN github_repositories r ON r.installation_id = i.installation_id " +
+      "WHERE r.full_name = ? AND i.suspended = 0",
+    config.repo,
+  );
+  const covering: Array<{ installationId: number; permissions: Record<string, string> }> = [];
+  for (const row of rows) {
+    if (row.permissions === null || row.permissions === undefined) continue;
+    try {
+      const parsed: unknown = JSON.parse(row.permissions);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      const permissions: Record<string, string> = {};
+      for (const [name, level] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof level === "string") permissions[name] = level;
+      }
+      covering.push({ installationId: row.installation_id, permissions });
+    } catch {
+      // Unparseable stored permissions: treat as unknown, skip.
+      continue;
+    }
+  }
+  if (covering.length === 0) return [];
+
+  const warnings: ConfigIssue[] = [];
+  config.triggers.forEach((trigger, triggerIndex) => {
+    trigger.steps.forEach((step, stepIndex) => {
+      for (const [name, level] of Object.entries(step.github?.permissions ?? {})) {
+        for (const installation of covering) {
+          const granted = installation.permissions[name];
+          const grantedRank = granted !== undefined ? (PERMISSION_LEVEL_RANK[granted] ?? 0) : 0;
+          const requiredRank = PERMISSION_LEVEL_RANK[level] ?? 0;
+          if (grantedRank < requiredRank) {
+            warnings.push({
+              path: ["triggers", triggerIndex, "steps", stepIndex, "github", "permissions", name],
+              message:
+                `trigger ${trigger.name} step ${step.id} requests github permission ${name}:${level} ` +
+                `but installation ${installation.installationId} covering ${config.repo} grants ` +
+                `${name}:${granted ?? "none"} (sync may be stale; re-sync GitHub or grant the App permission)`,
+            });
+          }
+        }
+      }
+    });
+  });
+  return warnings;
 }
 
 export type SaveConfigResult =
@@ -213,6 +303,12 @@ export function saveConfig(
   }
   const { sql } = ctx;
   const repo = compiled.config.repo;
+  // Fix 6 + Fix 9 preflight warnings (never block the save).
+  const warnings: ConfigIssue[] = [...compiled.warnings];
+  if (input.knownDaemonSlugs !== undefined) {
+    warnings.push(...daemonSlugWarnings(compiled.config, input.knownDaemonSlugs));
+  }
+  warnings.push(...githubPermissionWarnings(sql, compiled.config));
 
   return sql.transaction((): SaveConfigResult => {
     let projectRow: ProjectRow | undefined;
@@ -222,7 +318,7 @@ export function saveConfig(
         return {
           ok: false,
           errors: [{ path: [], message: `unknown project: ${input.projectId}` }],
-          warnings: compiled.warnings,
+          warnings,
         };
       }
       if (projectRow.repo_full_name !== repo) {
@@ -234,7 +330,7 @@ export function saveConfig(
               message: `project repo cannot change from ${projectRow.repo_full_name} to ${repo}`,
             },
           ],
-          warnings: compiled.warnings,
+          warnings,
         };
       }
     } else {
@@ -278,7 +374,7 @@ export function saveConfig(
       baseVersion: input.baseVersion,
     });
 
-    return { ok: true, projectId, version, warnings: compiled.warnings };
+    return { ok: true, projectId, version, warnings };
   });
 }
 

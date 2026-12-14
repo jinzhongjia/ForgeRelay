@@ -1,5 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { __clearAccessKeyCacheForTests, checkCsrf, verifyAccessJwt } from "./auth";
+import {
+  __clearAccessKeyCacheForTests,
+  checkCsrf,
+  verifyAccessJwt,
+  verifyAccessJwtDetailed,
+} from "./auth";
 import { base64urlEncode } from "../security/crypto";
 
 const NOW_MS = 1_700_000_000_000;
@@ -214,6 +219,49 @@ describe("verifyAccessJwt", () => {
     await expect(
       verifyAccessJwt(bare, { env: { DEV_ALLOW_UNAUTHENTICATED: "0" } }),
     ).resolves.toBeNull();
+  });
+});
+
+describe("verifyAccessJwtDetailed failure reasons (Fix 8)", () => {
+  it("classifies missing header, aud mismatch, expired, bad signature, misconfigured", async () => {
+    // Missing header.
+    await expect(
+      verifyAccessJwtDetailed(new Request("https://hub.test/"), verifyOptions()),
+    ).resolves.toEqual({ user: null, reason: "missing_header" });
+
+    // AUD mismatch.
+    const wrongAud = await signToken({ aud: "wrong-aud" });
+    await expect(
+      verifyAccessJwtDetailed(requestWithToken(wrongAud), verifyOptions()),
+    ).resolves.toMatchObject({ reason: "aud_mismatch" });
+
+    // Expired (beyond skew).
+    const expired = await signToken({ exp: NOW_S - 3600, nbf: NOW_S - 7200 });
+    await expect(
+      verifyAccessJwtDetailed(requestWithToken(expired), verifyOptions()),
+    ).resolves.toMatchObject({ reason: "expired" });
+
+    // Bad signature (claims fine, wrong key).
+    const badSig = await signToken({}, otherPrivateKey);
+    await expect(
+      verifyAccessJwtDetailed(requestWithToken(badSig), verifyOptions()),
+    ).resolves.toMatchObject({ reason: "bad_signature" });
+
+    // Misconfigured: no AUD configured.
+    const valid = await signToken();
+    await expect(
+      verifyAccessJwtDetailed(requestWithToken(valid), {
+        teamDomain: TEAM_DOMAIN,
+        aud: "",
+        fetch: makeJwksFetch(),
+        now: () => NOW_MS,
+      }),
+    ).resolves.toMatchObject({ reason: "misconfigured" });
+
+    // Success.
+    await expect(
+      verifyAccessJwtDetailed(requestWithToken(valid), verifyOptions()),
+    ).resolves.toEqual({ user: { email: "me@example.com" }, reason: "ok" });
   });
 });
 

@@ -198,6 +198,21 @@ describe("simulate", () => {
     expect(snapshot(ctx)).toEqual(before);
   });
 
+  it("warns when an environment daemon slug is not an enrolled active daemon (Fix 6)", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "linux-box", "daemon-linux");
+    // win-box is NOT enrolled in this context.
+    const result = await simulate(ctx, {
+      eventName: "issue_comment",
+      payload: issueCommentPayload("@forge device=win fix it"),
+      callAi: false,
+    });
+    const messages = (result.warnings ?? []).map((warning) => warning.message);
+    expect(messages.some((message) => message.includes("win-box"))).toBe(true);
+    expect(messages.some((message) => message.includes("linux-box"))).toBe(false);
+  });
+
   it("shows invocation rejection for a bad device choice", async () => {
     const ctx = makeTestContext();
     seedConfig(ctx);

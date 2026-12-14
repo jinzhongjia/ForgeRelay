@@ -4,6 +4,9 @@ import type { Sql } from "./sql";
 // Schema v2 (additive, ALTER TABLE only): enrollment_tokens.permissions
 // (panel-approved permission set for a pairing code) and
 // daemons.idempotency_key (enrollment replay key, F16).
+// Schema v3 (additive): pairing_keys table (panel-issued one-time pairing
+// keys exchanged for enrollment tokens by the real Paseo CLI) and
+// github_installations.permissions (granted App permissions from sync).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -216,7 +219,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -245,9 +248,32 @@ function migrateV2(sql: Sql): void {
   );
 }
 
+/**
+ * v3 migration (additive only, idempotent): one-time pairing keys used by
+ * the real `paseo hub connect --api-key` flow (exchanged for a normal
+ * enrollment token at POST /api/v1/daemons/enrollment-tokens), plus the
+ * granted-permissions JSON captured per GitHub installation at sync time
+ * (permission preflight warnings on config save).
+ */
+function migrateV3(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS pairing_keys (" +
+      "id TEXT PRIMARY KEY, " +
+      "verifier TEXT NOT NULL UNIQUE, " +
+      "permissions TEXT NOT NULL DEFAULT '[\"hub.execute\"]', " +
+      "expires_at INTEGER NOT NULL, " +
+      "created_at INTEGER NOT NULL" +
+      ");",
+  );
+  if (!columnNames(sql, "github_installations").has("permissions")) {
+    sql.run("ALTER TABLE github_installations ADD COLUMN permissions TEXT");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
+  migrateV3(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

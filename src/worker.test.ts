@@ -15,6 +15,10 @@ const stub = {
 const env = {
   HUB: { getByName: () => stub },
   WEBHOOK_SECRET: "test-secret",
+  PEPPER: "test-pepper",
+  COMPLETION_SECRET: "test-completion-secret",
+  GITHUB_APP_ID: "12345",
+  GITHUB_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----\n",
 } as never;
 
 const fetchWorker = worker.fetch as (request: Request, envArg: unknown) => Promise<Response>;
@@ -25,6 +29,45 @@ function request(path: string, ip: string, method = "GET"): Request {
     headers: { "cf-connecting-ip": ip },
   });
 }
+
+describe("worker /health (Fix 10)", () => {
+  it("returns 200 with boolean secret flags when all required secrets are set", async () => {
+    const response = await fetchWorker(request("/health", "192.0.2.9"), env);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      ok: true,
+      secrets: {
+        WEBHOOK_SECRET: true,
+        PEPPER: true,
+        COMPLETION_SECRET: true,
+        GITHUB_APP_ID: true,
+        GITHUB_APP_PRIVATE_KEY: true,
+      },
+    });
+  });
+
+  it("returns 503 with booleans only when a secret is missing (never values)", async () => {
+    const partial = {
+      HUB: { getByName: () => stub },
+      WEBHOOK_SECRET: "test-secret",
+      PEPPER: "",
+    } as never;
+    const response = await fetchWorker(request("/health", "192.0.2.9"), partial);
+    expect(response.status).toBe(503);
+    const payload = await response.json();
+    expect(payload).toEqual({
+      ok: false,
+      secrets: {
+        WEBHOOK_SECRET: true,
+        PEPPER: false,
+        COMPLETION_SECRET: false,
+        GITHUB_APP_ID: false,
+        GITHUB_APP_PRIVATE_KEY: false,
+      },
+    });
+    expect(JSON.stringify(payload)).not.toContain("test-secret");
+  });
+});
 
 describe("worker rate limiting (F11)", () => {
   beforeEach(() => {
@@ -65,6 +108,21 @@ describe("worker rate limiting (F11)", () => {
     }
     const limited = await fetchWorker(
       request("/api/daemons/socket", "198.51.100.7"),
+      env,
+    );
+    expect(limited.status).toBe(429);
+  });
+
+  it("rate-limits POST /api/v1/daemons/enrollment-tokens like enroll (Fix 1)", async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const response = await fetchWorker(
+        request("/api/v1/daemons/enrollment-tokens", "203.0.113.99", "POST"),
+        env,
+      );
+      expect(response.status).toBe(200);
+    }
+    const limited = await fetchWorker(
+      request("/api/v1/daemons/enrollment-tokens", "203.0.113.99", "POST"),
       env,
     );
     expect(limited.status).toBe(429);

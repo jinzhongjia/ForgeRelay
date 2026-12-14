@@ -204,7 +204,12 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
     },
 
     async listInstallations() {
-      const installations: Array<{ id: number; account: string; suspended: boolean }> = [];
+      const installations: Array<{
+        id: number;
+        account: string;
+        suspended: boolean;
+        permissions: Record<string, string>;
+      }> = [];
       let url: string | undefined = `${apiBase}/app/installations`;
       const seen = new Set<string>();
       while (url !== undefined) {
@@ -228,7 +233,21 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
             suspended = record["suspended_at"] !== null && record["suspended_at"] !== undefined;
           }
           const id = Number(record["id"] ?? 0);
-          installations.push({ id: Number.isFinite(id) ? id : 0, account, suspended });
+          // Granted permissions (Fix 9): GET /app/installations returns a
+          // permissions object per installation; keep string levels only.
+          const permissions: Record<string, string> = {};
+          const rawPermissions = record["permissions"];
+          if (rawPermissions !== null && typeof rawPermissions === "object") {
+            for (const [name, level] of Object.entries(rawPermissions as AnyRecord)) {
+              if (typeof level === "string") permissions[name] = level;
+            }
+          }
+          installations.push({
+            id: Number.isFinite(id) ? id : 0,
+            account,
+            suspended,
+            permissions,
+          });
         }
         const next = nextLink(result.headers);
         url = next !== undefined ? resolveNextUrl(next, apiBase) : undefined;

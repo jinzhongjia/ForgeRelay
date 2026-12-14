@@ -1,6 +1,7 @@
 import { html, raw } from "../html";
 import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
+import { getLastGitHubSync } from "../../hub/github-sync";
 import {
   formField,
   formFieldTrimmed,
@@ -84,6 +85,13 @@ export function handleGithub(pc: PanelPageContext): PanelHandlerResult {
   const secretRow = (label: string, isSet: boolean) =>
     html`<tr><td>${label}</td><td class="${isSet ? "ok-text" : "bad-text"}">${setText(isSet)}</td></tr>`;
 
+  // Fix 4: last sync status/time from meta.
+  const lastSync = getLastGitHubSync(ctx);
+  const lastSyncHtml =
+    lastSync === undefined
+      ? html`<p class="muted">上次同步：从未同步</p>`
+      : html`<p class="${lastSync.ok ? "ok-text" : "bad-text"}">上次同步：${lastSync.ok ? "成功" : "失败"}（${formatInt(lastSync.installations)} 个安装，${formatInt(lastSync.repositories)} 个仓库）· ${formatTime(lastSync.at)}${lastSync.error !== undefined ? ` · 错误：${lastSync.error}` : ""}</p>`;
+
   const body = html`
     <h1>GitHub</h1>
     <div class="card">
@@ -103,6 +111,7 @@ export function handleGithub(pc: PanelPageContext): PanelHandlerResult {
     <form class="inline" method="post" action="/panel/github/sync">
       <button type="submit">立即同步</button>
     </form>
+    ${raw(lastSyncHtml)}
     <table>
       <thead><tr><th>安装 ID</th><th>账号</th><th>状态</th><th>更新时间</th></tr></thead>
       <tbody>${raw(installationRows === "" ? `<tr><td colspan="4" class="muted">暂无安装记录</td></tr>` : installationRows)}</tbody>
@@ -144,18 +153,36 @@ export async function handleReplayReceipt(
   });
 }
 
-/** POST /panel/github/sync — sync installations/repositories now (Fix 2d). */
+/** POST /panel/github/sync — sync installations/repositories now (Fix 2d, Fix 4 result). */
 export async function handleSyncGitHub(pc: PanelPageContext): Promise<PanelHandlerResult> {
+  let result: Awaited<ReturnType<PanelPageContext["services"]["syncGitHub"]>> | void;
   try {
-    await pc.services.syncGitHub();
+    result = await pc.services.syncGitHub();
   } catch (error) {
     const message = error instanceof Error ? error.message : "操作失败";
     return panelResult(redirect303("/panel/github", `GitHub 同步失败：${message}`, "error"));
   }
-  return panelResult(redirect303("/panel/github", "GitHub 安装与仓库已同步"), {
+  if (result !== undefined && result !== null && result.ok === false) {
+    return panelResult(
+      redirect303("/panel/github", `GitHub 同步失败：${result.error ?? "未知错误"}`, "error"),
+      {
+        action: "github.sync",
+        target: "github",
+        detail: { ok: false, error: result.error ?? null },
+      },
+    );
+  }
+  const flash =
+    result !== undefined && result !== null
+      ? `GitHub 同步成功：${result.installations} 个安装，${result.repositories} 个仓库`
+      : "GitHub 安装与仓库已同步";
+  return panelResult(redirect303("/panel/github", flash), {
     action: "github.sync",
     target: "github",
-    detail: {},
+    detail:
+      result !== undefined && result !== null
+        ? { ok: true, installations: result.installations, repositories: result.repositories }
+        : {},
   });
 }
 

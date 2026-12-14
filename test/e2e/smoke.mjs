@@ -3,7 +3,9 @@
 // Drives the real Worker + HubDO with a fake GitHub API (node:http) and a fake
 // Paseo daemon (global WebSocket, Node >= 22 headers option):
 //   (a) save a project config through the panel,
-//   (b) mint an enrollment token in the panel, enroll the fake daemon,
+//   (b) mint a pairing key in the panel, exchange it at
+//       POST /api/v1/daemons/enrollment-tokens (exactly like the real
+//       `paseo hub connect --api-key` CLI), then enroll the fake daemon,
 //   (c) connect the daemon socket and answer `hello` with `server_info`,
 //   (d) POST a signed issue_comment webhook ("@forge fix it" from tester),
 //   (e) answer create_agent_request, run the F4 watch sequence, deliver
@@ -197,8 +199,9 @@ function minimalEnv() {
 
 function startWrangler(port, persistDir, logs) {
   const child = spawn(
-    "npx",
+    "pnpm",
     [
+      "exec",
       "wrangler",
       "dev",
       "--port",
@@ -341,7 +344,7 @@ async function main() {
       `        max_runtime: 1h`,
       `        idle_timeout: 10m`,
       `        startup_timeout: 30m`,
-      `        agent: { provider: claude }`,
+      `        agent: { provider: claude, mode: bypassPermissions }`,
       `        title: "Fix it"`,
       `        prompt:`,
       `          - text: "\${{ paseo.prompt }}"`,
@@ -390,9 +393,41 @@ async function main() {
       });
       const text = await res.text();
       assert(res.ok, `enroll-token POST failed: ${res.status} ${text.slice(0, 300)}`);
-      const match = /--enroll\s+([A-Za-z0-9_-]{10,})/u.exec(text);
-      assert(match !== null, "panel response did not contain an enrollment token");
-      const enrollmentToken = match[1];
+      // Fix 1: the panel shows the exact real-CLI command with a pairing
+      // key as --api-key (there is no --enroll option in the real CLI).
+      const match = /--api-key\s+([A-Za-z0-9_-]{10,})/u.exec(text);
+      assert(match !== null, "panel response did not contain a pairing key (--api-key)");
+      assert(
+        text.includes("--permission hub.execute"),
+        "panel command must include --permission hub.execute when the execute checkbox was checked",
+      );
+      const pairingKey = match[1];
+
+      // Exactly like the CLI: exchange the pairing key for a one-time
+      // enrollment token at POST /api/v1/daemons/enrollment-tokens.
+      const exchangeRes = await fetch(`${base}/api/v1/daemons/enrollment-tokens`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${pairingKey}` },
+      });
+      const exchangeText = await exchangeRes.text();
+      assert(
+        exchangeRes.status === 201,
+        `enrollment-token exchange failed: ${exchangeRes.status} ${exchangeText.slice(0, 300)}`,
+      );
+      const issued = JSON.parse(exchangeText);
+      assert(
+        Object.keys(issued).sort().join(",") === "expiresAt,token",
+        `exchange response must be exactly {token, expiresAt}, got: ${exchangeText.slice(0, 300)}`,
+      );
+      assert(
+        typeof issued.token === "string" && issued.token.length >= 32,
+        `issued enrollment token too short: ${exchangeText.slice(0, 300)}`,
+      );
+      assert(
+        typeof issued.expiresAt === "string" && !Number.isNaN(Date.parse(issued.expiresAt)),
+        `issued expiresAt is not ISO-8601: ${exchangeText.slice(0, 300)}`,
+      );
+      const enrollmentToken = issued.token;
 
       daemonId = randomUUID();
       daemonCredential = randomBytes(32).toString("base64url");

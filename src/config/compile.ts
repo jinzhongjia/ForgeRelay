@@ -654,6 +654,18 @@ export function compileConfig(yamlText: string): CompileResult {
         );
       }
 
+      // Fix 5: unattended runs block on provider permission prompts when
+      // no explicit mode is set — warn (never error) so operators set one
+      // (e.g. mode: bypassPermissions, or acceptEdits for Claude).
+      if (step.agent.mode === undefined || step.agent.mode.trim() === "") {
+        warnings.push({
+          path: [...stepPath, "agent", "mode"],
+          message:
+            `trigger ${trigger.name} step ${step.id} agent has no mode; ` +
+            `unattended runs may block on permission prompts — set an explicit mode such as bypassPermissions or acceptEdits`,
+        });
+      }
+
       // Dynamic inline agent fields are not supported (upstream rejects
       // templates in agent scalar fields; named-agent selection is out of
       // scope for ForgeRelay's schema).

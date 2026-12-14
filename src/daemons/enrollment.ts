@@ -411,6 +411,144 @@ function hubSecretsUnconfigured(): Response {
   return Response.json({ error: "hub_secrets_unconfigured" }, { status: 503 });
 }
 
+/** Origin of PUBLIC_URL, or null when unset/unparseable (check skipped). */
+export function publicUrlOrigin(publicUrl: string): string | null {
+  if (publicUrl.trim() === "") return null;
+  try {
+    return new URL(publicUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * PUBLIC_URL mismatch guard (deployability Fix 2): when the request URL's
+ * origin differs from PUBLIC_URL's origin, pairing/enrollment must fail
+ * with 409 BEFORE any token/key is consumed — a misbound custom domain
+ * otherwise burns the one-time credential against the wrong origin.
+ */
+export function publicUrlMismatchResponse(ctx: HubContext, request: Request): Response | null {
+  const expected = publicUrlOrigin(ctx.publicUrl);
+  if (expected === null) return null;
+  let actual: string;
+  try {
+    actual = new URL(request.url).origin;
+  } catch {
+    return null;
+  }
+  if (actual === expected) return null;
+  return Response.json({ error: "public_url_mismatch", expected }, { status: 409 });
+}
+
+// --- pairing key exchange (real Paseo CLI flow, deployability Fix 1) -------
+//
+// The real CLI has no `--enroll` option: `paseo hub connect <origin>
+// --api-key <secret> --permission hub.execute` calls
+// POST /api/v1/daemons/enrollment-tokens with `Authorization: Bearer
+// <api-key>` and expects 201 `{token, expiresAt}` (upstream
+// EnrollmentTokenSchema). The panel therefore issues a one-time *pairing
+// key* (stored in pairing_keys with the panel-approved permissions); this
+// exchange consumes it atomically and issues a normal enrollment token
+// carrying the same approved permissions, which the daemon then spends at
+// POST /api/daemons/enroll (already implemented above).
+
+export const PAIRING_KEY_LIFETIME_MS = ENROLLMENT_LIFETIME_MS;
+
+export interface CreatePairingKeyOptions {
+  permissions?: string[];
+}
+
+/**
+ * Create a one-time pairing key (32 random bytes base64url, 10 minutes).
+ * Only its verifier is stored, together with the panel-approved
+ * permission set. The plaintext is returned exactly once for the
+ * `paseo hub connect --api-key` command.
+ */
+export async function createPairingKey(
+  ctx: HubContext,
+  options: CreatePairingKeyOptions | string[] = {},
+): Promise<{ token: string; expiresAt: number }> {
+  const requested = Array.isArray(options) ? options : options.permissions;
+  const permissions = [...new Set(requested ?? DEFAULT_ENROLLMENT_PERMISSIONS)];
+  const token = base64urlEncode(ctx.randomBytes(32));
+  const verifier = await verifierFor(ctx, token);
+  const now = ctx.now();
+  const expiresAt = now + PAIRING_KEY_LIFETIME_MS;
+  ctx.sql.transaction(() => {
+    ctx.sql.run("DELETE FROM pairing_keys WHERE expires_at <= ?", now);
+    ctx.sql.run(
+      "INSERT INTO pairing_keys (id, verifier, permissions, expires_at, created_at) " +
+        "VALUES (?, ?, ?, ?, ?)",
+      ctx.uuid(),
+      verifier,
+      JSON.stringify(permissions),
+      expiresAt,
+      now,
+    );
+  });
+  return { token, expiresAt };
+}
+
+/**
+ * POST /api/v1/daemons/enrollment-tokens — exchange a panel-issued pairing
+ * key (Bearer) for a one-time enrollment token. 201 `{token, expiresAt}`
+ * exactly (upstream EnrollmentTokenSchema: token min 32 chars, ISO-8601
+ * expiresAt). 401 for a missing/invalid/expired key, 503 when hub secrets
+ * are unconfigured, 409 on PUBLIC_URL mismatch (key NOT consumed).
+ */
+export async function handleIssueEnrollmentToken(
+  ctx: HubContext,
+  request: Request,
+): Promise<Response> {
+  const mismatch = publicUrlMismatchResponse(ctx, request);
+  if (mismatch !== null) return mismatch;
+  if (!pepperConfigured(ctx)) return hubSecretsUnconfigured();
+  const apiKey = bearer(request.headers.get("authorization"));
+  if (apiKey === undefined || apiKey === "") {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  }
+  const keyVerifier = await verifierFor(ctx, apiKey);
+  const token = base64urlEncode(ctx.randomBytes(32));
+  const tokenVerifier = await verifierFor(ctx, token);
+  const now = ctx.now();
+  const expiresAt = now + ENROLLMENT_LIFETIME_MS;
+
+  type ExchangeOutcome = { kind: "ok" } | { kind: "invalid" };
+  const outcome = ctx.sql.transaction((): ExchangeOutcome => {
+    const row = ctx.sql.one<{ id: string; permissions: string | null; expires_at: number }>(
+      "SELECT id, permissions, expires_at FROM pairing_keys WHERE verifier = ?",
+      keyVerifier,
+    );
+    if (row === undefined) return { kind: "invalid" };
+    if (row.expires_at <= now) {
+      ctx.sql.run("DELETE FROM pairing_keys WHERE verifier = ?", keyVerifier);
+      return { kind: "invalid" };
+    }
+    const permissions = parseApprovedPermissions(row.permissions);
+    // Consume the pairing key and issue the enrollment token atomically.
+    ctx.sql.run("DELETE FROM pairing_keys WHERE verifier = ?", keyVerifier);
+    ctx.sql.run("DELETE FROM enrollment_tokens WHERE expires_at <= ?", now);
+    ctx.sql.run(
+      "INSERT INTO enrollment_tokens (id, verifier, permissions, expires_at, created_at) " +
+        "VALUES (?, ?, ?, ?, ?)",
+      ctx.uuid(),
+      tokenVerifier,
+      JSON.stringify(permissions),
+      expiresAt,
+      now,
+    );
+    return { kind: "ok" };
+  });
+
+  if (outcome.kind !== "ok") {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  }
+  return Response.json(
+    { token, expiresAt: new Date(expiresAt).toISOString() },
+    { status: 201 },
+  );
+}
+
 function daemonSlugConflict(slug: string): Response {
   return Response.json({ error: "daemon_slug_conflict", slug }, { status: 409 });
 }
@@ -419,6 +557,10 @@ export async function handleEnroll(
   ctx: HubContext,
   request: Request,
 ): Promise<Response> {
+  // Fix 2: a mismatched PUBLIC_URL origin fails 409 before the one-time
+  // token is looked up or consumed.
+  const mismatch = publicUrlMismatchResponse(ctx, request);
+  if (mismatch !== null) return mismatch;
   const token = bearer(request.headers.get("authorization"));
   if (token === undefined) return Response.json({ error: "unauthorized" }, { status: 401 });
   // F2: without a pepper no verifier can be computed safely — refuse with

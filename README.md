@@ -15,24 +15,34 @@ Cron 每 10 分钟 ─▶ hub.reconcile() 兜底重设 Alarm
 
 - `src/worker.ts`：路由（`/health`、`/webhook` 验签后转发 DO，其余全部转发给 HubDO）、`scheduled()`。
 - `src/hub/durable-object.ts`：`HubDO` 类，在 DO 内组装唯一的 `HubContext`（SQL、GitHub 客户端、Workers AI 分类器、Socket 传输、dispatcher），驱动 Alarm。
-- 路由表：`POST /webhook`、`POST /api/daemons/enroll`、`PATCH/DELETE /api/daemons/{id}`、`GET /api/daemons/socket`（WS）、`/agent-executions/{id}/mcp`、`GET /`（302 跳转 `/panel`，不鉴权、无数据）、面板 `/panel` 与 `/panel/*`。
+- 路由表：`POST /webhook`、`POST /api/v1/daemons/enrollment-tokens`（真实 CLI 的配对码兑换）、`POST /api/daemons/enroll`、`PATCH/DELETE /api/daemons/{id}`、`GET /api/daemons/socket`（WS）、`/agent-executions/{id}/mcp`、`GET /`（302 跳转 `/panel`，不鉴权、无数据）、面板 `/panel` 与 `/panel/*`。
 
 ## 部署
 
-前置：Cloudflare 账号（Workers Paid 可选，免费额度足够自用）、一个域名、Node 26 + pnpm。
+### 前置
+
+先装好依赖并登录 Cloudflare，之后所有 wrangler 命令都统一走 `pnpm exec wrangler`（不要用 `npx wrangler`，避免装到不一致的版本）：
+
+```bash
+pnpm install
+pnpm exec wrangler login
+```
+
+另外需要：Cloudflare 账号（Workers Paid 可选，免费额度足够自用）、一个域名、Node 26 + pnpm。
 
 ### 1. 创建 GitHub App
 
 在 GitHub → Settings → Developer settings → GitHub Apps → New GitHub App：
 
 - **Permissions**（Repository）：
-  - Issues: Read and write
-  - Pull requests: Read and write
-  - Contents: Read and write
   - Metadata: Read-only（GitHub 强制要求，不能去掉）
+  - Issues: Read and write（Hub 自己发评论、加 reaction 需要）
+  - Pull requests: Read-only（Hub 自己列 PR 文件需要；如果你的配置 step 声明了 `pull_requests: write`，这里也要给到写）
+  - 再加你的配置里任何 step 的 `github.permissions` 声明过的全部权限（且级别不低于声明的级别），否则派发时铸造安装 token 会失败、任务无法执行。常用权限包括：Contents（读写代码）、Checks（读写检查状态）、Statuses（读写 commit 状态）、Workflows（写工作流文件）；按你的配置实际用到的去勾，没用到的不要勾（最小权限）。面板配置页保存时会做权限预检：step 声明的权限若不被同步到的、覆盖该仓库的每个安装授予，会给出警告（同步可能过期，只是警告不是报错）。
 
-  App 的仓库权限必须覆盖你的配置里任何 step 的 `github.permissions` 声明过的全部权限（且级别不低于声明的级别），否则派发时铸造安装 token 会失败、任务无法执行。常用权限包括：Contents（读写代码）、Issues（读写议题/评论）、Pull requests（读写 PR 与其评论）、Metadata（只读，必选）、Checks（读写检查状态）、Statuses（读写 commit 状态）、Workflows（写工作流文件）；按你的配置实际用到的去勾，没用到的不要勾（最小权限）。
-- **Webhook**：打开，填 Webhook URL = `https://hub.你的域名/webhook`，Secret 自己生成一个随机串（第 3 步写进 Cloudflare Secrets，两边必须一致）；订阅事件：Issues、Issue comment、Pull request、Pull request review、Pull request review comment、Installation、Installation repositories（后两者驱动安装/仓库变更时立即同步仓库列表，不必等每日同步）。
+  App 的仓库权限必须覆盖你的配置里任何 step 的 `github.permissions` 声明过的全部权限（且级别不低于声明的级别），否则派发时铸造安装 token 会失败、任务无法执行。
+
+- **Webhook**：打开，填 Webhook URL = `https://hub.你的域名/webhook`，Secret 自己生成一个随机串（第 4 步写进 Cloudflare Secrets，两边必须一致）；订阅事件：Issues、Issue comment、Pull request、Pull request review、Pull request review comment、Installation、Installation repositories（后两者驱动安装/仓库变更时立即同步仓库列表，不必等每日同步）。
 - 生成私钥并下载。WebCrypto 只能导入 PKCS#8，若下载的是 PKCS#1（`BEGIN RSA PRIVATE KEY`），先转换：
 
   ```bash
@@ -41,81 +51,99 @@ Cron 每 10 分钟 ─▶ hub.reconcile() 兜底重设 Alarm
 
   转换后应为 `BEGIN PRIVATE KEY`。
 - 按需把 App 安装到目标账号/组织并勾选仓库（或安装时选具体仓库）。
-- 安装完成后，打开面板「GitHub」页点击「立即同步」，把安装与仓库列表同步进 Hub（之后也会每天自动同步一次，安装变更事件会触发即时同步）；同步后可用每仓库的启用开关决定是否接收该仓库的事件。
+- 安装完成后，打开面板「GitHub」页点击「立即同步」，把安装与仓库列表同步进 Hub（之后也会每天自动同步一次，安装变更事件会触发即时同步）；同步后可用每仓库的启用开关决定是否接收该仓库的事件。同步结果（安装数/仓库数或错误原因）会显示在页面上，也会出现在系统页的检查清单里。
 
-### 2. 修改 wrangler.jsonc 的 vars
+### 2. 创建 Cloudflare Access 应用并取得 AUD
 
-把占位值改成你的域名：`PUBLIC_URL`（带协议、无尾斜杠）、`ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`（下一步 Access 会给出）。`GITHUB_API_BASE` 留空字符串表示官方 `api.github.com`；`DEV_ALLOW_UNAUTHENTICATED` 生产环境保持 `"0"`。
-
-### 3. 写入 Secrets
-
-逐个执行（不要把值写进仓库）：
-
-```bash
-npx wrangler secret put WEBHOOK_SECRET
-npx wrangler secret put PEPPER
-npx wrangler secret put COMPLETION_SECRET
-npx wrangler secret put GITHUB_APP_ID
-npx wrangler secret put GITHUB_APP_PRIVATE_KEY   # 粘贴 PKCS#8 PEM 全文
-```
-
-WEBHOOK_SECRET / PEPPER / COMPLETION_SECRET 各用 32 字节随机值，例如 `openssl rand -hex 32`。
-
-### 4. 给面板域名配置 Cloudflare Access
+**先建 Access 应用、拿到 AUD，再改 vars、再部署**（顺序别反，否则面板要么打不开要么 401）。
 
 在 Zero Trust → Access → Applications 里建一个 Self-hosted 应用：**Hostname = Hub 主机名（与 `PUBLIC_URL` 同主机），Path = `panel`**。这样只覆盖 `/panel` 与 `/panel/*`（面板首页现在就在 `/panel`，`GET /` 只是个不鉴权的 302 跳转、不返回任何数据）；策略只放行你自己的身份（建议叠加 WebAuthn）。
+
+AUD 在哪找：打开刚建的 Access 应用 → **Overview**（页面上部的 **Basic information** 区域），把 **Application Audience (AUD) tag** 的值复制出来，下一步填进 vars 的 `ACCESS_AUD`；`ACCESS_TEAM_DOMAIN` 填你的团队域名（`*.cloudflareaccess.com` 的团队名部分，按 Dashboard 里显示的填）。
 
 **以下路径必须留在 Access 之外，不要把整个主机名都保护起来**，否则机器对机器的流量会被挡住、全部失效：
 
 - `/webhook` —— GitHub webhook，靠 HMAC-SHA256 验签鉴权；
-- `/api/daemons/*` —— daemon 配对与 WebSocket，靠 daemon 凭证鉴权；
+- `/api/daemons/*`、`/api/v1/daemons/*` —— daemon 配对与 WebSocket，靠 daemon 凭证鉴权；
 - `/agent-executions/*` —— agent 完成回调（MCP），靠按执行派生的 token 鉴权；
 - `/health` —— 健康检查。
 
-作为纵深防御，Worker 在 Access 之外还会自己校验 `Cf-Access-Jwt-Assertion` 头（团队域名 + AUD 见 vars），所以绕过 Access 的直连请求也会被拒（401）。注意：`wrangler dev` 本地没有 Access，第 4 步的生产环境才生效；本地用 `DEV_ALLOW_UNAUTHENTICATED=1`。
+作为纵深防御，Worker 在 Access 之外还会自己校验 `Cf-Access-Jwt-Assertion` 头（团队域名 + AUD 见 vars），所以绕过 Access 的直连请求也会被拒（401，页面会提示检查团队域名与 AUD，日志里只记录失败类别如 missing header / bad signature / aud mismatch / expired / misconfigured）。注意：`wrangler dev` 本地没有 Access，第 2 步的生产环境才生效；本地用 `DEV_ALLOW_UNAUTHENTICATED=1`。
 
-**限流（纵深防御，真正的控制在 WAF）**：Worker isolate 内置一个按 IP 的固定窗口限流（内存 Map，isolate 被回收就会清零、跨 isolate/机房也不共享，只是尽力而为的第一道兜底）：`POST /api/daemons/enroll` 10 次/分钟/IP、`/api/daemons/socket` 30 次/分钟/IP，超限返回 429 + `Retry-After`。在 Cloudflare Dashboard → Security → WAF → Rate limiting rules 建以下两条规则作为真正的控制（按 IP 计数、Action = Block、Duration 10 秒量级即可，上限与 Worker 内置值一致）：
+**限流（纵深防御，真正的控制在 WAF）**：Worker isolate 内置一个按 IP 的固定窗口限流（内存 Map，isolate 被回收就会清零、跨 isolate/机房也不共享，只是尽力而为的第一道兜底）：`POST /api/daemons/enroll` 与 `POST /api/v1/daemons/enrollment-tokens` 各 10 次/分钟/IP、`/api/daemons/socket` 30 次/分钟/IP，超限返回 429 + `Retry-After`。在 Cloudflare Dashboard → Security → WAF → Rate limiting rules 建以下规则作为真正的控制（按 IP 计数、Action = Block、Duration 10 秒量级即可，上限与 Worker 内置值一致）：
 
 | 规则 | 匹配条件 | 阈值 |
 | --- | --- | --- |
-| daemon 配对限流 | Method = POST 且 Path 以 `/api/daemons/enroll` 结尾 | 10 次 / 60 秒 / IP |
+| daemon 配对限流 | Method = POST 且 Path 以 `/api/daemons/enroll` 或 `/api/v1/daemons/enrollment-tokens` 结尾 | 10 次 / 60 秒 / IP |
 | daemon 连接限流 | Path 以 `/api/daemons/socket` 结尾 | 30 次 / 60 秒 / IP |
+
+### 3. 修改 wrangler.jsonc 的 vars
+
+把占位值改成你的域名：`PUBLIC_URL`（带协议、无尾斜杠）、`ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`（上一步 Access 应用给出）。`GITHUB_API_BASE` 留空字符串表示官方 `api.github.com`；`DEV_ALLOW_UNAUTHENTICATED` 生产环境保持 `"0"`。
+
+**`PUBLIC_URL` 必须与实际绑定的自定义域名完全一致**（协议 + 主机名一致，先在 Cloudflare 面板把 Worker 绑定到自定义域名，再让 `PUBLIC_URL` 指向它）：配对与 enrollment 接口会校验请求来源与 `PUBLIC_URL` 是否同源，不一致直接返回 409 `public_url_mismatch`（且不消耗配对码）；面板系统页也会把仍是占位值（`example`/`placeholder`/空）或与当前请求不同源的 `PUBLIC_URL` 标红。所以在绑定域名、改对 `PUBLIC_URL` 并重新部署之前，不要配对、也不要指望保存的配置能正常派发。
+
+### 4. 写入 Secrets
+
+逐个执行（不要把值写进仓库）。私钥必须用 stdin 从文件喂入，避免把 PEM 粘贴进 shell 历史或终端回显：
+
+```bash
+pnpm exec wrangler secret put WEBHOOK_SECRET
+pnpm exec wrangler secret put PEPPER
+pnpm exec wrangler secret put COMPLETION_SECRET
+pnpm exec wrangler secret put GITHUB_APP_ID
+pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY < private-key-pkcs8.pem
+```
+
+WEBHOOK_SECRET / PEPPER / COMPLETION_SECRET 各用 32 字节随机值，例如 `openssl rand -hex 32`。`wrangler.jsonc` 的 `secrets.required` 已声明这五个必填 secret，缺任何一个都会在部署/本地启动时被提示；部署后用 `/health` 复核（见第 6 步）。
 
 ### 5. 部署
 
 ```bash
-pnpm install
-npx wrangler deploy
+pnpm exec wrangler deploy --dry-run --outdir dist   # 可选：先打包预演
+pnpm exec wrangler deploy
 ```
 
-在 Cloudflare 面板把 Worker 绑定到自定义域名（例如 `hub.你的域名`），并确认 Cron `*/10 * * * *` 已生效（`wrangler.jsonc` 的 `triggers.crons` 已配置）。先用模拟器/干跑验证：
+在 Cloudflare 面板把 Worker 绑定到自定义域名（例如 `hub.你的域名`），确认它与 `PUBLIC_URL` 完全一致，并确认 Cron `*/10 * * * *` 已生效（`wrangler.jsonc` 的 `triggers.crons` 已配置）。
 
-```bash
-npx wrangler deploy --dry-run --outdir dist
-```
+### 6. 部署后清单
+
+部署完按顺序逐项确认，任何一项不绿先别配对：
+
+1. `GET /health` 返回 HTTP 200 且 `{"ok": true, "secrets": {...}}` 五项全 `true`（缺任何 secret 时返回 503 + 对应项为 `false`；响应只有布尔值，不含密钥本身）。
+2. 打开面板「系统」页安全检查清单全部通过：五个 secret 已设置、GitHub App 私钥格式有效（PKCS#8、`BEGIN/END PRIVATE KEY` 齐全）、`PUBLIC_URL` 已绑定真实域名并与当前请求一致、Access 已配置。
+3. 面板「GitHub」页点「立即同步」显示各安装数/仓库数且不报错；系统页上次同步状态为成功（失败时先看错误信息，通常是 App ID/私钥未配对或权限不足）。
+4. 用 Access 登录能打开面板首页（401 时按页面提示核对 `ACCESS_TEAM_DOMAIN` 与 `ACCESS_AUD`）。
 
 ## 配对设备
 
-1. 打开面板「设备」页，点击「生成配对码」（10 分钟有效）。
-2. 在要跑 agent 的电脑上执行页面给出的命令：
+1. 打开面板「设备」页，点击「生成配对码」（10 分钟有效，面板上只显示一次）。真实 CLI 没有 `--enroll` 参数：面板会按真实命令显示带 `--api-key` 的配对 key，执行权限勾选框勾上时命令末尾带 `--permission hub.execute`（CLI 要求 daemon 实际授予的权限与 `--permission` 列表完全一致，否则会断开；取消勾选时命令里没有这一段）。形态如下：
 
    ```bash
-   paseo hub connect https://hub.你的域名 --enroll <配对码>
+   paseo hub connect https://hub.你的域名 --api-key <配对码> --permission hub.execute
    ```
 
-3. daemon 会立刻回连 WebSocket 并保持在线；面板设备列表能看到它的状态与执行权限。如需允许它执行 Hub 任务，确认它有 `hub.execute` 权限（enroll 时默认授予，面板可开关）。
+2. CLI 会先用配对码调 `POST /api/v1/daemons/enrollment-tokens` 换一次性 enrollment token，再由 daemon 拿这个 token 去 `/api/daemons/enroll` 完成注册并回连 WebSocket；面板设备列表能看到它的状态与执行权限。如需允许它执行 Hub 任务，确认它有 `hub.execute` 权限（勾选时默认授予，面板可开关）。
+
+   若返回 409 `public_url_mismatch`，说明你运行命令的源地址与 `PUBLIC_URL` 不一致（域名没绑或 `PUBLIC_URL` 没改对），按第 3 步修正后重新部署再生成配对码。
+
+3. **配对完成后，复制设备页上该设备的 slug**，填进下面配置的 `environments[].daemon`。slug 也可以在设备页直接改名（重命名表单会校验格式与唯一性并记录审计）。配置保存/校验与模拟器会对未配对（或已吊销）的 slug 给出警告。
 
 ## 写第一份配置
 
-面板「配置」页 → 新建配置。配置以 YAML 为准（同一份数据存进 HubDO 的版本化配置表），顶层 `repo` 必须与目标仓库全名一致（一个文档一个仓库）。最小示例：
+面板「配置」页 → 新建配置。配置以 YAML 为准（同一份数据存进 HubDO 的版本化配置表），顶层 `repo` 必须与目标仓库全名一致（一个文档一个仓库）。**仓库必须已经克隆在运行 daemon 的设备上**，且 `environments[].cwd` 写该克隆的绝对路径（Hub 与 daemon 都不会替你 clone）。最小示例：
 
 ```yaml
 repo: me/my-repo
 environments:
   - name: linux
     kind: daemon
-    daemon: linux-box        # 与设备配对后的 slug 一致
+    daemon: linux-box        # 与设备配对后的 slug 一致（从「设备」页复制）
     cwd: /home/me/src/my-repo
+  - name: win
+    kind: daemon
+    daemon: win-box          # 同上，Windows 设备的 slug
+    cwd: 'D:\src\my-repo'    # Windows 路径必须单引号包裹；不要用双引号（双引号里 \s、\m 等会被 YAML 当转义符吃掉）
 triggers:
   - name: fix
     on: github.issue_comment_created
@@ -127,14 +155,17 @@ triggers:
         environment: ${{ routing.environment }}
         max_runtime: 1h
         idle_timeout: 10m
-        agent: { provider: claude }
+        # 无人值守运行必须显式给 agent.mode，否则 agent 可能卡在权限确认上。
+        # bypassPermissions 表示工具调用不再逐个确认，风险较高，仅限自用自托管环境。
+        agent: { provider: claude, mode: bypassPermissions }
         title: "Fix #${{ event.number }}"
         prompt:
           - text: "${{ paseo.prompt }}"
+          - text: "${{ paseo.context }}"
         github: { permissions: { contents: write, issues: write, pull_requests: write } }
 ```
 
-保存即编译校验并生成新版本、立即生效；编译失败会把错误定位到字段。保存前可用「模拟器」页贴一条 webhook JSON 干跑匹配与路由。触发器未声明发送者白名单（`from_users` / `author_associations`）会被编译拒绝，这是防循环与防滥用的兜底。在测试仓库里验证通过后再接入正式仓库。
+保存即编译校验并生成新版本、立即生效；编译失败会把错误定位到字段。以下情况只给警告不拦截保存，看到时请逐项处理：step 的 agent 没写 `mode`（无人值守可能卡在权限提示）；environment 的 `daemon` slug 不是已配对的 active 设备；step 声明的 GitHub 权限不被同步到的、覆盖本仓库的每个安装授予（同步可能过期，重新同步后再看）。保存前可用「模拟器」页贴一条 webhook JSON 干跑匹配与路由（模拟器同样会提示未配对的 slug）。触发器未声明发送者白名单（`from_users` / `author_associations`）会被编译拒绝，这是防循环与防滥用的兜底。在测试仓库里验证通过后再接入正式仓库。
 
 ## 本地开发与测试
 
@@ -159,11 +190,11 @@ ACCESS_AUD=
 
 把私钥写成 `GITHUB_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"`（双引号内 `\n` 转义）即可。
 
-`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥与随机 secret）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 用面板保存配置、生成配对码、假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。
+`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥与随机 secret）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 用面板保存配置、生成配对码 → 像真实 CLI 一样先调 `/api/v1/daemons/enrollment-tokens` 换 enrollment token、再假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。
 
 ## 运维要点
 
-- **回滚 Worker**：`npx wrangler rollback`；配置回滚在面板「配置」历史里选版本设为生效（生成新版本，不改历史）。
+- **回滚 Worker**：`pnpm exec wrangler rollback`；配置回滚在面板「配置」历史里选版本设为生效（生成新版本，不改历史）。
 - **不丢事件**：回执 claim 与待办在同一事务；处理失败 GitHub 侧标记失败投递，Cron 每 10 分钟触发的对账会要求 GitHub 重投（见设计 §6）。
 - **密钥轮换**：pepper 轮换等于全部设备重新配对；在面板系统页可查看 secret 设置状态。
 - **成本**：自用量级在 Workers Paid 含额的 10% 以内（见设计 §7）；建议在账号上设置 spending limit 告警。

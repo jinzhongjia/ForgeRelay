@@ -40,7 +40,15 @@ export interface GitHubClient {
     permissions: Record<string, "read" | "write">,
   ): Promise<{ token: string; expiresAt: number }>;
   revokeToken(token: string): Promise<void>;
-  listInstallations(): Promise<Array<{ id: number; account: string; suspended: boolean }>>;
+  listInstallations(): Promise<
+    Array<{
+      id: number;
+      account: string;
+      suspended: boolean;
+      /** Granted App permissions object from GET /app/installations, e.g. { contents: "write" }. */
+      permissions: Record<string, string>;
+    }>
+  >;
   listInstallationRepos(
     installationId: number,
   ): Promise<Array<{ id: number; fullName: string }>>;

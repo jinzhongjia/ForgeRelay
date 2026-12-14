@@ -44,7 +44,7 @@ function validDoc(): Doc {
             max_runtime: "2h",
             idle_timeout: "20m",
             startup_timeout: "30m",
-            agent: { provider: "claude", model: "sonnet" },
+            agent: { provider: "claude", model: "sonnet", mode: "bypassPermissions" },
             title: "Fix #${{ event.number }}",
             prompt: [
               {
@@ -127,7 +127,7 @@ triggers:
         max_runtime: 2h
         idle_timeout: 20m
         startup_timeout: 30m
-        agent: { provider: claude, model: sonnet }
+        agent: { provider: claude, model: sonnet, mode: bypassPermissions }
         title: "Fix #\${{ event.number }}"
         prompt: [ { text: "Fix \${{ event.title }}" } ]
         github: { permissions: { contents: write, issues: write, pull_requests: write } }
@@ -780,6 +780,23 @@ describe("compileConfig: unsupported upstream features", () => {
       ["triggers", 0, "steps", 0, "prompt", 0, "include"],
       /include partials are not supported/,
     );
+  });
+});
+
+describe("compileConfig: agent mode warning (Fix 5)", () => {
+  it("warns (does not error) when a step agent has no mode", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["agent"] = { provider: "claude" };
+    const result = expectOk(compileDoc(doc));
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]!.path).toEqual(["triggers", 0, "steps", 0, "agent", "mode"]);
+    expect(result.warnings[0]!.message).toContain("permission prompts");
+    expect(result.warnings[0]!.message).toContain("unattended");
+  });
+
+  it("does not warn when an explicit mode is set", () => {
+    const result = expectOk(compileDoc(validDoc()));
+    expect(result.warnings).toEqual([]);
   });
 });
 

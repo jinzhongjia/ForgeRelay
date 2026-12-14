@@ -236,6 +236,63 @@ export async function verifyAccessJwt(
   }
 }
 
+/** Sanitized Access failure categories (Fix 8) — safe to log, never carry token material. */
+export type AccessFailureReason =
+  | "ok"
+  | "missing_header"
+  | "malformed_token"
+  | "bad_signature"
+  | "aud_mismatch"
+  | "expired"
+  | "misconfigured"
+  | "invalid_claims";
+
+/**
+ * verifyAccessJwt plus a sanitized failure reason for logging/hints
+ * (Fix 8). The reason is derived best-effort from the (untrusted) payload
+ * claims and configuration state only; it never includes the token.
+ */
+export async function verifyAccessJwtDetailed(
+  request: Request,
+  options: VerifyAccessJwtOptions = {},
+): Promise<{ user: AccessUser | null; reason: AccessFailureReason }> {
+  const user = await verifyAccessJwt(request, options);
+  if (user !== null) return { user, reason: "ok" };
+  try {
+    if (isDevBypassEnabled(options)) return { user: null, reason: "misconfigured" };
+    const token = request.headers.get("Cf-Access-Jwt-Assertion");
+    if (token === null || token.trim() === "") return { user: null, reason: "missing_header" };
+    const expectedAud = options.aud ?? options.ACCESS_AUD ?? options.audience ?? "";
+    const teamDomain = normalizeTeamDomain(
+      options.teamDomain ?? options.ACCESS_TEAM_DOMAIN ?? "",
+    );
+    if (expectedAud === "" || teamDomain === "") return { user: null, reason: "misconfigured" };
+    const parts = token.trim().split(".");
+    if (parts.length !== 3) return { user: null, reason: "malformed_token" };
+    const payload = decodeJsonSegment<JwtPayload>(parts[1] as string);
+    if (!audContains(payload.aud, expectedAud)) return { user: null, reason: "aud_mismatch" };
+    const nowSeconds = Math.floor(resolveNow(options.now) / 1000);
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) {
+      return { user: null, reason: "invalid_claims" };
+    }
+    if (payload.exp < nowSeconds - CLOCK_SKEW_SECONDS) return { user: null, reason: "expired" };
+    if (
+      payload.nbf !== undefined &&
+      (typeof payload.nbf !== "number" || payload.nbf > nowSeconds + CLOCK_SKEW_SECONDS)
+    ) {
+      return { user: null, reason: "expired" };
+    }
+    if (typeof payload.email !== "string" || payload.email === "") {
+      return { user: null, reason: "invalid_claims" };
+    }
+    // Claims and configuration look fine, so verification failed at the
+    // signature/JWKS step.
+    return { user: null, reason: "bad_signature" };
+  } catch {
+    return { user: null, reason: "malformed_token" };
+  }
+}
+
 /**
  * CSRF check for state-changing panel requests (design §4.2): safe methods
  * always pass; for non-GET requests the Origin header must equal the public

@@ -13,6 +13,7 @@ const EXPECTED_TABLES = [
   "github_repositories",
   "installation_token_cache",
   "meta",
+  "pairing_keys",
   "pending_rpcs",
   "pending_work",
   "projects",
@@ -34,7 +35,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 2 (v2 columns)", () => {
+  it("migrate() is idempotent and records schema_version = 3 (v2+v3 columns)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -43,7 +44,19 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("2");
+    expect(meta?.value).toBe("3");
+
+    // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
+    const pairingCols = sql
+      .all<{ name: string }>("PRAGMA table_info(pairing_keys)")
+      .map((row) => row.name);
+    expect(pairingCols).toEqual(
+      expect.arrayContaining(["id", "verifier", "permissions", "expires_at", "created_at"]),
+    );
+    const ghCols = sql
+      .all<{ name: string }>("PRAGMA table_info(github_installations)")
+      .map((row) => row.name);
+    expect(ghCols).toContain("permissions");
 
     // v2 additive columns (F10/F16): enrollment_tokens.permissions with the
     // ["hub.execute"] default, daemons.idempotency_key nullable.

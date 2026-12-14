@@ -1,6 +1,10 @@
 import type { HubContext } from "./context";
 import { compileConfig, type CompiledConfig, type ConfigIssue } from "../config/compile";
-import { getActiveConfig, getProjectByRepo } from "../config/store";
+import {
+  daemonSlugWarnings,
+  getActiveConfig,
+  getProjectByRepo,
+} from "../config/store";
 import { isRecord, normalizeGitHubEvent } from "../github/events";
 import type { NormalizedGitHubEvent } from "../github/events";
 import {
@@ -41,8 +45,16 @@ export interface SimulatePerTrigger {
 export interface SimulateResult {
   classification: GitHubClassifiedEvent;
   perTrigger: SimulatePerTrigger[];
+  /** Compile warnings plus daemon-slug warnings for the simulated config. */
+  warnings?: ConfigIssue[];
   /** Present only when a draft yaml was given and failed to compile. */
   errors?: ConfigIssue[];
+}
+
+function knownActiveDaemonSlugs(ctx: HubContext): string[] {
+  return ctx.sql
+    .all<{ slug: string }>("SELECT slug FROM daemons WHERE status = 'active'")
+    .map((row) => row.slug);
 }
 
 const SEMANTIC_TO_RAW: Readonly<Record<string, string>> = {
@@ -138,12 +150,15 @@ export async function simulate(
 
   let config: CompiledConfig | undefined;
   let errors: ConfigIssue[] | undefined;
+  let warnings: ConfigIssue[] | undefined;
   if (input.yaml !== undefined) {
     const compiled = compileConfig(input.yaml);
     if (!compiled.ok) {
       errors = compiled.errors;
+      warnings = compiled.warnings;
     } else {
       config = compiled.config;
+      warnings = compiled.warnings;
     }
   } else if (event !== undefined) {
     const project = getProjectByRepo(ctx.sql, event.repo);
@@ -159,11 +174,20 @@ export async function simulate(
   }
 
   if (errors !== undefined) {
-    return { classification, perTrigger: [], errors };
+    return warnings !== undefined && warnings.length > 0
+      ? { classification, perTrigger: [], errors, warnings }
+      : { classification, perTrigger: [], errors };
   }
   if (config === undefined || event === undefined) {
-    return { classification, perTrigger: [] };
+    return warnings !== undefined && warnings.length > 0
+      ? { classification, perTrigger: [], warnings }
+      : { classification, perTrigger: [] };
   }
+
+  // Fix 6: warn when an environment's daemon slug is not an enrolled
+  // active daemon (the simulator must not silently route nowhere).
+  const slugWarnings = daemonSlugWarnings(config, knownActiveDaemonSlugs(ctx));
+  const allWarnings = [...(warnings ?? []), ...slugWarnings];
 
   const matchedNames = new Set(
     matchTriggers(config, event).map((match) => match.trigger.name),
@@ -231,5 +255,7 @@ export async function simulate(
     });
   }
 
-  return { classification, perTrigger };
+  return allWarnings.length > 0
+    ? { classification, perTrigger, warnings: allWarnings }
+    : { classification, perTrigger };
 }

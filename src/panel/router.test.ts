@@ -26,7 +26,7 @@ function yamlWithPrompt(promptText: string, repo = "owner/repo"): string {
             environment: "linux",
             max_runtime: "1h",
             idle_timeout: "10m",
-            agent: { provider: "claude" },
+            agent: { provider: "claude", mode: "bypassPermissions" },
             prompt: [{ text: promptText }],
           },
         ],
@@ -70,7 +70,10 @@ interface FakeServices extends PanelServices {
     simulate: Array<{ eventName: string; payload: unknown; yaml?: string; callAi: boolean }>;
     enrollCount: number;
     enrollPermissions: Array<string[] | undefined>;
+    pairingCount: number;
+    renameDaemon: Array<[string, string, string]>;
     syncGitHub: number;
+    syncResult: { ok: boolean; installations: number; repositories: number; error?: string };
     setRepositoryEnabled: Array<[number, number, boolean, string]>;
   };
   connectedIds: Set<string>;
@@ -87,7 +90,10 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     simulate: [],
     enrollCount: 0,
     enrollPermissions: [],
+    pairingCount: 0,
+    renameDaemon: [],
     syncGitHub: 0,
+    syncResult: { ok: true, installations: 2, repositories: 3 },
     setRepositoryEnabled: [],
   };
   const connectedIds = new Set<string>();
@@ -102,6 +108,23 @@ function makeFakeServices(ctx: TestContext): FakeServices {
       calls.enrollCount += 1;
       calls.enrollPermissions.push(options?.permissions);
       return { token: "enroll-token-123", expiresAt: ctx.now() + 600_000 };
+    },
+    async createPairingKey(options?: { permissions?: string[] }) {
+      calls.pairingCount += 1;
+      calls.enrollCount += 1;
+      calls.enrollPermissions.push(options?.permissions);
+      return { token: "pairing-key-123", expiresAt: ctx.now() + 600_000 };
+    },
+    async renameDaemon(daemonId, slug) {
+      calls.renameDaemon.push([daemonId, slug, "dev@local"]);
+      const taken = ctx.sql.one<{ id: string }>(
+        "SELECT id FROM daemons WHERE slug = ? AND id != ?",
+        slug,
+        daemonId,
+      );
+      if (taken !== undefined) return undefined;
+      ctx.sql.run("UPDATE daemons SET slug = ? WHERE id = ?", slug, daemonId);
+      return { id: daemonId, slug };
     },
     async revokeDaemon(daemonId, actor) {
       calls.revokeDaemon.push([daemonId, actor]);
@@ -138,6 +161,7 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     },
     async syncGitHub() {
       calls.syncGitHub += 1;
+      return calls.syncResult;
     },
     async setRepositoryEnabled(installationId, repositoryId, enabled, actor) {
       calls.setRepositoryEnabled.push([installationId, repositoryId, enabled, actor]);
@@ -391,7 +415,16 @@ describe("handlePanel routing & auth & CSRF", () => {
     const deps = makeDeps(ctx, makeFakeServices(ctx), { DEV_ALLOW_UNAUTHENTICATED: undefined });
     const response = await panel(get("/panel"), deps);
     expect(response.status).toBe(401);
-    expect(await response.text()).toContain("未登录");
+    const body = await response.text();
+    expect(body).toContain("未登录");
+    // Fix 8: 401 page hints at team domain + AUD; sanitized reason logged.
+    expect(body).toContain("ACCESS_TEAM_DOMAIN");
+    expect(body).toContain("ACCESS_AUD");
+    expect(
+      ctx.fakes.logs.some(
+        (entry) => entry.event === "panel.access_auth_failed" && entry.fields?.["reason"] === "missing_header",
+      ),
+    ).toBe(true);
   });
 
   it("GET / is a 302 to /panel and is not access-checked (Fix 3)", async () => {
@@ -540,6 +573,21 @@ describe("handlePanel pages", () => {
 });
 
 describe("config flows", () => {
+  it("starter YAML carries mode, github permissions and paseo prompt/context (Fix 5+7)", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(get("/panel/config/new"), deps);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("mode: bypassPermissions");
+    expect(body).toContain("contents: write");
+    expect(body).toContain("issues: write");
+    expect(body).toContain("pull_requests: write");
+    expect(body).toContain("${{ paseo.prompt }}");
+    expect(body).toContain("${{ paseo.context }}");
+  });
+
   it("POST save of valid YAML redirects and creates version 1", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
@@ -759,18 +807,50 @@ describe("device & receipt actions", () => {
     expect(auditRows.every((row) => row.actor === "dev@local")).toBe(true);
   });
 
-  it("enrollment shows the one-time token with the connect command", async () => {
+  it("enrollment shows the one-time pairing key with the exact real-CLI connect command (Fix 1)", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
     const deps = makeDeps(ctx, services);
     const response = await panel(postForm("/panel/devices/enroll", {}), deps);
     expect(response.status).toBe(200);
     const body = await response.text();
-    expect(body).toContain("paseo hub connect https://hub.test --enroll enroll-token-123");
-    expect(body.split("enroll-token-123")).toHaveLength(2);
+    // No checkbox field -> no approved permissions -> no --permission flag.
+    expect(body).toContain("paseo hub connect https://hub.test --api-key pairing-key-123");
+    expect(body).not.toContain("--enroll");
+    expect(body).not.toContain("--permission hub.execute");
+    expect(body.split("pairing-key-123")).toHaveLength(2);
+    expect(services.calls.pairingCount).toBe(1);
     expect(services.calls.enrollCount).toBe(1);
     // A form submission without the checkbox field approves no permissions.
     expect(services.calls.enrollPermissions).toEqual([[]]);
+  });
+
+  it("rename form renames a daemon slug after format validation (Fix 6)", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const daemonId = seedDaemon(ctx, { slug: "linux-box" });
+    const deps = makeDeps(ctx, services);
+
+    const page = await panel(get("/panel/devices"), deps);
+    expect(await page.text()).toContain(`/panel/devices/${daemonId}/rename`);
+
+    const bad = await panel(
+      postForm(`/panel/devices/${daemonId}/rename`, { new_slug: "Bad Slug!" }),
+      deps,
+    );
+    expect(bad.status).toBe(303);
+    expect(services.calls.renameDaemon).toEqual([]);
+
+    const ok = await panel(
+      postForm(`/panel/devices/${daemonId}/rename`, { new_slug: "new-box" }),
+      deps,
+    );
+    expect(ok.status).toBe(303);
+    expect(services.calls.renameDaemon).toEqual([[daemonId, "new-box", "dev@local"]]);
+    const rows = ctx.sql.all<{ action: string }>(
+      "SELECT action FROM audit_log WHERE action = 'daemon.rename'",
+    );
+    expect(rows).toHaveLength(1);
   });
 
   it("F10: devices page checkbox (default checked) approves hub.execute on the pairing code", async () => {
@@ -829,7 +909,20 @@ describe("device & receipt actions", () => {
 
     const sync = await panel(postForm("/panel/github/sync", {}), deps);
     expect(sync.status).toBe(303);
+    // Fix 4: success flash carries the sync counts.
+    expect(decodeURIComponent(sync.headers.get("location") ?? "")).toContain(
+      "GitHub 同步成功：2 个安装，3 个仓库",
+    );
     expect(services.calls.syncGitHub).toBe(1);
+
+    // Fix 4: failure result flashes the (sanitized) error.
+    services.calls.syncResult = { ok: false, installations: 0, repositories: 0, error: "boom" };
+    const failedSync = await panel(postForm("/panel/github/sync", {}), deps);
+    expect(failedSync.status).toBe(303);
+    expect(decodeURIComponent(failedSync.headers.get("location") ?? "")).toContain(
+      "GitHub 同步失败：boom",
+    );
+    services.calls.syncResult = { ok: true, installations: 2, repositories: 3 };
 
     const toggle = await panel(
       postForm("/panel/github/repositories/42/100/toggle", { enabled: "0" }),
@@ -868,6 +961,64 @@ describe("device & receipt actions", () => {
     expect(githubBody).toContain("已设置");
     expect(githubBody).toContain("未设置");
     expect(githubBody).not.toContain("test-webhook-secret");
+  });
+});
+
+describe("system page checks (Fix 2/3/4)", () => {
+  it("flags placeholder/mismatched PUBLIC_URL, invalid PEM formats, and unsynced GitHub", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+
+    const plain = await panel(get("/panel/system"), deps);
+    const plainBody = await plain.text();
+    expect(plainBody).toContain("PUBLIC_URL 已绑定真实域名并与当前请求一致");
+    expect(plainBody).toContain("尚未同步");
+
+    // Placeholder PUBLIC_URL (wrangler.jsonc default) is flagged red.
+    ctx.publicUrl = "https://forge-relay.example.com";
+    const placeholder = await panel(get("/panel/system"), deps);
+    expect(await placeholder.text()).toContain("PUBLIC_URL 仍为占位值");
+    ctx.publicUrl = "https://hub.test";
+
+    // PEM without BEGIN/END PRIVATE KEY lines -> 格式无效 (after \n normalization check too).
+    ctx.secrets.appPrivateKeyPem = "not-a-pem";
+    const badPem = await panel(get("/panel/system"), deps);
+    expect(await badPem.text()).toContain("格式无效");
+
+    // PKCS#1 is flagged separately.
+    ctx.secrets.appPrivateKeyPem =
+      "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n";
+    const rsaPem = await panel(get("/panel/system"), deps);
+    const rsaBody = await rsaPem.text();
+    expect(rsaBody).toContain("格式无效");
+    expect(rsaBody).toContain("PKCS#1");
+
+    // Literal-\n escaped PKCS#8 passes after normalization.
+    ctx.secrets.appPrivateKeyPem =
+      "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n";
+    const goodPem = await panel(get("/panel/system"), deps);
+    expect(await goodPem.text()).toContain("PKCS#8 格式有效");
+  });
+
+  it("shows last sync status from meta on github and system pages", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    ctx.sql.run(
+      "INSERT INTO meta (key, value) VALUES ('last_github_sync_result', ?)",
+      JSON.stringify({ ok: true, installations: 2, repositories: 5, at: ctx.now() }),
+    );
+    ctx.sql.run(
+      "INSERT INTO meta (key, value) VALUES ('last_github_sync_at', ?)",
+      String(ctx.now()),
+    );
+    const deps = makeDeps(ctx, services);
+    const github = await panel(get("/panel/github"), deps);
+    const githubBody = await github.text();
+    expect(githubBody).toContain("上次同步");
+    expect(githubBody).toContain("成功");
+    const system = await panel(get("/panel/system"), deps);
+    expect(await system.text()).toContain("GitHub 同步状态");
   });
 });
 

@@ -3,10 +3,12 @@ import { makeTestContext, type TestContext } from "../../test/helpers";
 import {
   authenticateDaemon,
   createEnrollmentToken,
+  createPairingKey,
   credentialVerifierFor,
   handleDaemonDelete,
   handleDaemonPatch,
   handleEnroll,
+  handleIssueEnrollmentToken,
 } from "./enrollment";
 import { base64urlEncode, sha256Bytes } from "../security/crypto";
 import { revokeDaemon, setDaemonExecute } from "./admin";
@@ -384,6 +386,141 @@ describe("enrollment", () => {
     // After revocation the same replay is refused (status must be active).
     revokeDaemon(ctx, body.daemonId, "panel");
     expect((await handleEnroll(ctx, enrollRequest(token, body))).status).toBe(401);
+  });
+
+  it("Fix 1: pairing key exchanges for a 201 enrollment token that enrolls with the approved permissions", async () => {
+    const ctx = makeTestContext();
+    const { token: pairingKey, expiresAt } = await createPairingKey(ctx, {
+      permissions: ["hub.execute"],
+    });
+    expect(pairingKey.length).toBeGreaterThanOrEqual(32);
+    expect(expiresAt).toBe(ctx.now() + 10 * 60_000);
+    // Only a verifier is stored.
+    const stored = ctx.sql.one<{ verifier: string }>("SELECT verifier FROM pairing_keys");
+    expect(stored?.verifier).not.toContain(pairingKey);
+
+    const exchange = await handleIssueEnrollmentToken(
+      ctx,
+      new Request("https://hub.test/api/v1/daemons/enrollment-tokens", {
+        method: "POST",
+        headers: { authorization: `Bearer ${pairingKey}` },
+      }),
+    );
+    expect(exchange.status).toBe(201);
+    const issued = (await exchange.json()) as { token: string; expiresAt: string };
+    expect(Object.keys(issued).sort()).toEqual(["expiresAt", "token"]);
+    expect(issued.token.length).toBeGreaterThanOrEqual(32);
+    expect(issued.expiresAt).toBe(new Date(ctx.now() + 10 * 60_000).toISOString());
+    // Pairing key consumed; enrollment token row carries approved permissions.
+    expect(ctx.sql.one("SELECT id FROM pairing_keys")).toBeUndefined();
+    const tokenRow = ctx.sql.one<{ permissions: string }>(
+      "SELECT permissions FROM enrollment_tokens",
+    );
+    expect(JSON.parse(tokenRow?.permissions ?? "null")).toEqual(["hub.execute"]);
+
+    // The issued token enrolls exactly like a directly created one.
+    const body = await enrollBody(ctx, "daemon-secret-1");
+    const enrolled = await handleEnroll(ctx, enrollRequest(issued.token, body));
+    expect(enrolled.status).toBe(200);
+    expect(await enrolled.json()).toMatchObject({ permissions: ["hub.execute"] });
+
+    // One-time: the pairing key cannot be exchanged twice.
+    const replay = await handleIssueEnrollmentToken(
+      ctx,
+      new Request("https://hub.test/api/v1/daemons/enrollment-tokens", {
+        method: "POST",
+        headers: { authorization: `Bearer ${pairingKey}` },
+      }),
+    );
+    expect(replay.status).toBe(401);
+  });
+
+  it("Fix 1: exchange rejects missing/invalid/expired keys with 401 and empty pepper with 503", async () => {
+    const ctx = makeTestContext();
+    const missing = await handleIssueEnrollmentToken(
+      ctx,
+      new Request("https://hub.test/api/v1/daemons/enrollment-tokens", { method: "POST" }),
+    );
+    expect(missing.status).toBe(401);
+
+    const invalid = await handleIssueEnrollmentToken(
+      ctx,
+      new Request("https://hub.test/api/v1/daemons/enrollment-tokens", {
+        method: "POST",
+        headers: { authorization: "Bearer not-a-pairing-key" },
+      }),
+    );
+    expect(invalid.status).toBe(401);
+
+    const { token } = await createPairingKey(ctx);
+    ctx.clock.advance(10 * 60_000 + 1);
+    const expired = await handleIssueEnrollmentToken(
+      ctx,
+      new Request("https://hub.test/api/v1/daemons/enrollment-tokens", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(expired.status).toBe(401);
+
+    const noPepper = makeTestContext();
+    noPepper.secrets.pepper = "";
+    const unconfigured = await handleIssueEnrollmentToken(
+      noPepper,
+      new Request("https://hub.test/api/v1/daemons/enrollment-tokens", {
+        method: "POST",
+        headers: { authorization: "Bearer whatever" },
+      }),
+    );
+    expect(unconfigured.status).toBe(503);
+    expect(await unconfigured.json()).toEqual({ error: "hub_secrets_unconfigured" });
+  });
+
+  it("Fix 2: PUBLIC_URL mismatch returns 409 in both handlers without consuming the credential", async () => {
+    const ctx = makeTestContext();
+    // Enrollment via the wrong origin: token survives for the right origin.
+    const { token } = await createEnrollmentToken(ctx);
+    const body = await enrollBody(ctx, "daemon-secret-1");
+    const wrongOriginEnroll = await handleEnroll(
+      ctx,
+      new Request("https://wrong.test/api/daemons/enroll", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+    expect(wrongOriginEnroll.status).toBe(409);
+    expect(await wrongOriginEnroll.json()).toEqual({
+      error: "public_url_mismatch",
+      expected: "https://hub.test",
+    });
+    expect(ctx.sql.one("SELECT verifier FROM enrollment_tokens")).toBeDefined();
+    const rightOriginEnroll = await handleEnroll(ctx, enrollRequest(token, body));
+    expect(rightOriginEnroll.status).toBe(200);
+
+    // Exchange via the wrong origin: pairing key survives.
+    const { token: pairingKey } = await createPairingKey(ctx);
+    const wrongOriginExchange = await handleIssueEnrollmentToken(
+      ctx,
+      new Request("https://wrong.test/api/v1/daemons/enrollment-tokens", {
+        method: "POST",
+        headers: { authorization: `Bearer ${pairingKey}` },
+      }),
+    );
+    expect(wrongOriginExchange.status).toBe(409);
+    expect(await wrongOriginExchange.json()).toEqual({
+      error: "public_url_mismatch",
+      expected: "https://hub.test",
+    });
+    expect(ctx.sql.one("SELECT verifier FROM pairing_keys")).toBeDefined();
+    const rightOriginExchange = await handleIssueEnrollmentToken(
+      ctx,
+      new Request("https://hub.test/api/v1/daemons/enrollment-tokens", {
+        method: "POST",
+        headers: { authorization: `Bearer ${pairingKey}` },
+      }),
+    );
+    expect(rightOriginExchange.status).toBe(201);
   });
 
   it("F11: enroll and PATCH reject bodies over 64 KiB with 413", async () => {

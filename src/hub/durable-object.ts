@@ -12,12 +12,15 @@ import { createWorkersAiClassifier, type WorkersAiLike } from "../ai/classifier"
 import {
   authenticateDaemon,
   createEnrollmentToken,
+  createPairingKey,
   handleDaemonDelete,
   handleDaemonPatch,
   handleEnroll,
+  handleIssueEnrollmentToken,
 } from "../daemons/enrollment";
 import {
   cancelQueuedRun,
+  renameDaemon,
   revokeDaemon,
   setDaemonExecute,
   setDaemonMaxConcurrent,
@@ -306,6 +309,14 @@ export class HubDO extends DurableObject<Env> {
     if (path === "/api/daemons/enroll" && request.method === "POST") {
       return handleEnroll(this.hub, request);
     }
+    // Real Paseo CLI pairing exchange (Fix 1): Bearer pairing key -> 201
+    // one-time enrollment token for POST /api/daemons/enroll.
+    if (path === "/api/v1/daemons/enrollment-tokens") {
+      if (request.method !== "POST") {
+        return Response.json({ error: "method_not_allowed" }, { status: 405 });
+      }
+      return handleIssueEnrollmentToken(this.hub, request);
+    }
     const daemonMatch = /^\/api\/daemons\/([^/]+)$/u.exec(path);
     if (daemonMatch !== null) {
       const daemonId = decodeSegment(daemonMatch[1]!);
@@ -551,6 +562,8 @@ export class HubDO extends DurableObject<Env> {
       // Forward the panel-approved permissions (enrollment.ts accepts
       // `{ permissions }` and stores it with the pairing code).
       createEnrollmentToken: (options) => createEnrollmentToken(hub, options),
+      createPairingKey: (options) => createPairingKey(hub, options),
+      renameDaemon: async (daemonId, slug, actor) => renameDaemon(hub, daemonId, slug, actor),
       revokeDaemon: async (daemonId, actor) => {
         revokeDaemon(hub, daemonId, actor);
       },
@@ -568,9 +581,7 @@ export class HubDO extends DurableObject<Env> {
       },
       simulate: (input) => simulate(hub, input),
       isConnected: (daemonId) => hub.sockets.connected(daemonId) !== undefined,
-      syncGitHub: async () => {
-        await syncGitHub(hub);
-      },
+      syncGitHub: async () => syncGitHub(hub),
       setRepositoryEnabled: async (installationId, repositoryId, enabled, actor) => {
         setGithubRepositoryEnabled(hub, installationId, repositoryId, enabled, actor);
       },

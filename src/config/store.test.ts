@@ -30,7 +30,7 @@ function yamlWithPrompt(promptText: string, repo = "owner/repo"): string {
             environment: "linux",
             max_runtime: "1h",
             idle_timeout: "10m",
-            agent: { provider: "claude" },
+            agent: { provider: "claude", mode: "bypassPermissions" },
             prompt: [{ text: promptText }],
           },
         ],
@@ -180,6 +180,100 @@ describe("saveConfig / getActiveConfig", () => {
     const ctx = makeTestContext();
     expect(getActiveConfig(ctx.sql, "no-such-project")).toBeUndefined();
     expect(listRevisions(ctx.sql, "no-such-project")).toEqual([]);
+  });
+});
+
+describe("saveConfig preflight warnings (Fix 6 + Fix 9)", () => {
+  it("warns when an environment daemon slug is not an enrolled active daemon", () => {
+    const ctx = makeTestContext();
+    const result = saveConfig(ctx, {
+      yaml: yamlWithPrompt("v1"),
+      author: "me",
+      baseVersion: null,
+      knownDaemonSlugs: ["other-box"],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("save failed");
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]!.path).toEqual(["environments", 0, "daemon"]);
+    expect(result.warnings[0]!.message).toContain("linux-box");
+    expect(result.warnings[0]!.message).toContain("not an enrolled active daemon");
+
+    const known = saveConfig(ctx, {
+      yaml: yamlWithPrompt("v2"),
+      author: "me",
+      baseVersion: 1,
+      knownDaemonSlugs: ["linux-box"],
+    });
+    expect(known.ok).toBe(true);
+    if (!known.ok) throw new Error("save failed");
+    expect(known.warnings).toEqual([]);
+  });
+
+  it("warns when a step github permission is not granted by a covering installation", () => {
+    const ctx = makeTestContext();
+    ctx.sql.run(
+      "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at, permissions) VALUES (42, 'owner', 0, ?, ?)",
+      ctx.now(),
+      JSON.stringify({ contents: "read" }),
+    );
+    ctx.sql.run(
+      "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 100, 'owner/repo', 1)",
+    );
+    const yaml = stringify({
+      repo: "owner/repo",
+      environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+      triggers: [
+        {
+          name: "fix",
+          on: "github.issue_comment_created",
+          max_runtime: "2h",
+          filters: { pattern: "@forge", from_users: ["me"] },
+          steps: [
+            {
+              id: "fix",
+              environment: "linux",
+              max_runtime: "1h",
+              idle_timeout: "10m",
+              agent: { provider: "claude", mode: "bypassPermissions" },
+              prompt: [{ text: "fix" }],
+              github: { permissions: { contents: "write", issues: "write" } },
+            },
+          ],
+        },
+      ],
+    });
+    const result = saveConfig(ctx, { yaml, author: "me", baseVersion: null });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("save failed");
+    // contents:write exceeds granted read; issues:write not granted at all.
+    expect(result.warnings).toHaveLength(2);
+    expect(result.warnings.map((w) => w.message).join("\n")).toContain("contents:write");
+    expect(result.warnings.map((w) => w.message).join("\n")).toContain("issues:write");
+    expect(result.warnings[0]!.path).toEqual([
+      "triggers",
+      0,
+      "steps",
+      0,
+      "github",
+      "permissions",
+      "contents",
+    ]);
+
+    // Grant everything (fresh installation covering the repo): no warning.
+    const ctx2 = makeTestContext();
+    ctx2.sql.run(
+      "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at, permissions) VALUES (42, 'owner', 0, ?, ?)",
+      ctx2.now(),
+      JSON.stringify({ contents: "write", issues: "write" }),
+    );
+    ctx2.sql.run(
+      "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 100, 'owner/repo', 1)",
+    );
+    const granted = saveConfig(ctx2, { yaml, author: "me", baseVersion: null });
+    expect(granted.ok).toBe(true);
+    if (!granted.ok) throw new Error("save failed");
+    expect(granted.warnings).toEqual([]);
   });
 });
 

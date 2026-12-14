@@ -85,17 +85,46 @@ function rateLimited(retryAfterSeconds: number): Response {
   );
 }
 
+/** Secret names reported (booleans only) by /health — never values. */
+export const REQUIRED_SECRET_NAMES = [
+  "WEBHOOK_SECRET",
+  "PEPPER",
+  "COMPLETION_SECRET",
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY",
+] as const;
+
+export function healthPayload(
+  env: Partial<Record<(typeof REQUIRED_SECRET_NAMES)[number], string | undefined>>,
+): { ok: boolean; secrets: Record<string, boolean> } {
+  const secrets: Record<string, boolean> = {};
+  let ok = true;
+  for (const name of REQUIRED_SECRET_NAMES) {
+    const value = env[name];
+    const isSet = value !== undefined && value !== "";
+    secrets[name] = isSet;
+    if (!isSet) ok = false;
+  }
+  return { ok, secrets };
+}
+
 const worker: ExportedHandler<Env> = {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
-      return Response.json({ ok: true }, { status: 200 });
+      // Fix 10: 200 only when every required secret is set; booleans only.
+      const payload = healthPayload(env);
+      return Response.json(payload, { status: payload.ok ? 200 : 503 });
     }
 
     // F11: per-IP fixed-window limits, checked before the DO is touched.
     const nowMs = Date.now();
-    if (url.pathname === "/api/daemons/enroll" && request.method === "POST") {
+    if (
+      (url.pathname === "/api/daemons/enroll" ||
+        url.pathname === "/api/v1/daemons/enrollment-tokens") &&
+      request.method === "POST"
+    ) {
       const retryAfter = checkRateLimit(
         `enroll:${clientIp(request)}`,
         ENROLL_RATE_LIMIT,
