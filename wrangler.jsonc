@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "forge-relay",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HUB",
+        "class_name": "HubDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HubDO"]
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "triggers": {
+    "crons": ["*/10 * * * *"]
+  },
+  "vars": {
+    "PUBLIC_URL": "https://forge-relay.example.com",
+    "ACCESS_TEAM_DOMAIN": "example.cloudflareaccess.com",
+    "ACCESS_AUD": "placeholder-access-aud",
+    "AI_MODEL": "@cf/meta/llama-3.1-8b-instruct"
+  },
+  "observability": {
+    "enabled": true
+  }
+  // Required secrets (set with `wrangler secret put`, never commit values):
+  // WEBHOOK_SECRET, PEPPER, COMPLETION_SECRET, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY
+}

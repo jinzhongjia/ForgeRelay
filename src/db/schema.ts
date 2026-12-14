@@ -1,0 +1,224 @@
+import type { Sql } from "./sql";
+
+// Schema v1 — every table from implementation plan §3 / design §5.
+// All times are INTEGER epoch milliseconds; JSON columns are TEXT.
+// migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere.
+
+const SCHEMA_V1 = `
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS receipts (
+  id TEXT PRIMARY KEY,
+  delivery_id TEXT NOT NULL UNIQUE,
+  signature_hash TEXT UNIQUE,
+  event_name TEXT NOT NULL,
+  action TEXT,
+  installation_id INTEGER,
+  repository_id INTEGER,
+  repository_full_name TEXT,
+  sender_login TEXT,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('received','processed','dropped')),
+  drop_reason TEXT,
+  received_at INTEGER NOT NULL,
+  processed_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS pending_work (
+  receipt_id TEXT PRIMARY KEY,
+  available_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  repo_full_name TEXT NOT NULL UNIQUE,
+  active_version INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS config_revisions (
+  project_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  yaml TEXT NOT NULL,
+  compiled TEXT NOT NULL,
+  author TEXT NOT NULL,
+  note TEXT,
+  base_version INTEGER,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(project_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS trigger_runs (
+  id TEXT PRIMARY KEY,
+  receipt_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  config_version INTEGER NOT NULL,
+  trigger_name TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('accepted','queued','running','succeeded','failed','timed_out','rejected')),
+  review_key TEXT UNIQUE,
+  repo_full_name TEXT NOT NULL,
+  installation_id INTEGER NOT NULL,
+  item_number INTEGER,
+  comment_id INTEGER,
+  inputs TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  context TEXT NOT NULL,
+  error TEXT,
+  queued_notice_sent INTEGER NOT NULL DEFAULT 0,
+  startup_deadline_at INTEGER,
+  deadline_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(receipt_id, project_id, trigger_name)
+);
+
+CREATE TABLE IF NOT EXISTS routing_decisions (
+  run_id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('explicit','label','single','ai','default')),
+  environment TEXT NOT NULL,
+  daemon_slug TEXT NOT NULL,
+  confidence REAL,
+  reason TEXT,
+  model TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS step_runs (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  step_id TEXT NOT NULL,
+  execution_id TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(run_id, ordinal)
+);
+
+CREATE TABLE IF NOT EXISTS wakeups (
+  run_id TEXT PRIMARY KEY,
+  available_at INTEGER NOT NULL,
+  waiting_for_daemon_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_wakeups_waiting_for_daemon_id
+  ON wakeups(waiting_for_daemon_id);
+
+CREATE TABLE IF NOT EXISTS executions (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  step_run_id TEXT NOT NULL,
+  daemon_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed')),
+  agent_id TEXT,
+  workspace_id TEXT,
+  launch_intent TEXT NOT NULL,
+  completion_token_hash TEXT NOT NULL,
+  startup_deadline_at INTEGER,
+  idle_deadline_at INTEGER,
+  hard_deadline_at INTEGER NOT NULL,
+  summary TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_rpcs (
+  request_id TEXT PRIMARY KEY,
+  daemon_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  execution_id TEXT,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('sent','answered','timed_out','lost')),
+  response TEXT,
+  deadline_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daemons (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  machine_id TEXT UNIQUE,
+  name TEXT NOT NULL,
+  hostname TEXT,
+  platform TEXT,
+  version TEXT,
+  permissions TEXT NOT NULL,
+  credential_verifier TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('active','revoked')),
+  generation INTEGER NOT NULL DEFAULT 0,
+  max_concurrent INTEGER NOT NULL DEFAULT 1,
+  connected INTEGER NOT NULL DEFAULT 0,
+  last_seen_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS enrollment_tokens (
+  id TEXT PRIMARY KEY,
+  verifier TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS github_installations (
+  installation_id INTEGER PRIMARY KEY,
+  account_login TEXT NOT NULL,
+  suspended INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS github_repositories (
+  installation_id INTEGER NOT NULL,
+  repository_id INTEGER NOT NULL,
+  full_name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY(installation_id, repository_id)
+);
+
+CREATE TABLE IF NOT EXISTS token_leases (
+  execution_id TEXT PRIMARY KEY,
+  installation_id INTEGER NOT NULL,
+  token_ciphertext TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoking INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS installation_token_cache (
+  installation_id INTEGER PRIMARY KEY,
+  token_ciphertext TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS delivery_checks (
+  delivery_guid TEXT PRIMARY KEY,
+  checked_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT,
+  detail TEXT
+);
+`;
+
+export const SCHEMA_VERSION = 1;
+
+export function migrate(sql: Sql): void {
+  sql.script(SCHEMA_V1);
+  sql.run(
+    "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
+      "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    String(SCHEMA_VERSION),
+  );
+}
