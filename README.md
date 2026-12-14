@@ -29,8 +29,10 @@ Cron 每 10 分钟 ─▶ hub.reconcile() 兜底重设 Alarm
   - Issues: Read and write
   - Pull requests: Read and write
   - Contents: Read and write
-  - Metadata: Read-only
-- **Webhook**：打开，填 Webhook URL = `https://hub.你的域名/webhook`，Secret 自己生成一个随机串（第 3 步写进 Cloudflare Secrets，两边必须一致）；订阅事件：Issues、Issue comment、Pull request、Pull request review、Pull request review comment。
+  - Metadata: Read-only（GitHub 强制要求，不能去掉）
+
+  App 的仓库权限必须覆盖你的配置里任何 step 的 `github.permissions` 声明过的全部权限（且级别不低于声明的级别），否则派发时铸造安装 token 会失败、任务无法执行。常用权限包括：Contents（读写代码）、Issues（读写议题/评论）、Pull requests（读写 PR 与其评论）、Metadata（只读，必选）、Checks（读写检查状态）、Statuses（读写 commit 状态）、Workflows（写工作流文件）；按你的配置实际用到的去勾，没用到的不要勾（最小权限）。
+- **Webhook**：打开，填 Webhook URL = `https://hub.你的域名/webhook`，Secret 自己生成一个随机串（第 3 步写进 Cloudflare Secrets，两边必须一致）；订阅事件：Issues、Issue comment、Pull request、Pull request review、Pull request review comment、Installation、Installation repositories（后两者驱动安装/仓库变更时立即同步仓库列表，不必等每日同步）。
 - 生成私钥并下载。WebCrypto 只能导入 PKCS#8，若下载的是 PKCS#1（`BEGIN RSA PRIVATE KEY`），先转换：
 
   ```bash

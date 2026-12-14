@@ -5,9 +5,11 @@ import { getDaemonRow } from "../daemons/enrollment";
 // Execution lifecycle (plan §5/§7, design §2.3). Ported from upstream
 // `.reference/hub/src/daemons/lifecycle.ts` handleAgentStatus /
 // handleAgentStreamEvent / deadline expiry (F5):
-//   - the idle deadline is armed ONLY when the agent reports status idle
-//     after it has started its prompt turn (_agentStarted); going idle
-//     never completes the execution by itself;
+//   - a LIVE running or idle update starts a spawning execution and a
+//     live idle arms the idle deadline (upstream handleAgentStatus +
+//     idleDeadlineForStatus; R8). The pre-prompt fetch_agent snapshot is
+//     NOT live: handleAgentSnapshot ignores its state entirely;
+//   - going idle never completes the execution by itself;
 //   - stream activity refreshes the idle deadline only when one is
 //     already armed (upstream refreshAgentIdleDeadline);
 //   - the agent going running again clears the idle deadline;
@@ -276,19 +278,20 @@ export async function handleAgentUpdate(
     return;
   }
   if (agent.status === "idle") {
-    if (execution.launchIntent._agentStarted === true) {
-      // F5: arm the idle deadline; going idle does NOT succeed the
-      // execution. Expiry without finish_execution fails it with
-      // step_idle_timeout in expireDueExecutions.
-      const current = getExecution(ctx, executionId) ?? execution;
-      armIdleDeadline(ctx, current);
-      return;
+    // R8 (upstream handleAgentStatus/idleDeadlineForStatus): a LIVE idle
+    // update starts a spawning execution, and the live idle arms the
+    // idle deadline — expiry without finish_execution then fails it with
+    // step_idle_timeout in expireDueExecutions; going idle never succeeds
+    // it by itself. This is the live agent_update path only: the
+    // pre-prompt fetch_agent snapshot goes through handleAgentSnapshot,
+    // which ignores snapshot state entirely. A following live running
+    // update clears the armed deadline again.
+    if (execution.launchIntent._agentStarted !== true) {
+      updateIntentFlags(ctx, execution, { _initialIdleSeen: true });
     }
-    // Initial idle of a freshly created agent (no turn has begun): the
-    // state belongs to the pre-prompt turn, so it neither arms a deadline
-    // nor starts/completes the execution. The prompt ack and the first
-    // running update drive the transition instead.
-    updateIntentFlags(ctx, execution, { _initialIdleSeen: true });
+    transitionToRunning(ctx, execution);
+    const current = getExecution(ctx, executionId) ?? execution;
+    armIdleDeadline(ctx, current);
     return;
   }
   // Unknown agent status: ignore (upstream AgentStatusSchema rejects it).

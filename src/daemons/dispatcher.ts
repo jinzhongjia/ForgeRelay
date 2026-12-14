@@ -509,15 +509,30 @@ export async function tryDispatchRun(
       await failExecution(ctx, executionId, "github_token_mint_failed");
       return "failed";
     }
-    // F8: minting awaited — another request may have finished the
-    // execution or taken the daemon offline meanwhile. Re-check
-    // synchronously that the execution is still non-terminal and the
+    // F8/R4: minting awaited — another request may have finished the
+    // execution, timed the run out, or taken the daemon offline
+    // meanwhile. Re-check synchronously that the execution is still
+    // non-terminal, its run is still accepted/queued/running, and the
     // daemon still active+connected; if not, revoke the just-minted
     // token (best effort) and abort WITHOUT creating a lease or sending.
     const stillDispatchable = ctx.sql.transaction(
       (): { ok: true } | { ok: false; failed: boolean } => {
         const current = getExecution(ctx, executionId);
         if (current === undefined || isTerminalExecutionStatus(current.status)) {
+          return { ok: false, failed: true };
+        }
+        const runNow = ctx.sql.one<{ status: string }>(
+          "SELECT status FROM trigger_runs WHERE id = ?",
+          run.id,
+        );
+        if (
+          runNow === undefined ||
+          (runNow.status !== "accepted" &&
+            runNow.status !== "queued" &&
+            runNow.status !== "running")
+        ) {
+          // Run reached a terminal status during the mint await (e.g.
+          // timed out): permanent, like a terminal execution.
           return { ok: false, failed: true };
         }
         const freshRow = getDaemonRow(ctx, daemon.id);
@@ -577,7 +592,28 @@ export async function tryDispatchRun(
   }
 
   const requestId = await sendCreateAgentRequest(ctx, executionId);
-  if (requestId === null) return "offline";
+  if (requestId === null) {
+    // R4: sendCreateAgentRequest re-validates after its awaits and aborts
+    // (revoking the lease token) when the execution went terminal or the
+    // run left accepted/queued/running meanwhile — that is a permanent
+    // "failed", not a transient "offline" the scheduler should retry.
+    const current = getExecution(ctx, executionId);
+    const runNow = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM trigger_runs WHERE id = ?",
+      run.id,
+    );
+    if (
+      current === undefined ||
+      isTerminalExecutionStatus(current.status) ||
+      runNow === undefined ||
+      (runNow.status !== "accepted" &&
+        runNow.status !== "queued" &&
+        runNow.status !== "running")
+    ) {
+      return "failed";
+    }
+    return "offline";
+  }
 
   ctx.sql.transaction(() => {
     ctx.sql.run(

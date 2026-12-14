@@ -135,7 +135,9 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
       const path =
         target.kind === "issue"
           ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${target.number}/reactions`
-          : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/comments/${target.id}/reactions`;
+          : target.kind === "review_comment"
+            ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/comments/${target.id}/reactions`
+            : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/comments/${target.id}/reactions`;
       try {
         await installationRequest(installationId, "POST", path, { content });
       } catch (error) {

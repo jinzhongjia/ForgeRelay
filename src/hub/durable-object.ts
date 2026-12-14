@@ -70,6 +70,12 @@ function normalizePem(pem: string | undefined): string {
 
 export class HubDO extends DurableObject<Env> {
   private readonly hub: HubContext;
+  /**
+   * R7: the constructor-time migrate() failure, if any. While set, no
+   * entry point serves against the (possibly broken) schema; each entry
+   * point retries migrate() first so a transient failure recovers.
+   */
+  private migrateError: unknown = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -167,18 +173,62 @@ export class HubDO extends DurableObject<Env> {
     };
 
     ctx.blockConcurrencyWhile(async () => {
-      try {
-        migrate(sql);
-      } catch (error) {
-        this.hub.log("error", "hub.migrate_failed", { error: errorMessage(error) });
-      }
+      // R7: record (don't swallow) a migrate failure — entry points gate
+      // on it below and retry migrate() so a transient error recovers.
+      this.attemptMigrate("constructor");
       await this.armAlarm();
     });
+  }
+
+  // -- Migration gate (R7) ------------------------------------------------------
+
+  /** Run migrate(), recording any failure in `migrateError`. Logs loudly. */
+  private attemptMigrate(entryPoint: string): boolean {
+    try {
+      migrate(this.hub.sql);
+    } catch (error) {
+      this.migrateError = error;
+      this.hub.log("error", "hub.migrate_failed", {
+        entryPoint,
+        error: errorMessage(error),
+      });
+      this.hub.log("error", "hub.unavailable", {
+        entryPoint,
+        error: errorMessage(error),
+      });
+      return false;
+    }
+    if (this.migrateError !== null) {
+      this.hub.log("info", "hub.migrate_recovered", { entryPoint });
+    }
+    this.migrateError = null;
+    return true;
+  }
+
+  /**
+   * True when the schema is usable. When a previous migrate() failed,
+   * retries it (transient errors recover on the next entry point); on
+   * failure the caller must refuse service (503 / rethrow).
+   */
+  private ensureMigrated(entryPoint: string): boolean {
+    if (this.migrateError === null) return true;
+    return this.attemptMigrate(entryPoint);
+  }
+
+  private hubUnavailableError(): Error {
+    return this.migrateError instanceof Error
+      ? this.migrateError
+      : new Error("hub_unavailable");
   }
 
   // -- RPC entry points (called from the Worker via stub) ---------------------
 
   async ingest(v: IngestInput): Promise<IngestResult> {
+    if (!this.ensureMigrated("ingest")) {
+      // R7: never ingest against a broken schema. Rethrowing makes the
+      // Worker answer 500 (via its ingest catch) so GitHub redelivers.
+      throw this.hubUnavailableError();
+    }
     try {
       const result = ingest(this.hub, v);
       return result;
@@ -193,6 +243,11 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async reconcile(): Promise<void> {
+    if (!this.ensureMigrated("reconcile")) {
+      // R7: rethrow so the cron invocation fails visibly and the next
+      // cron tick retries (ensureMigrated retries migrate() first).
+      throw this.hubUnavailableError();
+    }
     try {
       const now = this.hub.now();
       this.hub.sql.run(
@@ -211,6 +266,10 @@ export class HubDO extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     try {
+      if (!this.ensureMigrated("fetch")) {
+        // R7: 503 hub_unavailable instead of serving a broken schema.
+        return Response.json({ error: "hub_unavailable" }, { status: 503 });
+      }
       const response = await this.route(request);
       return response;
     } catch (error) {
@@ -380,6 +439,11 @@ export class HubDO extends DurableObject<Env> {
   // -- Hibernatable WebSocket handlers -----------------------------------------
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (!this.ensureMigrated("webSocketMessage")) {
+      // R7: drop the frame (rethrown to the runtime) rather than process
+      // it against a broken schema.
+      throw this.hubUnavailableError();
+    }
     try {
       const attachment = this.attachmentFor(ws);
       if (attachment === null) {
@@ -430,6 +494,11 @@ export class HubDO extends DurableObject<Env> {
   // -- Alarm --------------------------------------------------------------------
 
   async alarm(): Promise<void> {
+    if (!this.ensureMigrated("alarm")) {
+      // R7: rethrow (the runtime retries alarms); the next delivery
+      // retries migrate() via ensureMigrated.
+      throw this.hubUnavailableError();
+    }
     try {
       await runDue(this.hub);
     } catch (error) {
@@ -440,6 +509,10 @@ export class HubDO extends DurableObject<Env> {
   }
 
   private async armAlarm(): Promise<void> {
+    // R7: with a broken schema there is nothing trustworthy to schedule
+    // from; the next entry point (cron reconcile / fetch / ...) retries
+    // migrate() via ensureMigrated and re-arms on success.
+    if (this.migrateError !== null) return;
     try {
       const next = nextAlarmAt(this.hub);
       if (next === null) {

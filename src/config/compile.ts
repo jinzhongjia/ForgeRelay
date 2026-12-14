@@ -106,6 +106,17 @@ export type GitHubSemanticEvent = (typeof GITHUB_SEMANTIC_EVENTS)[number];
 
 const SEMANTIC_EVENT_SET: ReadonlySet<string> = new Set(GITHUB_SEMANTIC_EVENTS);
 
+/**
+ * Events whose payload reliably carries the PR head SHA that review dedup
+ * keys on (design §4.3). Comment/review events have no head SHA in the
+ * payload, so `review_dedup: true` on them could never dedup (R9).
+ */
+const REVIEW_DEDUP_EVENTS: readonly string[] = [
+  "github.pull_request_created",
+  "github.pull_request_ready_for_review",
+  "github.pull_request_synchronized",
+];
+
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
 const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
 const INPUT_ENVIRONMENT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
@@ -308,10 +319,42 @@ export function compileConfig(yamlText: string): CompileResult {
     }
     environmentNames.add(environment.name);
 
+    // cwd / daemon are literal identifiers, never templates (R6): a
+    // `${{ ... }}` here would silently never resolve at dispatch time.
+    if (environment.cwd.includes("${{")) {
+      errors.push({
+        path: ["environments", index, "cwd"],
+        message: `environment ${environment.name} cwd must be a literal path; template expressions (\${{ ... }}) are not supported in cwd`,
+      });
+    }
+    if (environment.daemon.includes("${{")) {
+      errors.push({
+        path: ["environments", index, "daemon"],
+        message: `environment ${environment.name} daemon must be a literal daemon slug; template expressions (\${{ ... }}) are not supported in daemon`,
+      });
+    }
+
     if (environment.worktree?.mode === "branch-off") {
       validateFieldTemplate(
         environment.worktree.newBranch,
         ["environments", index, "worktree", "newBranch"],
+        [],
+        false,
+        errors,
+      );
+      if (environment.worktree.base !== undefined) {
+        validateFieldTemplate(
+          environment.worktree.base,
+          ["environments", index, "worktree", "base"],
+          [],
+          false,
+          errors,
+        );
+      }
+    } else if (environment.worktree?.mode === "checkout-branch") {
+      validateFieldTemplate(
+        environment.worktree.branch,
+        ["environments", index, "worktree", "branch"],
         [],
         false,
         errors,
@@ -342,6 +385,16 @@ export function compileConfig(yamlText: string): CompileResult {
       errors.push({
         path: [...triggerPath, "on"],
         message: `unsupported trigger event: ${trigger.on}; must be one of ${GITHUB_SEMANTIC_EVENTS.join(", ")}`,
+      });
+    }
+
+    if (trigger.review_dedup === true && !REVIEW_DEDUP_EVENTS.includes(trigger.on)) {
+      errors.push({
+        path: [...triggerPath, "review_dedup"],
+        message:
+          `trigger ${trigger.name} review_dedup: true requires on to be one of ` +
+          `${REVIEW_DEDUP_EVENTS.join(", ")} because review dedup keys on the PR head SHA, ` +
+          `which only those events carry in the payload; on "${trigger.on}" there is no head SHA to dedup on`,
       });
     }
 

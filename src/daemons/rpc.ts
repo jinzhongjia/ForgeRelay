@@ -215,6 +215,9 @@ const AGENT_TITLE_MAX_CHARS = 100;
  */
 export const EXECUTION_AGENT_TITLE = "Hub agent";
 
+/** Non-terminal trigger_runs statuses that may still dispatch/send (R4). */
+const RUN_DISPATCHABLE_STATUSES = new Set(["accepted", "queued", "running"]);
+
 function clampTitle(title: string): string {
   return title.slice(0, AGENT_TITLE_MAX_CHARS).trim();
 }
@@ -313,7 +316,36 @@ export async function sendCreateAgentRequest(
   // Default false (upstream step `background` defaults to false); only an
   // explicit true hides the agent in the Paseo UI.
   message["background"] = intent.background === true;
-  return sendRpc(ctx, execution.daemonId, "create_agent", message, executionId);
+  // R4: re-validate synchronously right before sending, after the awaits
+  // above (lease-token decrypt, completion-token derivation) during which
+  // the execution may have finished or its run may have timed out. On
+  // failure revoke the lease (minted) token best effort and abort without
+  // sending a create frame. No await sits between this check and sendRpc
+  // on the success path.
+  const fresh = getExecution(ctx, executionId);
+  const runRow =
+    fresh === undefined
+      ? undefined
+      : ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", fresh.runId);
+  if (
+    fresh === undefined ||
+    isTerminalExecutionStatus(fresh.status) ||
+    runRow === undefined ||
+    !RUN_DISPATCHABLE_STATUSES.has(runRow.status)
+  ) {
+    if (token !== null) {
+      try {
+        await ctx.github.revokeToken(token);
+      } catch (error) {
+        ctx.log("warn", "rpc.create_token_revoke_failed", {
+          executionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return null;
+  }
+  return sendRpc(ctx, fresh.daemonId, "create_agent", message, executionId);
 }
 
 /** Alias. */
@@ -414,7 +446,9 @@ export const sendPromptMessage = sendAgentPrompt;
 //   1. fetch_agents_request {includeBackground:true,
 //        subscribe:{subscriptionId:"hub-continuation"}} — once per session
 //   2. agent.timeline.set_subscription.request
-//        {agentIds:[all live agent ids on this daemon]} — once per session
+//        {agentIds:[all live agent ids on this daemon]} — per generation,
+//        re-sent whenever a newly created agent joins the live set (R3,
+//        upstream watch()); the subscribed agent-id set is kept in meta
 //   3. fetch_agent_request {agentId} — snapshot fed to the lifecycle as a
 //      snapshot (attached only; pre-prompt state is ignored there)
 //   4. send_agent_message_request (the prompt), unless already sent/acked
@@ -452,6 +486,55 @@ function markWatchMetaDone(ctx: HubContext, daemonId: string, generation: number
     "INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
     watchMetaKey(daemonId, generation, kind),
   );
+}
+
+/**
+ * R3: agent ids included in the last answered timeline subscription for
+ * this generation (meta value is the JSON id list, not the legacy "1"
+ * once-marker). A missing/unparseable value means nothing is subscribed
+ * yet, so the next watch (re)sends the subscription — the safe direction.
+ */
+function timelineSubscribedAgentIds(ctx: HubContext, daemonId: string, generation: number): string[] {
+  const row = ctx.sql.one<{ value: string | null }>(
+    "SELECT value FROM meta WHERE key = ?",
+    watchMetaKey(daemonId, generation, "timeline"),
+  );
+  if (row?.value === undefined || row.value === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(row.value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is string => typeof entry === "string");
+  } catch {
+    return [];
+  }
+}
+
+function markTimelineSubscribed(
+  ctx: HubContext,
+  daemonId: string,
+  generation: number,
+  agentIds: string[],
+): void {
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    watchMetaKey(daemonId, generation, "timeline"),
+    JSON.stringify(agentIds),
+  );
+}
+
+function timelineAgentIdsFromPayload(payloadText: string): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(payloadText);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const value = (parsed as Record<string, unknown>)["agentIds"];
+      if (Array.isArray(value)) {
+        return value.filter((entry): entry is string => typeof entry === "string");
+      }
+    }
+  } catch {
+    // fall through
+  }
+  return null;
 }
 
 function watchRpcInFlight(
@@ -562,7 +645,13 @@ export async function continueWatch(ctx: HubContext, executionId: string): Promi
     return;
   }
 
-  if (!watchMetaDone(ctx, daemonId, generation, "timeline")) {
+  // R3: upstream watch() re-sends the timeline subscription (with ALL
+  // currently watched agent ids) every time a new agent is watched, while
+  // fetch_agents stays once per generation. So: send it whenever this
+  // execution's agent is not yet in the generation's subscribed set; the
+  // payload always carries every live agent id on the daemon.
+  const subscribedAgentIds = timelineSubscribedAgentIds(ctx, daemonId, generation);
+  if (!subscribedAgentIds.includes(execution.agentId as string)) {
     if (watchRpcInFlight(ctx, daemonId, generation, "timeline_subscription")) return;
     updateIntent(ctx, executionId, { _watchPhase: "timeline" });
     sendRpc(
@@ -801,14 +890,22 @@ export async function resolveRpc(
           await failExecution(ctx, execution.id, genericError ?? "watch_failed");
         }
       }
+      // R2: executions deferred behind this RPC (watchRpcInFlight) must not
+      // stall — continue the watch for the remaining live executions so
+      // the next one re-issues the failed step and gets its prompt.
+      await continueAwaitingWatch(ctx, daemonId);
       return true;
     }
-    markWatchMetaDone(
-      ctx,
-      daemonId,
-      pending.generation,
-      pending.kind === "fetch_agents" ? "observe" : "timeline",
-    );
+    if (pending.kind === "fetch_agents") {
+      markWatchMetaDone(ctx, daemonId, pending.generation, "observe");
+    } else {
+      // R3: record exactly which agent ids this answered subscription
+      // covered (from the persisted payload), so a later-created agent
+      // on the same generation triggers a fresh subscription.
+      const subscribed =
+        timelineAgentIdsFromPayload(pending.payload) ?? liveAgentIds(ctx, daemonId);
+      markTimelineSubscribed(ctx, daemonId, pending.generation, subscribed);
+    }
     await continueAwaitingWatch(ctx, daemonId);
     return true;
   }

@@ -13,6 +13,12 @@ import { actorAssociation, type GitHubAuthorAssociation } from "./author-associa
  *
  * Additions required by the ForgeRelay design (§4.3):
  * - `commentId` — id of the comment a comment/review-comment event carries (`null` otherwise).
+ * - `commentKind` — which reaction endpoint that comment id belongs to
+ *   (`"comment"` for issue/PR conversation comments, `"review_comment"` for
+ *   PR review comments; `null` when the event carries no comment). A
+ *   submitted review with a body and a created review comment both classify
+ *   as `github.pull_request_comment_created` (R5), but only the latter has a
+ *   comment id to react to.
  * - `isBot` — the sender is a bot: `sender.type === "Bot"` or the login ends with `[bot]`.
  *   Agent-authored events arrive from the GitHub App bot, so review triggers must opt in
  *   explicitly and fix triggers must not admit bots by accident.
@@ -30,6 +36,9 @@ export const GITHUB_SEMANTIC_TRIGGER_EVENT_NAMES = [
 ] as const;
 
 export type GitHubSemanticEvent = (typeof GITHUB_SEMANTIC_TRIGGER_EVENT_NAMES)[number];
+
+/** Reaction-endpoint kind of the comment an event carries (see header). */
+export type GitHubCommentKind = "comment" | "review_comment";
 
 export const GITHUB_TRIGGER_SOURCE_NAMES = [
   "github.issue_comment",
@@ -53,6 +62,8 @@ export interface GitHubClassifiedEvent {
   readonly changedLabel: string | undefined;
   /** Comment id for issue_comment / pull_request_review_comment events, else null. */
   readonly commentId: number | null;
+  /** Reaction kind for `commentId`; null when the event carries no comment. */
+  readonly commentKind: GitHubCommentKind | null;
   readonly item: GitHubClassifiedItem | null;
 }
 
@@ -89,6 +100,7 @@ function classifyIssue(event: NormalizedGitHubEvent): GitHubClassifiedEvent {
     labels: labelsFor(payload.issue?.labels),
     changedLabel: payload.action === "labeled" ? payload.label?.name : undefined,
     commentId: null,
+    commentKind: null,
     item,
   };
 }
@@ -114,6 +126,7 @@ function classifyPullRequest(event: NormalizedGitHubEvent): GitHubClassifiedEven
     labels: labelsFor(payload.pull_request?.labels),
     changedLabel: payload.action === "labeled" ? payload.label?.name : undefined,
     commentId: null,
+    commentKind: null,
     item,
   };
 }
@@ -132,6 +145,7 @@ function classifyIssueComment(event: NormalizedGitHubEvent): GitHubClassifiedEve
     labels: labelsFor(payload.issue?.labels),
     changedLabel: undefined,
     commentId: payload.comment?.id ?? null,
+    commentKind: "comment",
     item:
       payload.issue === undefined
         ? null
@@ -142,12 +156,22 @@ function classifyIssueComment(event: NormalizedGitHubEvent): GitHubClassifiedEve
 function classifyReview(event: NormalizedGitHubEvent): GitHubClassifiedEvent {
   const payload = PullRequestReviewPayloadSchema.parse(event.payload);
   const actor = payload.sender?.login ?? event.sender?.login ?? payload.review?.user?.login ?? "";
+  const body = payload.review?.body ?? "";
   return {
     ...emptyClassification(),
+    // R5: a submitted review carrying a body is a PR comment for matching
+    // purposes (its text is the review body). A body-less submit (plain
+    // approve/request-changes) has no invocation text and stays unmatched.
+    // commentKind stays null: a review is not a comment, so 👀 falls back
+    // to the PR itself instead of a comment reaction endpoint.
+    semanticEvent:
+      payload.action === "submitted" && body.length > 0
+        ? "github.pull_request_comment_created"
+        : undefined,
     actor,
     actorAssociation: actorAssociation(actor, payload.review),
     isBot: senderIsBot([payload.sender, event.sender, payload.review?.user], actor),
-    text: payload.review?.body ?? "",
+    text: body,
     labels: labelsFor(payload.pull_request?.labels),
     item: payload.pull_request === undefined ? null : itemFor("pull_request", payload.pull_request),
   };
@@ -158,12 +182,18 @@ function classifyReviewComment(event: NormalizedGitHubEvent): GitHubClassifiedEv
   const actor = payload.sender?.login ?? event.sender?.login ?? payload.comment?.user?.login ?? "";
   return {
     ...emptyClassification(),
+    // R5: a created review comment is a PR comment (only `created` counts,
+    // design §4.3). commentKind marks it a review comment so 👀 uses the
+    // /pulls/comments/{id}/reactions endpoint, not /issues/comments (R10).
+    semanticEvent:
+      payload.action === "created" ? "github.pull_request_comment_created" : undefined,
     actor,
     actorAssociation: actorAssociation(actor, payload.comment),
     isBot: senderIsBot([payload.sender, event.sender, payload.comment?.user], actor),
     text: payload.comment?.body ?? "",
     labels: labelsFor(payload.pull_request?.labels),
     commentId: payload.comment?.id ?? null,
+    commentKind: "review_comment",
     item: payload.pull_request === undefined ? null : itemFor("pull_request", payload.pull_request),
   };
 }
@@ -179,6 +209,7 @@ function emptyClassification(): GitHubClassifiedEvent {
     labels: [],
     changedLabel: undefined,
     commentId: null,
+    commentKind: null,
     item: null,
   };
 }

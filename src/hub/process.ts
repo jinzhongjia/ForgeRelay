@@ -14,7 +14,7 @@ import { getActiveConfig, getProjectByRepo } from "../config/store";
 import type { CompiledTrigger } from "../config/compile";
 import { executionIdFor } from "./ids";
 import { routeRun, isFallbackDefault, existingDecisionForRun, type RoutingDecision } from "./routing";
-import { HUB_REPLY_MARKER, acknowledge, rejectionNotice, routingNotice } from "./replies";
+import { HUB_REPLY_MARKER, acknowledge, rejectionNotice, routingNotice, supersededNotice } from "./replies";
 
 // Receipt processing (design §2.3, plan §7): classify → match → parse
 // invocation → route → accept run in one transaction → reactions/notices.
@@ -358,6 +358,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
         repo: event.repo,
         issueNumber: classified.item?.number ?? null,
         commentId: classified.commentId,
+        commentKind: classified.commentKind,
       };
 
       if (invocation.status === "rejected") {
@@ -472,6 +473,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       const contextJson = JSON.stringify(buildContext(event, classified));
       const prompt = promptAfterMention(parserMessage, mention);
 
+      let supersededCount = 0;
       const inserted = ctx.sql.transaction((): boolean => {
         const runInsert = ctx.sql.run(
           "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
@@ -531,6 +533,39 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
           now,
           waitingForDaemonId,
         );
+        // Reroute cancellation (design §3.2): an explicit reroute for this
+        // item cancels earlier accepted/queued runs for the same
+        // repo+item+trigger that were never dispatched (no executions row)
+        // and were routed to a DIFFERENT device; dispatched runs are left
+        // alone. Runs only after the new run's insert succeeded, and never
+        // the new run itself. A repeat explicit comment naming the SAME
+        // device is a separate queued task, not a reroute (§3.4 FIFO queue:
+        // several explicit comments for one device queue up), so prior
+        // same-device runs are kept.
+        if (decision.source === "explicit") {
+          const prior = ctx.sql.all<{ id: string }>(
+            "SELECT r.id FROM trigger_runs r LEFT JOIN routing_decisions d ON d.run_id = r.id " +
+              "WHERE r.repo_full_name = ? AND r.item_number IS ? " +
+              "AND r.trigger_name = ? AND r.status IN ('accepted', 'queued') AND r.id != ? " +
+              "AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.run_id = r.id) " +
+              "AND (d.environment IS NULL OR d.environment != ? OR d.daemon_slug != ?)",
+            event.repo,
+            classified.item?.number ?? null,
+            trigger.name,
+            runId,
+            decision.environment,
+            decision.daemonSlug,
+          );
+          for (const old of prior) {
+            ctx.sql.run(
+              "UPDATE trigger_runs SET status = 'rejected', error = 'superseded by reroute', updated_at = ? WHERE id = ?",
+              now,
+              old.id,
+            );
+            ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", old.id);
+            supersededCount += 1;
+          }
+        }
         return true;
       });
 
@@ -560,6 +595,9 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
           decision,
           inputName: trigger.routing?.input ?? "device",
         });
+      }
+      if (supersededCount > 0) {
+        await supersededNotice(ctx, target);
       }
     }
 

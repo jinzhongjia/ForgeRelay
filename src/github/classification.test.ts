@@ -137,6 +137,103 @@ describe("classifyGitHubEvent (ported upstream)", () => {
   });
 });
 
+describe("review events (R5/R10)", () => {
+  it("a created pull_request_review_comment classifies as a PR comment with a review_comment kind", () => {
+    const classified = classifyGitHubEvent(
+      eventFor("pull_request_review_comment", {
+        action: "created",
+        sender: { login: "me" },
+        pull_request: { number: 12, title: "PR", user: { login: "me" } },
+        comment: { id: 987, body: "@forge device=win look here", user: { login: "me" } },
+      }),
+    );
+    expect(classified.semanticEvent).toBe("github.pull_request_comment_created");
+    expect(classified.text).toBe("@forge device=win look here");
+    expect(classified.commentId).toBe(987);
+    expect(classified.commentKind).toBe("review_comment");
+    expect(classified.item?.type).toBe("pull_request");
+    expect(classified.item?.number).toBe(12);
+  });
+
+  it("an edited pull_request_review_comment does not classify (only created counts)", () => {
+    const classified = classifyGitHubEvent(
+      eventFor("pull_request_review_comment", {
+        action: "edited",
+        sender: { login: "me" },
+        pull_request: { number: 12 },
+        comment: { id: 987, body: "hi", user: { login: "me" } },
+      }),
+    );
+    expect(classified.semanticEvent).toBeUndefined();
+  });
+
+  it("a submitted pull_request_review with a body classifies as a PR comment with the review body", () => {
+    const classified = classifyGitHubEvent(
+      eventFor("pull_request_review", {
+        action: "submitted",
+        sender: { login: "me" },
+        pull_request: { number: 12, user: { login: "me" } },
+        review: { id: 55, body: "@forge please re-check", user: { login: "me" } },
+      }),
+    );
+    expect(classified.semanticEvent).toBe("github.pull_request_comment_created");
+    expect(classified.text).toBe("@forge please re-check");
+    // A review is not a comment: no comment id/kind, so 👀 targets the PR.
+    expect(classified.commentId).toBeNull();
+    expect(classified.commentKind).toBeNull();
+    expect(classified.item?.type).toBe("pull_request");
+    expect(classified.item?.number).toBe(12);
+  });
+
+  it("a submitted review without a body does not classify as a PR comment", () => {
+    for (const body of [undefined, ""]) {
+      const classified = classifyGitHubEvent(
+        eventFor("pull_request_review", {
+          action: "submitted",
+          sender: { login: "me" },
+          pull_request: { number: 12 },
+          review: { body, user: { login: "me" } },
+        }),
+      );
+      expect(classified.semanticEvent).toBeUndefined();
+      expect(classified.text).toBe(body ?? "");
+    }
+  });
+
+  it("a dismissed review does not classify even with a body", () => {
+    const classified = classifyGitHubEvent(
+      eventFor("pull_request_review", {
+        action: "dismissed",
+        sender: { login: "me" },
+        pull_request: { number: 12 },
+        review: { body: "@forge hi", user: { login: "me" } },
+      }),
+    );
+    expect(classified.semanticEvent).toBeUndefined();
+  });
+
+  it("issue comments carry commentKind 'comment'; non-comment events carry null", () => {
+    const issueComment = classifyGitHubEvent(
+      eventFor("issue_comment", {
+        action: "created",
+        sender: { login: "me" },
+        issue: { number: 1 },
+        comment: { id: 5, body: "hi", user: { login: "me" } },
+      }),
+    );
+    expect(issueComment.commentKind).toBe("comment");
+
+    const opened = classifyGitHubEvent(
+      eventFor("pull_request", {
+        action: "opened",
+        sender: { login: "me" },
+        pull_request: { number: 2 },
+      }),
+    );
+    expect(opened.commentKind).toBeNull();
+  });
+});
+
 describe("commentId", () => {
   it("is the comment id for issue_comment events", () => {
     const classified = classifyGitHubEvent(

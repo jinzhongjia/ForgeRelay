@@ -18,6 +18,7 @@ interface HubYamlOptions {
   startupTimeout?: string;
   includeReview?: boolean;
   triggerName?: string;
+  on?: string;
 }
 
 function hubYaml(options: HubYamlOptions = {}): string {
@@ -25,7 +26,7 @@ function hubYaml(options: HubYamlOptions = {}): string {
   const triggers: Record<string, unknown>[] = [
     {
       name: options.triggerName ?? "fix",
-      on: "github.issue_comment_created",
+      on: options.on ?? "github.issue_comment_created",
       max_runtime: "2h",
       filters: { pattern: "@forge", from_users: ["me"] },
       routing: {
@@ -575,6 +576,191 @@ describe("processReceipt: routing chain", () => {
     expect(githubCalls(ctx, "addReaction")).toHaveLength(1);
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(freshReceipt(ctx, "d-replay").status).toBe("processed");
+  });
+});
+
+describe("processReceipt: explicit reroute cancels a never-dispatched run (R1)", () => {
+  interface FullRunRow {
+    id: string;
+    status: string;
+    error: string | null;
+    comment_id: number | null;
+    item_number: number | null;
+  }
+
+  function runByCommentId(ctx: TestContext, commentId: number): FullRunRow {
+    const row = ctx.sql.one<FullRunRow>(
+      "SELECT id, status, error, comment_id, item_number FROM trigger_runs WHERE comment_id = ?",
+      commentId,
+    );
+    if (row === undefined) throw new Error(`no run for comment ${commentId}`);
+    return row;
+  }
+
+  function wakeupFor(ctx: TestContext, runId: string): { waiting_for_daemon_id: string | null } | undefined {
+    return ctx.sql.one<{ waiting_for_daemon_id: string | null }>(
+      "SELECT waiting_for_daemon_id FROM wakeups WHERE run_id = ?",
+      runId,
+    );
+  }
+
+  it("offline-queued run is superseded by a later device=win comment", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedBothDaemons(ctx, false); // every candidate offline -> run queues on the default
+
+    await ingestAndProcess(
+      ctx,
+      "d-reroute-1",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge fix it", commentId: 99 }),
+    );
+    const oldRun = runByCommentId(ctx, 99);
+    expect(oldRun.status).toBe("accepted");
+    expect(wakeupFor(ctx, oldRun.id)).toMatchObject({ waiting_for_daemon_id: "daemon-linux" });
+    expect(count(ctx, "executions")).toBe(0);
+
+    // Reroute: explicit device=win on the same issue, same trigger.
+    await ingestAndProcess(
+      ctx,
+      "d-reroute-2",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge device=win fix it", commentId: 100 }),
+    );
+
+    const oldAfter = runByCommentId(ctx, 99);
+    expect(oldAfter.status).toBe("rejected");
+    expect(oldAfter.error).toBe("superseded by reroute");
+    expect(wakeupFor(ctx, oldAfter.id)).toBeUndefined();
+
+    const newRun = runByCommentId(ctx, 100);
+    expect(newRun.status).toBe("accepted");
+    expect(newRun.item_number).toBe(7);
+    expect(decisionFor(ctx, newRun.id)).toMatchObject({
+      source: "explicit",
+      environment: "win",
+      daemon_slug: "win-box",
+    });
+    expect(wakeupFor(ctx, newRun.id)).toMatchObject({ waiting_for_daemon_id: "daemon-win" });
+    expect(count(ctx, "trigger_runs")).toBe(2);
+
+    // Exactly one notice: the cancellation, with the hub reply marker.
+    const bodies = commentBodies(ctx);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain("cancelled");
+    expect(bodies[0]).toContain("已取消");
+    expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
+  });
+
+  it("a repeat explicit comment for the SAME device is a separate queued task, not a reroute", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedBothDaemons(ctx, false);
+
+    await ingestAndProcess(
+      ctx,
+      "d-same-1",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge device=linux first task", commentId: 301 }),
+    );
+    await ingestAndProcess(
+      ctx,
+      "d-same-2",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge device=linux second task", commentId: 302 }),
+    );
+
+    expect(runByCommentId(ctx, 301).status).toBe("accepted");
+    expect(runByCommentId(ctx, 302).status).toBe("accepted");
+    expect(count(ctx, "trigger_runs")).toBe(2);
+    expect(count(ctx, "wakeups")).toBe(2);
+    expect(commentBodies(ctx).some((body) => body.includes("cancelled"))).toBe(false);
+  });
+
+  it("a run that was already dispatched (has an execution row) is not cancelled", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedBothDaemons(ctx, true);
+
+    await ingestAndProcess(
+      ctx,
+      "d-dispatched-1",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge fix it", commentId: 201 }),
+    );
+    const oldRun = runByCommentId(ctx, 201);
+    expect(oldRun.status).toBe("accepted");
+    const step = ctx.sql.one<{ id: string }>(
+      "SELECT id FROM step_runs WHERE run_id = ?",
+      oldRun.id,
+    );
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, " +
+        "completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('exec-old', ?, ?, 'daemon-linux', 'pending', '{}', 'hash-old', ?, ?, ?)",
+      oldRun.id,
+      step!.id,
+      ctx.now() + 3_600_000,
+      ctx.now(),
+      ctx.now(),
+    );
+
+    await ingestAndProcess(
+      ctx,
+      "d-dispatched-2",
+      "issue_comment",
+      issueCommentPayload({ body: "@forge device=win fix it", commentId: 202 }),
+    );
+
+    const oldAfter = runByCommentId(ctx, 201);
+    expect(oldAfter.status).toBe("accepted");
+    expect(oldAfter.error).toBeNull();
+    expect(wakeupFor(ctx, oldAfter.id)).not.toBeUndefined();
+
+    const newRun = runByCommentId(ctx, 202);
+    expect(newRun.status).toBe("accepted");
+    expect(count(ctx, "trigger_runs")).toBe(2);
+    // No cancellation notice was posted for the dispatched run.
+    expect(commentBodies(ctx).some((body) => body.includes("cancelled"))).toBe(false);
+  });
+
+  it("a pull_request_review_comment matches a PR-comment trigger and 👀 uses review_comment (R5/R10)", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx, hubYaml({ on: "github.pull_request_comment_created" }));
+    seedBothDaemons(ctx, true);
+
+    const receipt = await ingestAndProcess(ctx, "d-review-comment", "pull_request_review_comment", {
+      action: "created",
+      installation: { id: 42 },
+      repository: { id: 123, full_name: "owner/repo" },
+      sender: { login: "me", type: "User" },
+      pull_request: {
+        number: 12,
+        title: "Add thing",
+        body: "PR body",
+        html_url: "https://github.test/owner/repo/pull/12",
+        user: { login: "me" },
+        labels: [],
+      },
+      comment: {
+        id: 555,
+        body: "@forge device=win fix it",
+        html_url: "https://github.test/owner/repo/pull/12#discussion_r555",
+        user: { login: "me" },
+      },
+    });
+
+    expect(receipt.status).toBe("processed");
+    const run = onlyRun(ctx);
+    expect(run.trigger_name).toBe("fix");
+    expect(decisionFor(ctx, run.id)).toMatchObject({
+      source: "explicit",
+      environment: "win",
+      daemon_slug: "win-box",
+    });
+    expect(githubCalls(ctx, "addReaction")).toEqual([
+      [42, "owner/repo", { kind: "review_comment", id: 555 }, "eyes"],
+    ]);
   });
 });
 

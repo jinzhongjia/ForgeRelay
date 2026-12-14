@@ -3,11 +3,23 @@
 
 export type RepoRef = { owner: string; name: string }; // full name "owner/name"
 
+/**
+ * Reaction target. `comment` is an issue/PR conversation comment
+ * (`/issues/comments/{id}/reactions`); `review_comment` is a PR review
+ * comment (`/pulls/comments/{id}/reactions`) — GitHub uses different
+ * endpoints for the two, and posting a review-comment reaction to the
+ * issue-comment endpoint 404s.
+ */
+export type ReactionTarget =
+  | { kind: "issue"; number: number }
+  | { kind: "comment"; id: number }
+  | { kind: "review_comment"; id: number };
+
 export interface GitHubClient {
   addReaction(
     installationId: number,
     repo: string,
-    target: { kind: "issue"; number: number } | { kind: "comment"; id: number },
+    target: ReactionTarget,
     content: "eyes" | "rocket" | "confused" | "+1",
   ): Promise<void>;
   createComment(

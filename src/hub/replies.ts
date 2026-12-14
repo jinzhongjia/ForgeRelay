@@ -18,6 +18,12 @@ export interface ReplyTarget {
   repo: string;
   issueNumber: number | null;
   commentId?: number | null;
+  /**
+   * Reaction endpoint kind for `commentId` (R10): `"review_comment"` for PR
+   * review comments, `"comment"` (also the default when omitted, e.g. rows
+   * rebuilt from trigger_runs) for issue/PR conversation comments.
+   */
+  commentKind?: "comment" | "review_comment" | null;
 }
 
 function withMarker(body: string): string {
@@ -58,7 +64,9 @@ export async function acknowledge(ctx: HubContext, target: ReplyTarget): Promise
       await ctx.github.addReaction(
         target.installationId,
         target.repo,
-        { kind: "comment", id: target.commentId },
+        target.commentKind === "review_comment"
+          ? { kind: "review_comment", id: target.commentId }
+          : { kind: "comment", id: target.commentId },
         "eyes",
       );
       return;
@@ -116,6 +124,20 @@ export async function routingNotice(
     `回复 \`@forge ${inputName}=<name>\` 改派设备。Reply \`@forge ${inputName}=<name>\` to reroute.`,
   );
   await postComment(ctx, input, lines.join("\n"));
+}
+
+/**
+ * Reroute cancellation notice (design §3.2): posted once when an explicit
+ * reroute (`device=...`) superseded an earlier still-queued run for the
+ * same item. The caller guarantees the old run was rejected and its wakeup
+ * deleted in the accept transaction before this is sent.
+ */
+export async function supersededNotice(ctx: HubContext, target: ReplyTarget): Promise<void> {
+  await postComment(
+    ctx,
+    target,
+    "之前的排队请求已取消，已按新的指定改派。\nThe earlier queued request was cancelled; rerouted as requested.",
+  );
 }
 
 export interface RejectionNoticeInput extends ReplyTarget {

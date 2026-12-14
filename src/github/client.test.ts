@@ -106,6 +106,22 @@ describe("reactions and comments", () => {
     expect(calls[0]?.body).toEqual({ content: "rocket" });
   });
 
+  it("addReaction posts to the pulls/comments reactions endpoint for review comments (R10)", async () => {
+    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 200 }));
+    const client = makeClient(fetchFn);
+
+    await client.addReaction(9, "owner/repo", { kind: "review_comment", id: 77 }, "eyes");
+
+    const calls = requestsTo(recorded, "/repos/owner/repo/pulls/comments/77/reactions");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.body).toEqual({ content: "eyes" });
+    // And NOT the issue-comment endpoint, which 404s for review comments.
+    expect(
+      requestsTo(recorded, "/repos/owner/repo/issues/comments/77/reactions"),
+    ).toHaveLength(0);
+  });
+
   it("addReaction swallows 404 as a no-op", async () => {
     const { fetchFn } = makeFetch(() =>
       Response.json({ message: "Not Found" }, { status: 404 }),

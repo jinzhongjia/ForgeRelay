@@ -77,6 +77,7 @@ function emptyClassification(): GitHubClassifiedEvent {
     labels: [],
     changedLabel: undefined,
     commentId: null,
+    commentKind: null,
     item: null,
   };
 }

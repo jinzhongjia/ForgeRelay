@@ -622,6 +622,117 @@ describe("compileConfig: routing validation", () => {
   });
 });
 
+describe("compileConfig: environment template fields (R6)", () => {
+  function envOf(doc: Doc, index = 0): Record<string, unknown> {
+    return (doc["environments"] as Record<string, unknown>[])[index]!;
+  }
+
+  it("validates branch-off base templates exactly like newBranch", () => {
+    const doc = validDoc();
+    const worktree = envOf(doc)["worktree"] as Record<string, unknown>;
+    worktree["base"] = "release/${{ event.bogus }}";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["environments", 0, "worktree", "base"],
+      /unknown template variable: event\.bogus/,
+    );
+
+    const doc2 = validDoc();
+    const worktree2 = envOf(doc2)["worktree"] as Record<string, unknown>;
+    worktree2["base"] = "forge/${{ routing.environment }}";
+    expectIssue(
+      expectErrors(compileDoc(doc2)),
+      ["environments", 0, "worktree", "base"],
+      /routing variable routing\.environment is not available/,
+    );
+
+    const doc3 = validDoc();
+    const worktree3 = envOf(doc3)["worktree"] as Record<string, unknown>;
+    worktree3["base"] = "release/${{ event.number }}";
+    expectOk(compileDoc(doc3));
+  });
+
+  it("validates checkout-branch branch templates exactly like newBranch", () => {
+    const doc = validDoc();
+    envOf(doc)["worktree"] = { mode: "checkout-branch", branch: "feat/${{ inputs.device }}" };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["environments", 0, "worktree", "branch"],
+      /unknown template variable: inputs\.device/,
+    );
+
+    const doc2 = validDoc();
+    envOf(doc2)["worktree"] = { mode: "checkout-branch", branch: "feat/${{ event.number" };
+    expectIssue(
+      expectErrors(compileDoc(doc2)),
+      ["environments", 0, "worktree", "branch"],
+      /unterminated/,
+    );
+
+    const doc3 = validDoc();
+    envOf(doc3)["worktree"] = { mode: "checkout-branch", branch: "feat/${{ event.number }}" };
+    expectOk(compileDoc(doc3));
+  });
+
+  it("rejects template expressions in cwd with a clear error", () => {
+    const doc = validDoc();
+    envOf(doc)["cwd"] = "${{ inputs.home }}/src/repo";
+    const errors = expectErrors(compileDoc(doc));
+    expectIssue(errors, ["environments", 0, "cwd"], /cwd must be a literal path/);
+    expectIssue(errors, ["environments", 0, "cwd"], /not supported in cwd/);
+  });
+
+  it("rejects template expressions in daemon with a clear error", () => {
+    const doc = validDoc();
+    envOf(doc)["daemon"] = "${{ routing.daemon }}";
+    const errors = expectErrors(compileDoc(doc));
+    expectIssue(errors, ["environments", 0, "daemon"], /daemon must be a literal/);
+    expectIssue(errors, ["environments", 0, "daemon"], /not supported in daemon/);
+  });
+});
+
+describe("compileConfig: review_dedup event restriction (R9)", () => {
+  it("rejects review_dedup on an issue comment trigger, explaining the head SHA", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["review_dedup"] = true;
+    const errors = expectErrors(compileDoc(doc));
+    expectIssue(errors, ["triggers", 0, "review_dedup"], /review_dedup/);
+    expectIssue(errors, ["triggers", 0, "review_dedup"], /head SHA/);
+    expectIssue(errors, ["triggers", 0, "review_dedup"], /github\.pull_request_synchronized/);
+  });
+
+  it("rejects review_dedup on a PR comment trigger", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_comment_created";
+    triggersOf(doc)[0]!["review_dedup"] = true;
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "review_dedup"],
+      /no head SHA to dedup on/,
+    );
+  });
+
+  it("accepts review_dedup on the three PR head-SHA events", () => {
+    for (const on of [
+      "github.pull_request_created",
+      "github.pull_request_ready_for_review",
+      "github.pull_request_synchronized",
+    ]) {
+      const doc = validDoc();
+      triggersOf(doc)[0]!["on"] = on;
+      triggersOf(doc)[0]!["review_dedup"] = true;
+      const result = expectOk(compileDoc(doc));
+      expect(result.config.triggers[0]!.reviewDedup).toBe(true);
+    }
+  });
+
+  it("accepts review_dedup explicitly false on any event", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["review_dedup"] = false;
+    expectOk(compileDoc(doc));
+  });
+});
+
 describe("compileConfig: unsupported upstream features", () => {
   it("rejects trigger values", () => {
     const doc = validDoc();

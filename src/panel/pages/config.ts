@@ -15,6 +15,7 @@ import { html, raw } from "../html";
 import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
 import {
+  escapePreText,
   formField,
   formFieldTrimmed,
   formatInt,
@@ -106,7 +107,7 @@ function editorHtml(pc: PanelPageContext, state: EditorState): string {
     state.conflict !== undefined
       ? html`<div class="flash error">版本冲突：当前生效版本已是 ${state.conflict.currentVersion === null ? "（尚无）" : `v${state.conflict.currentVersion}`}，你编辑的版本基线已过期，未保存。下方显示当前生效 YAML 与你提交文本的差异；你的文本已保留在编辑框中，修正后可再次保存。</div>
         <h2>差异（当前生效 → 你的提交）</h2>
-        <pre>${raw(String(state.conflict.currentYaml).replace(/\s+$/, ""))}</pre>
+        <pre>${raw(escapePreText(String(state.conflict.currentYaml).replace(/\s+$/, "")))}</pre>
         ${raw(diffHtml(state.conflict.currentYaml, state.yaml))}`
       : "";
   const noticeHtml = state.notice !== undefined ? html`<div class="flash ok">${state.notice}</div>` : "";
