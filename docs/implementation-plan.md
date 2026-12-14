@@ -216,3 +216,26 @@ Pending RPCs must be persisted before the frame is sent (§9 I8); the response m
 | T5 | `src/daemons/`, `src/executions/` | T0 T2 | Daemon enrollment, sessions, RPC, dispatcher, lifecycle, MCP, leases + tests |
 | T6 | `src/worker.ts`, `src/hub/durable-object.ts`, `src/panel/`, `README.md` | T1–T5 | Worker + DO wiring, panel, deploy docs, end-to-end test |
 | T7 | `test/acceptance/` | T6 | Acceptance tests from design §11 |
+
+## 7. T4 / T5 boundary (read carefully — both tasks run in parallel)
+
+Ownership of tables and state transitions:
+
+| Concern | Owner |
+|---|---|
+| `receipts`, `pending_work`, `projects`/`config_revisions` reads | T4 |
+| Create `trigger_runs` (status `accepted`), `routing_decisions`, all `step_runs` (status `pending`), one `wakeups` row (`available_at = now`, `waiting_for_daemon_id` = resolved daemon id, or NULL if the slug is not enrolled) — all in ONE `sql.transaction` | T4 |
+| Feedback comments: 👀 reaction, auto-routing notice, invocation rejection, "device offline, queued" (once per run, use `queued_notice_sent`), unknown device slug | T4 (`src/hub/replies.ts`) |
+| Wakeup due (`available_at <= now`) → call `ctx.dispatcher.tryDispatch(ctx, runId)`; outcome `offline` → post queued notice once, set `available_at = now + 60s`; `queued` → `available_at = now + 60s`; `failed` → nothing (T5 already finalized the run) | T4 (`scheduler.ts`) |
+| Startup timeout: run still has a wakeup and `now >= trigger_runs.startup_deadline_at` → run `timed_out`, delete wakeup, comment failure | T4 |
+| `tryDispatch`: resolve daemon, check `active` + `hub.execute` + connected + `max_concurrent`; create `executions` row for the next pending step, mint scoped token + lease, send `create_agent_request`; on send set run `running`, delete wakeup | T5 |
+| Everything after dispatch: execution state machine, step progression (step N succeeded → dispatch step N+1 on same daemon), run final status (`succeeded`/`failed`/`timed_out`), completion comments, token lease revocation, then trigger dispatch of the next queued wakeup for that daemon | T5 |
+| `onConnected(daemonId)`: dispatch wakeups with `waiting_for_daemon_id = daemonId`, oldest first, up to `max_concurrent` | T5 |
+
+Shared conventions:
+- `trigger_runs.context` JSON: `{ repo, number, title, url, actor, headSha, labels: string[], body, isPullRequest, contextText }`. `contextText` is the formatted issue/PR context (title, url, body, labels) given to the agent as `paseo.context`. `trigger_runs.prompt` = invocation text after the mention (`paseo.prompt`). `trigger_runs.inputs` JSON = parsed invocation inputs.
+- `trigger_runs.deadline_at` = created_at + trigger maxRuntimeMs. `startup_deadline_at` = created_at + first step startupTimeoutMs (default 30 min if unset).
+- `step_runs.execution_id` = deterministic id: `executionIdFor(runId, configVersion, triggerName, stepRunId)` exported by T4 from `src/hub/ids.ts`, ported from `.reference/hub/src/daemons/lifecycle.ts` ~1805-1826 (SHA-256 → UUID-v5-style string, WebCrypto; make it async).
+- Template vars for steps (T5 renders at dispatch): `paseo.prompt`, `paseo.context` (= contextText), `event.repo|number|title|url|actor|head_sha`, `inputs.*`, `routing.environment`, `routing.daemon`.
+- Compiled config for a run: `getRevision(sql, projectId, run.config_version)` from `src/config/store.ts` (the run keeps the version it was accepted with — design §8.1).
+- Hidden marker appended to every comment the Hub posts: `<!-- forge:reply -->` (export `HUB_REPLY_MARKER` from `src/hub/replies.ts`; T5 may hardcode the same string). Events whose text contains it are dropped by T4 before matching (loop guard).
