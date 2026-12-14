@@ -1,0 +1,72 @@
+import type { HubContext } from "./context";
+
+// Data retention (design §5): receipts 7 days, runs 90 days, delivery
+// checks 3 days, expired enrollment tokens. Runs the once-a-day cleanup
+// pass and re-arms meta.next_retention_at.
+
+const DAY_MS = 24 * 60 * 60_000;
+const RECEIPT_RETENTION_MS = 7 * DAY_MS;
+const RUN_RETENTION_MS = 90 * DAY_MS;
+const DELIVERY_CHECK_RETENTION_MS = 3 * DAY_MS;
+const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
+
+const FINISHED_STATUSES = "('succeeded', 'failed', 'timed_out', 'rejected')";
+
+export async function runRetention(ctx: HubContext): Promise<void> {
+  const now = ctx.now();
+  const receiptCutoff = now - RECEIPT_RETENTION_MS;
+  const runCutoff = now - RUN_RETENTION_MS;
+  const deliveryCheckCutoff = now - DELIVERY_CHECK_RETENTION_MS;
+
+  ctx.sql.transaction(() => {
+    // Finished runs older than 90 days go first (with their step runs,
+    // routing decisions and any stale wakeup), fully before receipts so a
+    // receipt referenced only by such a run becomes collectable below.
+    ctx.sql.run(
+      "DELETE FROM step_runs WHERE run_id IN (" +
+        `SELECT id FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?` +
+        ")",
+      runCutoff,
+    );
+    ctx.sql.run(
+      "DELETE FROM routing_decisions WHERE run_id IN (" +
+        `SELECT id FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?` +
+        ")",
+      runCutoff,
+    );
+    ctx.sql.run(
+      "DELETE FROM wakeups WHERE run_id IN (" +
+        `SELECT id FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?` +
+        ")",
+      runCutoff,
+    );
+    ctx.sql.run(
+      `DELETE FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?`,
+      runCutoff,
+    );
+
+    // Receipts older than 7 days, already final, and not referenced by any
+    // run from the last 90 days.
+    ctx.sql.run(
+      "DELETE FROM receipts WHERE received_at < ? AND status IN ('processed', 'dropped') " +
+        "AND NOT EXISTS (SELECT 1 FROM trigger_runs WHERE trigger_runs.receipt_id = receipts.id AND trigger_runs.created_at >= ?)",
+      receiptCutoff,
+      runCutoff,
+    );
+
+    ctx.sql.run("DELETE FROM delivery_checks WHERE checked_at < ?", deliveryCheckCutoff);
+    ctx.sql.run("DELETE FROM enrollment_tokens WHERE expires_at <= ?", now);
+  });
+
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES ('next_retention_at', ?) " +
+      "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    String(now + RETENTION_INTERVAL_MS),
+  );
+  ctx.log("info", "retention_done", { at: now });
+}
+
+/** Alias for runRetention. */
+export const cleanupRetention = runRetention;
+/** Alias for runRetention. */
+export const applyRetention = runRetention;

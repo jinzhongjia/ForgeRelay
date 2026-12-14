@@ -1,0 +1,234 @@
+import type { HubContext } from "./context";
+import { compileConfig, type CompiledConfig, type ConfigIssue } from "../config/compile";
+import { getActiveConfig, getProjectByRepo } from "../config/store";
+import { isRecord, normalizeGitHubEvent } from "../github/events";
+import type { NormalizedGitHubEvent } from "../github/events";
+import {
+  classifyGitHubEvent,
+  type GitHubClassifiedEvent,
+} from "../github/classification";
+import { matchTriggers } from "../github/match";
+import {
+  matchesInputFilters,
+  parseInvocation,
+  readGitHubInvocationParserMessage,
+  readGitHubMention,
+  type InvocationParseResult,
+} from "../github/invocation";
+import { routeRun, type RoutingDecision } from "./routing";
+
+// Panel simulator (design §8 "模拟器", plan §7): a pure dry run of
+// classify → match → parse → route against a draft YAML or the active
+// config. No writes, no comments/reactions; the AI is consulted only when
+// callAi is true (routing then performs read-only GitHub file listing for
+// PRs, exactly as in live processing).
+
+export interface SimulateInput {
+  eventName: string;
+  payload: unknown;
+  yaml?: string;
+  callAi: boolean;
+}
+
+export interface SimulatePerTrigger {
+  name: string;
+  matched: boolean;
+  reason: string;
+  invocation: InvocationParseResult | null;
+  routing: RoutingDecision | null;
+}
+
+export interface SimulateResult {
+  classification: GitHubClassifiedEvent;
+  perTrigger: SimulatePerTrigger[];
+  /** Present only when a draft yaml was given and failed to compile. */
+  errors?: ConfigIssue[];
+}
+
+const SEMANTIC_TO_RAW: Readonly<Record<string, string>> = {
+  "github.issue_created": "issues",
+  "github.issue_label_added": "issues",
+  "github.pull_request_created": "pull_request",
+  "github.pull_request_ready_for_review": "pull_request",
+  "github.pull_request_synchronized": "pull_request",
+  "github.pull_request_label_added": "pull_request",
+  "github.issue_comment_created": "issue_comment",
+  "github.pull_request_comment_created": "issue_comment",
+};
+
+function rawEventName(eventName: string): string {
+  const mapped = SEMANTIC_TO_RAW[eventName];
+  if (mapped !== undefined) return mapped;
+  if (eventName.startsWith("github.") && !eventName.includes("_created") && !eventName.includes("_added")) {
+    // Legacy source names such as "github.issue_comment".
+    return eventName.slice("github.".length);
+  }
+  return eventName;
+}
+
+function emptyClassification(): GitHubClassifiedEvent {
+  return {
+    semanticEvent: undefined,
+    pullRequest: null,
+    actor: "",
+    actorAssociation: undefined,
+    isBot: false,
+    text: "",
+    labels: [],
+    changedLabel: undefined,
+    commentId: null,
+    item: null,
+  };
+}
+
+function repoFromPayload(payload: unknown): string | undefined {
+  if (!isRecord(payload)) return undefined;
+  const repo = payload["repository"];
+  if (!isRecord(repo)) return undefined;
+  const fullName = repo["full_name"];
+  return typeof fullName === "string" && fullName.length > 0 ? fullName : undefined;
+}
+
+function invocationDefinitions(
+  trigger: CompiledConfig["triggers"][number],
+): Record<string, { type: "string" | "number" | "boolean"; required?: boolean; default?: string | number | boolean; choices?: readonly (string | number | boolean)[] }> {
+  const definitions: Record<
+    string,
+    { type: "string" | "number" | "boolean"; required?: boolean; default?: string | number | boolean; choices?: readonly (string | number | boolean)[] }
+  > = {};
+  for (const [name, input] of Object.entries(trigger.inputs)) {
+    definitions[name] = {
+      type: input.type,
+      required: input.required,
+      ...(input.default !== undefined ? { default: input.default } : {}),
+      ...(input.choices !== undefined ? { choices: [...input.choices] } : {}),
+    };
+  }
+  if (trigger.routing?.input !== undefined) {
+    definitions[trigger.routing.input] = {
+      type: "string",
+      choices: [...trigger.routing.candidates],
+    };
+  }
+  return definitions;
+}
+
+export async function simulate(
+  ctx: HubContext,
+  input: SimulateInput,
+): Promise<SimulateResult> {
+  let payload: unknown = input.payload;
+  if (typeof payload === "string") {
+    try {
+      payload = JSON.parse(payload) as unknown;
+    } catch {
+      payload = payload;
+    }
+  }
+
+  const event: NormalizedGitHubEvent | undefined = normalizeGitHubEvent(
+    rawEventName(input.eventName),
+    "simulate",
+    payload,
+    ctx.now,
+  );
+  const classification =
+    event !== undefined ? classifyGitHubEvent(event) : emptyClassification();
+
+  let config: CompiledConfig | undefined;
+  let errors: ConfigIssue[] | undefined;
+  if (input.yaml !== undefined) {
+    const compiled = compileConfig(input.yaml);
+    if (!compiled.ok) {
+      errors = compiled.errors;
+    } else {
+      config = compiled.config;
+    }
+  } else if (event !== undefined) {
+    const project = getProjectByRepo(ctx.sql, event.repo);
+    const active = project === undefined ? undefined : getActiveConfig(ctx.sql, project.id);
+    config = active?.config;
+  } else {
+    const repo = repoFromPayload(payload);
+    if (repo !== undefined) {
+      const project = getProjectByRepo(ctx.sql, repo);
+      const active = project === undefined ? undefined : getActiveConfig(ctx.sql, project.id);
+      config = active?.config;
+    }
+  }
+
+  if (errors !== undefined) {
+    return { classification, perTrigger: [], errors };
+  }
+  if (config === undefined || event === undefined) {
+    return { classification, perTrigger: [] };
+  }
+
+  const matchedNames = new Set(
+    matchTriggers(config, event).map((match) => match.trigger.name),
+  );
+  const eventNames = new Set([`github.${event.type}`, classification.semanticEvent]);
+
+  const perTrigger: SimulatePerTrigger[] = [];
+  for (const trigger of config.triggers) {
+    if (!matchedNames.has(trigger.name)) {
+      const reason = !eventNames.has(trigger.on)
+        ? `event type mismatch: trigger is on ${trigger.on}`
+        : "filters do not match";
+      perTrigger.push({ name: trigger.name, matched: false, reason, invocation: null, routing: null });
+      continue;
+    }
+
+    const parserMessage = readGitHubInvocationParserMessage(event, trigger.filters);
+    const mention = readGitHubMention(event, trigger.filters);
+    const invocation = parseInvocation(
+      classification.text,
+      invocationDefinitions(trigger),
+      mention,
+      parserMessage,
+    );
+
+    if (invocation.status === "rejected") {
+      perTrigger.push({
+        name: trigger.name,
+        matched: true,
+        reason: `invocation rejected: ${invocation.reason}`,
+        invocation,
+        routing: null,
+      });
+      continue;
+    }
+
+    if (
+      trigger.filters?.inputs !== undefined &&
+      !matchesInputFilters(invocation.inputs, trigger.filters.inputs)
+    ) {
+      perTrigger.push({
+        name: trigger.name,
+        matched: false,
+        reason: "input filters do not match",
+        invocation,
+        routing: null,
+      });
+      continue;
+    }
+
+    const routing = await routeRun(ctx, {
+      config,
+      trigger,
+      inputs: invocation.inputs,
+      event,
+      classified: classification,
+      allowAi: input.callAi,
+    });
+    perTrigger.push({
+      name: trigger.name,
+      matched: true,
+      reason: "matched",
+      invocation,
+      routing,
+    });
+  }
+
+  return { classification, perTrigger };
+}

@@ -1,0 +1,390 @@
+import { describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { makeTestContext, type TestContext } from "../../test/helpers";
+import { saveConfig } from "../config/store";
+import { ingest } from "./ingest";
+import { processReceipt } from "./process";
+import { nextAlarmAt, runDue } from "./scheduler";
+import { reconcileDeliveries } from "./reconcile";
+import { runRetention } from "./retention";
+import { HUB_REPLY_MARKER } from "./replies";
+
+const DAY_MS = 24 * 60 * 60_000;
+
+function hubYaml(startupTimeout = "30m"): string {
+  return stringify({
+    repo: "owner/repo",
+    environments: [
+      { name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo", profile: "linux" },
+      { name: "win", kind: "daemon", daemon: "win-box", cwd: "D:\\src\\repo", profile: "windows" },
+    ],
+    triggers: [
+      {
+        name: "fix",
+        on: "github.issue_comment_created",
+        max_runtime: "2h",
+        filters: { pattern: "@forge", from_users: ["me"] },
+        routing: {
+          input: "device",
+          label_prefix: "device:",
+          candidates: ["linux", "win"],
+          default: "linux",
+          auto: { enabled: true, min_confidence: 0.6 },
+        },
+        steps: [
+          {
+            id: "fix",
+            environment: "${{ routing.environment }}",
+            max_runtime: "2h",
+            idle_timeout: "20m",
+            startup_timeout: startupTimeout,
+            agent: { provider: "claude" },
+            prompt: [{ text: "Fix it" }],
+          },
+        ],
+      },
+    ],
+  });
+}
+
+function seedConfig(ctx: TestContext, yaml: string = hubYaml()): void {
+  const result = saveConfig(ctx, { yaml, author: "me", baseVersion: null });
+  if (!result.ok) throw new Error(`seed config failed: ${JSON.stringify(result)}`);
+}
+
+function seedDaemon(ctx: TestContext, slug: string, id: string): void {
+  ctx.sql.run(
+    "INSERT INTO daemons (id, slug, name, permissions, credential_verifier, status, " +
+      "generation, max_concurrent, connected, created_at) VALUES (?, ?, ?, ?, ?, 'active', 1, 1, 1, ?)",
+    id,
+    slug,
+    slug,
+    JSON.stringify(["hub.execute"]),
+    `verifier-${slug}`,
+    ctx.now(),
+  );
+  ctx.fakes.sockets.setConnected(id);
+}
+
+function issueCommentPayload(body = "@forge device=win fix it"): Record<string, unknown> {
+  return {
+    action: "created",
+    installation: { id: 42 },
+    repository: { id: 123, full_name: "owner/repo" },
+    sender: { login: "me", type: "User" },
+    issue: {
+      number: 7,
+      title: "Path bug",
+      body: "broken",
+      html_url: "https://github.test/owner/repo/issues/7",
+      user: { login: "me" },
+      labels: [],
+    },
+    comment: { id: 99, body, html_url: "https://github.test/x", user: { login: "me" } },
+  };
+}
+
+async function processRun(ctx: TestContext, deliveryId = "d-1"): Promise<string> {
+  ingest(ctx, {
+    deliveryId,
+    eventName: "issue_comment",
+    signatureHash: `sig-${deliveryId}`,
+    payload: issueCommentPayload(),
+  });
+  const receipt = ctx.sql.one<{ id: string }>(
+    "SELECT id FROM receipts WHERE delivery_id = ?",
+    deliveryId,
+  );
+  if (receipt === undefined) throw new Error("receipt missing");
+  await processReceipt(ctx, receipt.id);
+  const run = ctx.sql.one<{ id: string }>("SELECT id FROM trigger_runs LIMIT 1");
+  if (run === undefined) throw new Error("run missing");
+  return run.id;
+}
+
+function commentBodies(ctx: TestContext): string[] {
+  return ctx.fakes.github.calls
+    .filter((call) => call.method === "createComment")
+    .map((call) => String(call.args[3]));
+}
+
+function setMeta(ctx: TestContext, key: string, at: number): void {
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    key,
+    String(at),
+  );
+}
+
+function getMeta(ctx: TestContext, key: string): string | null {
+  return ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key)
+    ?.value ?? null;
+}
+
+describe("scheduler: wakeup dispatch outcomes", () => {
+  it("offline outcome posts the queued notice once across repeated ticks", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "linux-box", "daemon-linux");
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    ctx.fakes.dispatcher.outcome = "offline";
+
+    await runDue(ctx);
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([runId]);
+    const queued = commentBodies(ctx).filter((body) => body.includes("queued"));
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toContain("离线");
+    expect(queued[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
+
+    const run = ctx.sql.one<{ queued_notice_sent: number }>(
+      "SELECT queued_notice_sent FROM trigger_runs WHERE id = ?",
+      runId,
+    );
+    expect(run?.queued_notice_sent).toBe(1);
+    const wakeup = ctx.sql.one<{ available_at: number }>(
+      "SELECT available_at FROM wakeups WHERE run_id = ?",
+      runId,
+    );
+    expect(wakeup?.available_at).toBe(ctx.now() + 60_000);
+
+    // Immediate re-tick: wakeup is not due yet, no new dispatch or notice.
+    await runDue(ctx);
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([runId]);
+    expect(commentBodies(ctx).filter((b) => b.includes("queued"))).toHaveLength(1);
+
+    // After the retry delay: dispatch is retried, notice is NOT reposted.
+    ctx.clock.advance(60_000);
+    await runDue(ctx);
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([runId, runId]);
+    expect(commentBodies(ctx).filter((b) => b.includes("queued"))).toHaveLength(1);
+  });
+
+  it("startup timeout times the run out, deletes the wakeup, and comments", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+
+    ctx.clock.advance(31 * 60_000);
+    await runDue(ctx);
+
+    const run = ctx.sql.one<{ status: string; error: string | null }>(
+      "SELECT status, error FROM trigger_runs WHERE id = ?",
+      runId,
+    );
+    expect(run).toMatchObject({ status: "timed_out" });
+    expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", runId)).toBeUndefined();
+    // Timeout preempts dispatch entirely.
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([]);
+
+    const bodies = commentBodies(ctx).filter((body) => body.includes("Startup timed out"));
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain("启动超时");
+    expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
+  });
+
+  it("processes due pending work on runDue", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    ingest(ctx, {
+      deliveryId: "d-pending",
+      eventName: "issue_comment",
+      signatureHash: "sig-pending",
+      payload: issueCommentPayload(),
+    });
+    ctx.fakes.dispatcher.outcome = "dispatched";
+    await runDue(ctx);
+    const run = ctx.sql.one<{ id: string }>("SELECT id FROM trigger_runs LIMIT 1");
+    expect(run).toBeDefined();
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([run!.id]);
+    expect(ctx.sql.one("SELECT receipt_id FROM pending_work")).toBeUndefined();
+  });
+});
+
+describe("nextAlarmAt", () => {
+  it("picks the minimum across all timers", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    const now = ctx.now();
+
+    // Wakeup at +3s, startup deadline at +30m (from process).
+    ctx.sql.run("UPDATE wakeups SET available_at = ? WHERE run_id = ?", now + 3_000, runId);
+    // Pending work at +5s.
+    ctx.sql.run(
+      "INSERT INTO pending_work (receipt_id, available_at, attempts) VALUES ('receipt-x', ?, 0)",
+      now + 5_000,
+    );
+    setMeta(ctx, "next_reconcile_at", now + 10_000);
+    setMeta(ctx, "next_retention_at", now + 20_000);
+
+    ctx.fakes.dispatcher.nextTimer = now + 1_000;
+    expect(nextAlarmAt(ctx)).toBe(now + 1_000);
+
+    ctx.fakes.dispatcher.nextTimer = null;
+    expect(nextAlarmAt(ctx)).toBe(now + 3_000);
+
+    // Startup deadline only: remove the earlier candidates.
+    ctx.sql.run("DELETE FROM pending_work WHERE receipt_id = 'receipt-x'");
+    ctx.sql.run("UPDATE wakeups SET available_at = ? WHERE run_id = ?", now + 40 * 60_000, runId);
+    setMeta(ctx, "next_reconcile_at", now + 50 * 60_000);
+    setMeta(ctx, "next_retention_at", now + 60 * 60_000);
+    expect(nextAlarmAt(ctx)).toBe(now + 30 * 60_000);
+  });
+});
+
+describe("reconcileDeliveries", () => {
+  it("redelivers only unknown failed deliveries, exactly once", async () => {
+    const ctx = makeTestContext();
+    ingest(ctx, {
+      deliveryId: "guid-known",
+      eventName: "issue_comment",
+      signatureHash: "sig-known",
+      payload: issueCommentPayload(),
+    });
+    ctx.sql.run(
+      "INSERT INTO delivery_checks (delivery_guid, checked_at) VALUES ('guid-checked', ?)",
+      ctx.now(),
+    );
+    ctx.fakes.github.results.listFailedDeliveries = [
+      { id: 11, guid: "guid-known", deliveredAt: ctx.now(), statusCode: 500, event: "issue_comment" },
+      { id: 12, guid: "guid-unknown", deliveredAt: ctx.now(), statusCode: 500, event: "issue_comment" },
+      { id: 13, guid: "guid-checked", deliveredAt: ctx.now(), statusCode: 503, event: "issues" },
+    ];
+
+    await reconcileDeliveries(ctx);
+    const redeliveries = ctx.fakes.github.calls
+      .filter((call) => call.method === "redeliver")
+      .map((call) => call.args[0]);
+    expect(redeliveries).toEqual([12]);
+    expect(
+      ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'guid-unknown'"),
+    ).toBeDefined();
+    // Asked GitHub for deliveries since 24h ago and re-armed the pass.
+    const listCalls = ctx.fakes.github.calls.filter(
+      (call) => call.method === "listFailedDeliveries",
+    );
+    expect(listCalls[0]!.args[0]).toBe(ctx.now() - DAY_MS);
+    expect(Number(getMeta(ctx, "next_reconcile_at"))).toBe(ctx.now() + 10 * 60_000);
+
+    await reconcileDeliveries(ctx);
+    const again = ctx.fakes.github.calls
+      .filter((call) => call.method === "redeliver")
+      .map((call) => call.args[0]);
+    expect(again).toEqual([12]);
+  });
+});
+
+describe("runRetention", () => {
+  function insertReceipt(
+    ctx: TestContext,
+    id: string,
+    status: string,
+    receivedAt: number,
+  ): void {
+    ctx.sql.run(
+      "INSERT INTO receipts (id, delivery_id, signature_hash, event_name, payload, status, received_at) " +
+        "VALUES (?, ?, ?, 'issue_comment', '{}', ?, ?)",
+      id,
+      `delivery-${id}`,
+      `sig-${id}`,
+      status,
+      receivedAt,
+    );
+  }
+
+  function insertRun(
+    ctx: TestContext,
+    id: string,
+    receiptId: string,
+    status: string,
+    at: number,
+  ): void {
+    ctx.sql.run(
+      "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
+        "repo_full_name, installation_id, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+        "VALUES (?, ?, 'project-1', 1, 'fix', ?, 'owner/repo', 42, '{}', '', '{}', ?, ?, ?)",
+      id,
+      receiptId,
+      status,
+      at + DAY_MS,
+      at,
+      at,
+    );
+  }
+
+  it("deletes stale receipts, finished runs, checks and tokens per policy", async () => {
+    const ctx = makeTestContext();
+    const now = ctx.now();
+
+    // Old processed receipt, unreferenced -> deleted.
+    insertReceipt(ctx, "r-old", "processed", now - 8 * DAY_MS);
+    // Recent processed receipt -> kept.
+    insertReceipt(ctx, "r-recent", "processed", now - 1 * DAY_MS);
+    // Old but still 'received' -> kept (not final).
+    insertReceipt(ctx, "r-open", "received", now - 8 * DAY_MS);
+    // Old processed receipt referenced by a recent run -> kept.
+    insertReceipt(ctx, "r-referenced", "processed", now - 8 * DAY_MS);
+    insertRun(ctx, "run-recent", "r-referenced", "succeeded", now - 1 * DAY_MS);
+    // Finished run >90d with step + decision, and its old receipt -> deleted.
+    insertReceipt(ctx, "r-oldrun", "processed", now - 91 * DAY_MS);
+    insertRun(ctx, "run-old", "r-oldrun", "succeeded", now - 91 * DAY_MS);
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('step-old', 'run-old', 0, 'fix', 'exec-old', 'succeeded', ?, ?)",
+      now - 91 * DAY_MS,
+      now - 91 * DAY_MS,
+    );
+    ctx.sql.run(
+      "INSERT INTO routing_decisions (run_id, source, environment, daemon_slug, created_at) " +
+        "VALUES ('run-old', 'single', 'linux', 'linux-box', ?)",
+      now - 91 * DAY_MS,
+    );
+    // Unfinished old run -> kept (not finished).
+    insertRun(ctx, "run-stuck", "r-recent", "running", now - 91 * DAY_MS);
+
+    ctx.sql.run(
+      "INSERT INTO delivery_checks (delivery_guid, checked_at) VALUES ('old-check', ?)",
+      now - 4 * DAY_MS,
+    );
+    ctx.sql.run(
+      "INSERT INTO delivery_checks (delivery_guid, checked_at) VALUES ('new-check', ?)",
+      now - 1 * DAY_MS,
+    );
+    ctx.sql.run(
+      "INSERT INTO enrollment_tokens (id, verifier, expires_at, created_at) VALUES ('tok-old', 'v-old', ?, ?)",
+      now - 1,
+      now - DAY_MS,
+    );
+    ctx.sql.run(
+      "INSERT INTO enrollment_tokens (id, verifier, expires_at, created_at) VALUES ('tok-new', 'v-new', ?, ?)",
+      now + DAY_MS,
+      now,
+    );
+
+    await runRetention(ctx);
+
+    const receiptIds = ctx.sql
+      .all<{ id: string }>("SELECT id FROM receipts ORDER BY id ASC")
+      .map((row) => row.id);
+    expect(receiptIds).toEqual(["r-open", "r-recent", "r-referenced"]);
+
+    const runIds = ctx.sql
+      .all<{ id: string }>("SELECT id FROM trigger_runs ORDER BY id ASC")
+      .map((row) => row.id);
+    expect(runIds).toEqual(["run-recent", "run-stuck"]);
+    expect(ctx.sql.one("SELECT id FROM step_runs WHERE run_id = 'run-old'")).toBeUndefined();
+    expect(
+      ctx.sql.one("SELECT run_id FROM routing_decisions WHERE run_id = 'run-old'"),
+    ).toBeUndefined();
+
+    expect(ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'old-check'")).toBeUndefined();
+    expect(ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'new-check'")).toBeDefined();
+    expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-old'")).toBeUndefined();
+    expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-new'")).toBeDefined();
+    expect(Number(getMeta(ctx, "next_retention_at"))).toBe(now + DAY_MS);
+  });
+});
