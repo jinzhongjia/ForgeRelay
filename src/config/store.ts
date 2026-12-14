@@ -1,0 +1,403 @@
+import type { Sql } from "../db/sql";
+import { compileConfig, type CompiledConfig, type ConfigIssue } from "./compile";
+
+// Revision store over the `projects` / `config_revisions` tables (design
+// §5, §8.1). The YAML text is the source of truth; the compiled JSON is
+// stored alongside it so runs keep executing the exact version they were
+// accepted under. History only grows: saving inserts version max+1, and
+// "activating" an old revision copies it into a new version.
+//
+// Optimistic concurrency: saves carry the `baseVersion` the editor saw; if
+// the project's active version has moved on, the save is rejected as a
+// conflict instead of overwriting (design §8.1).
+
+export interface StoreContext {
+  sql: Sql;
+  now(): number;
+  uuid(): string;
+}
+
+export interface Project {
+  id: string;
+  repo: string;
+  activeVersion: number | null;
+  createdAt: number;
+}
+
+export interface Revision {
+  projectId: string;
+  version: number;
+  yaml: string;
+  config: CompiledConfig;
+  author: string;
+  note: string | null;
+  baseVersion: number | null;
+  createdAt: number;
+}
+
+export interface SaveConfigInput {
+  yaml: string;
+  author: string;
+  note?: string | null;
+  /** Active version the edit was based on; null for a brand-new project. */
+  baseVersion: number | null;
+  projectId?: string;
+}
+
+export type SaveConfigResult =
+  | { ok: true; projectId: string; version: number; warnings: ConfigIssue[] }
+  | { ok: false; errors: ConfigIssue[]; warnings: ConfigIssue[] }
+  | { ok: false; conflict: { currentVersion: number | null } };
+
+export type ActivateRevisionResult =
+  | { ok: true; projectId: string; version: number; sourceVersion: number }
+  | { ok: false; errors: ConfigIssue[] };
+
+interface ProjectRow {
+  id: string;
+  repo_full_name: string;
+  active_version: number | null;
+  created_at: number;
+}
+
+interface RevisionRow {
+  project_id: string;
+  version: number;
+  yaml: string;
+  compiled: string;
+  author: string;
+  note: string | null;
+  base_version: number | null;
+  created_at: number;
+}
+
+function rowToProject(row: ProjectRow): Project {
+  return {
+    id: row.id,
+    repo: row.repo_full_name,
+    activeVersion: row.active_version,
+    createdAt: row.created_at,
+  };
+}
+
+function rowToRevision(row: RevisionRow): Revision {
+  return {
+    projectId: row.project_id,
+    version: row.version,
+    yaml: row.yaml,
+    config: JSON.parse(row.compiled) as CompiledConfig,
+    author: row.author,
+    note: row.note,
+    baseVersion: row.base_version,
+    createdAt: row.created_at,
+  };
+}
+
+function getProjectRowById(sql: Sql, projectId: string): ProjectRow | undefined {
+  return sql.one<ProjectRow>(
+    "SELECT id, repo_full_name, active_version, created_at FROM projects WHERE id = ?",
+    projectId,
+  );
+}
+
+function getProjectRowByRepo(sql: Sql, repo: string): ProjectRow | undefined {
+  return sql.one<ProjectRow>(
+    "SELECT id, repo_full_name, active_version, created_at FROM projects WHERE repo_full_name = ?",
+    repo,
+  );
+}
+
+function nextVersion(sql: Sql, projectId: string): number {
+  const row = sql.one<{ next_version: number }>(
+    "SELECT COALESCE(MAX(version), 0) + 1 AS next_version FROM config_revisions WHERE project_id = ?",
+    projectId,
+  );
+  return row?.next_version ?? 1;
+}
+
+function getRevisionRow(
+  sql: Sql,
+  projectId: string,
+  version: number,
+): RevisionRow | undefined {
+  return sql.one<RevisionRow>(
+    "SELECT project_id, version, yaml, compiled, author, note, base_version, created_at " +
+      "FROM config_revisions WHERE project_id = ? AND version = ?",
+    projectId,
+    version,
+  );
+}
+
+// Same columns as src/hub/audit.ts; saveConfig/activateRevision take the
+// smaller StoreContext (sql/now/uuid) rather than a full HubContext, so the
+// audit row is inserted directly here.
+function appendAudit(
+  sql: Sql,
+  at: number,
+  actor: string,
+  action: string,
+  target: string,
+  detail: Record<string, unknown>,
+): void {
+  sql.run(
+    'INSERT INTO audit_log ("at", actor, action, target, detail) VALUES (?, ?, ?, ?, ?)',
+    at,
+    actor,
+    action,
+    target,
+    JSON.stringify(detail),
+  );
+}
+
+export function listProjects(sql: Sql): Project[] {
+  return sql
+    .all<ProjectRow>(
+      "SELECT id, repo_full_name, active_version, created_at FROM projects ORDER BY repo_full_name ASC",
+    )
+    .map(rowToProject);
+}
+
+export function getProject(sql: Sql, projectId: string): Project | undefined {
+  const row = getProjectRowById(sql, projectId);
+  return row === undefined ? undefined : rowToProject(row);
+}
+
+export function getProjectByRepo(sql: Sql, repo: string): Project | undefined {
+  const row = getProjectRowByRepo(sql, repo);
+  return row === undefined ? undefined : rowToProject(row);
+}
+
+export function getRevision(
+  sql: Sql,
+  projectId: string,
+  version: number,
+): Revision | undefined {
+  const row = getRevisionRow(sql, projectId, version);
+  return row === undefined ? undefined : rowToRevision(row);
+}
+
+export function listRevisions(sql: Sql, projectId: string): Revision[] {
+  return sql
+    .all<RevisionRow>(
+      "SELECT project_id, version, yaml, compiled, author, note, base_version, created_at " +
+        "FROM config_revisions WHERE project_id = ? ORDER BY version ASC",
+      projectId,
+    )
+    .map(rowToRevision);
+}
+
+export function getActiveConfig(
+  sql: Sql,
+  projectId: string,
+): { version: number; config: CompiledConfig } | undefined {
+  const project = getProjectRowById(sql, projectId);
+  if (project === undefined || project.active_version === null) return undefined;
+  const revision = getRevision(sql, projectId, project.active_version);
+  if (revision === undefined) return undefined;
+  return { version: revision.version, config: revision.config };
+}
+
+/**
+ * Compile and save a new config version, activating it immediately.
+ * Creates the project (keyed by the YAML `repo`) when it does not exist yet;
+ * an existing project's repo cannot change. All reads/writes run in one
+ * sql.transaction so the base_version check and the insert are atomic.
+ */
+export function saveConfig(
+  ctx: StoreContext,
+  input: SaveConfigInput,
+): SaveConfigResult {
+  const compiled = compileConfig(input.yaml);
+  if (!compiled.ok) {
+    return { ok: false, errors: compiled.errors, warnings: compiled.warnings };
+  }
+  const { sql } = ctx;
+  const repo = compiled.config.repo;
+
+  return sql.transaction((): SaveConfigResult => {
+    let projectRow: ProjectRow | undefined;
+    if (input.projectId !== undefined) {
+      projectRow = getProjectRowById(sql, input.projectId);
+      if (projectRow === undefined) {
+        return {
+          ok: false,
+          errors: [{ path: [], message: `unknown project: ${input.projectId}` }],
+          warnings: compiled.warnings,
+        };
+      }
+      if (projectRow.repo_full_name !== repo) {
+        return {
+          ok: false,
+          errors: [
+            {
+              path: ["repo"],
+              message: `project repo cannot change from ${projectRow.repo_full_name} to ${repo}`,
+            },
+          ],
+          warnings: compiled.warnings,
+        };
+      }
+    } else {
+      projectRow = getProjectRowByRepo(sql, repo);
+    }
+
+    const isNewProject = projectRow === undefined;
+    const currentVersion: number | null = projectRow?.active_version ?? null;
+    if (input.baseVersion !== currentVersion) {
+      return { ok: false, conflict: { currentVersion } };
+    }
+
+    const now = ctx.now();
+    const projectId = projectRow?.id ?? ctx.uuid();
+    if (isNewProject) {
+      sql.run(
+        "INSERT INTO projects (id, repo_full_name, active_version, created_at) VALUES (?, ?, NULL, ?)",
+        projectId,
+        repo,
+        now,
+      );
+    }
+
+    const version = nextVersion(sql, projectId);
+    sql.run(
+      "INSERT INTO config_revisions (project_id, version, yaml, compiled, author, note, base_version, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      projectId,
+      version,
+      input.yaml,
+      JSON.stringify(compiled.config),
+      input.author,
+      input.note ?? null,
+      input.baseVersion,
+      now,
+    );
+    sql.run("UPDATE projects SET active_version = ? WHERE id = ?", version, projectId);
+    appendAudit(sql, now, input.author, "config.save", projectId, {
+      version,
+      repo,
+      baseVersion: input.baseVersion,
+    });
+
+    return { ok: true, projectId, version, warnings: compiled.warnings };
+  });
+}
+
+/**
+ * Activate an old revision by copying it into a new version (history only
+ * grows) and pointing the project at it. The copied revision keeps its
+ * original yaml and compiled JSON verbatim.
+ */
+export function activateRevision(
+  ctx: StoreContext,
+  projectId: string,
+  version: number,
+  author: string,
+): ActivateRevisionResult {
+  const { sql } = ctx;
+  return sql.transaction((): ActivateRevisionResult => {
+    const projectRow = getProjectRowById(sql, projectId);
+    if (projectRow === undefined) {
+      return {
+        ok: false,
+        errors: [{ path: [], message: `unknown project: ${projectId}` }],
+      };
+    }
+    const source = getRevisionRow(sql, projectId, version);
+    if (source === undefined) {
+      return {
+        ok: false,
+        errors: [
+          {
+            path: [],
+            message: `unknown config revision ${version} for project ${projectId}`,
+          },
+        ],
+      };
+    }
+
+    const now = ctx.now();
+    const newVersion = nextVersion(sql, projectId);
+    sql.run(
+      "INSERT INTO config_revisions (project_id, version, yaml, compiled, author, note, base_version, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      projectId,
+      newVersion,
+      source.yaml,
+      source.compiled,
+      author,
+      `Activated from version ${version}`,
+      projectRow.active_version,
+      now,
+    );
+    sql.run("UPDATE projects SET active_version = ? WHERE id = ?", newVersion, projectId);
+    appendAudit(sql, now, author, "config.activate", projectId, {
+      version: newVersion,
+      sourceVersion: version,
+    });
+
+    return { ok: true, projectId, version: newVersion, sourceVersion: version };
+  });
+}
+
+// --- line diff (simple LCS) --------------------------------------------------
+
+export interface DiffLine {
+  op: " " | "+" | "-";
+  line: string;
+}
+
+function splitDiffLines(text: string): string[] {
+  if (text === "") return [];
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+/**
+ * Line diff via longest-common-subsequence dynamic programming. Output lines
+ * are taken from `a` (' ' context / '-' removed) and `b` ('+' added). On a
+ * substitution, deletions are emitted before insertions.
+ */
+export function diffLines(a: string, b: string): DiffLine[] {
+  const aLines = splitDiffLines(a);
+  const bLines = splitDiffLines(b);
+  const n = aLines.length;
+  const m = bLines.length;
+
+  // dp[i][j] = LCS length of aLines[i..] and bLines[j..].
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i]![j] =
+        aLines[i] === bLines[j]
+          ? dp[i + 1]![j + 1]! + 1
+          : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+
+  const out: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (aLines[i] === bLines[j]) {
+      out.push({ op: " ", line: aLines[i]! });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      out.push({ op: "-", line: aLines[i]! });
+      i += 1;
+    } else {
+      out.push({ op: "+", line: bLines[j]! });
+      j += 1;
+    }
+  }
+  while (i < n) {
+    out.push({ op: "-", line: aLines[i]! });
+    i += 1;
+  }
+  while (j < m) {
+    out.push({ op: "+", line: bLines[j]! });
+    j += 1;
+  }
+  return out;
+}

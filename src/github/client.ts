@@ -1,0 +1,332 @@
+// GitHubClient implementation over fetch (implementation plan §2, task T3).
+// All requests go through githubFetchJson (src/github/app-auth.ts) so headers,
+// error handling and token hygiene live in one place. Never logs tokens.
+
+import type { Sql } from "../db/sql";
+import type { GitHubClient } from "./types";
+import {
+  GitHubApiError,
+  InstallationTokens,
+  createAppJwt,
+  getResponseHeader,
+  githubFetchJson,
+  parseGitHubTime,
+  parseLinkHeader,
+  resolveNow,
+} from "./app-auth";
+import type { FetchLike, NowOption } from "./app-auth";
+
+export type { GitHubClient, RepoRef } from "./types";
+export { GitHubApiError } from "./app-auth";
+
+export interface CreateGitHubClientOptions {
+  appId: string | number;
+  privateKeyPem?: string;
+  privateKey?: string;
+  fetch?: FetchLike;
+  fetchFn?: FetchLike;
+  now?: NowOption;
+  sql?: Sql;
+  pepper?: string;
+  apiBase?: string;
+}
+
+type AnyRecord = Record<string, unknown>;
+
+function recordOf(value: unknown): AnyRecord {
+  return value !== null && typeof value === "object" ? (value as AnyRecord) : {};
+}
+
+function arrayOf(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (value !== null && typeof value === "object") {
+    const record = value as AnyRecord;
+    for (const key of ["repositories", "installations", "deliveries", "items", "data"]) {
+      const nested = record[key];
+      if (Array.isArray(nested)) return nested;
+    }
+  }
+  return [];
+}
+
+function splitRepo(repo: string): [string, string] {
+  const parts = repo.split("/");
+  const owner = parts.length === 2 ? parts[0] : undefined;
+  const name = parts.length === 2 ? parts[1] : undefined;
+  if (
+    owner === undefined ||
+    owner.length === 0 ||
+    name === undefined ||
+    name.length === 0
+  ) {
+    throw new Error(`invalid GitHub repository: ${repo}`);
+  }
+  return [owner, name];
+}
+
+function isStatus(error: unknown, status: number): boolean {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    (error as { status?: unknown }).status === status
+  );
+}
+
+function resolveNextUrl(next: string, apiBase: string): string {
+  if (/^https?:\/\//i.test(next)) return next;
+  return new URL(next, `${apiBase}/`).href;
+}
+
+export function createGitHubClient(options: CreateGitHubClientOptions): GitHubClient {
+  const appId = options.appId;
+  const privateKeyPem = options.privateKeyPem ?? options.privateKey ?? "";
+  const fetchFn: FetchLike =
+    options.fetch ?? options.fetchFn ?? ((input, init) => fetch(input as string, init));
+  const now = options.now;
+  const apiBase = (options.apiBase ?? "https://api.github.com").replace(/\/+$/, "");
+
+  const tokens = new InstallationTokens({
+    appId,
+    privateKeyPem,
+    fetch: fetchFn,
+    now,
+    sql: options.sql,
+    pepper: options.pepper,
+    apiBase,
+  });
+
+  const nowMs = (): number => resolveNow(now);
+
+  async function appRequest(
+    method: string,
+    urlOrPath: string,
+    body?: unknown,
+  ): Promise<{ data: unknown; headers: unknown; status: number }> {
+    const jwt = await createAppJwt(appId, privateKeyPem, nowMs());
+    const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${apiBase}${urlOrPath}`;
+    return githubFetchJson({ fetchFn, url, method, token: jwt, body });
+  }
+
+  async function installationRequest(
+    installationId: number,
+    method: string,
+    urlOrPath: string,
+    body?: unknown,
+  ): Promise<{ data: unknown; headers: unknown; status: number }> {
+    const token = await tokens.get(installationId);
+    const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${apiBase}${urlOrPath}`;
+    return githubFetchJson({ fetchFn, url, method, token, body });
+  }
+
+  function nextLink(headers: unknown): string | undefined {
+    const link = parseLinkHeader(getResponseHeader(headers, "link"));
+    return link["next"];
+  }
+
+  return {
+    async addReaction(installationId, repo, target, content): Promise<void> {
+      const [owner, name] = splitRepo(repo);
+      const path =
+        target.kind === "issue"
+          ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${target.number}/reactions`
+          : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/comments/${target.id}/reactions`;
+      try {
+        await installationRequest(installationId, "POST", path, { content });
+      } catch (error) {
+        // Upstream provider.ts: a 404 means the reaction target is unavailable
+        // (e.g. this installation lost access) — settle it as a no-op.
+        if (isStatus(error, 404)) return;
+        throw error;
+      }
+    },
+
+    async createComment(installationId, repo, issueNumber, body) {
+      const [owner, name] = splitRepo(repo);
+      const result = await installationRequest(
+        installationId,
+        "POST",
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${issueNumber}/comments`,
+        { body },
+      );
+      const data = recordOf(result.data);
+      const id = typeof data["id"] === "number" ? data["id"] : Number(data["id"] ?? 0);
+      const url =
+        typeof data["html_url"] === "string"
+          ? (data["html_url"] as string)
+          : typeof data["url"] === "string"
+            ? (data["url"] as string)
+            : "";
+      return { id: Number.isFinite(id) ? id : 0, url };
+    },
+
+    async listPullRequestFiles(installationId, repo, prNumber, max) {
+      if (!(max > 0)) return [];
+      const [owner, name] = splitRepo(repo);
+      const filenames: string[] = [];
+      let url: string | undefined =
+        `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${prNumber}/files?per_page=100`;
+      const seen = new Set<string>();
+      while (url !== undefined && filenames.length < max) {
+        if (seen.has(url)) break;
+        seen.add(url);
+        const result = await installationRequest(installationId, "GET", url);
+        for (const item of arrayOf(result.data)) {
+          if (filenames.length >= max) break;
+          if (typeof item === "string") {
+            filenames.push(item);
+          } else {
+            const record = recordOf(item);
+            const filename = record["filename"] ?? record["name"] ?? record["path"];
+            if (typeof filename === "string") filenames.push(filename);
+          }
+        }
+        if (filenames.length >= max) break;
+        const next = nextLink(result.headers);
+        url = next !== undefined ? resolveNextUrl(next, apiBase) : undefined;
+      }
+      return filenames.slice(0, max);
+    },
+
+    async mintScopedToken(installationId, repos, permissions) {
+      return tokens.mintScoped(installationId, repos, permissions);
+    },
+
+    async revokeToken(token) {
+      await tokens.revoke(token);
+    },
+
+    async listInstallations() {
+      const installations: Array<{ id: number; account: string; suspended: boolean }> = [];
+      let url: string | undefined = `${apiBase}/app/installations`;
+      const seen = new Set<string>();
+      while (url !== undefined) {
+        if (seen.has(url)) break;
+        seen.add(url);
+        const result = await appRequest("GET", url);
+        for (const item of arrayOf(result.data)) {
+          const record = recordOf(item);
+          const accountValue = record["account"] ?? record["account_login"];
+          let account = "";
+          if (typeof accountValue === "string") {
+            account = accountValue;
+          } else if (accountValue !== null && typeof accountValue === "object") {
+            const login = (accountValue as AnyRecord)["login"];
+            account = typeof login === "string" ? login : "";
+          }
+          let suspended = false;
+          if (typeof record["suspended"] === "boolean") {
+            suspended = record["suspended"];
+          } else if ("suspended_at" in record) {
+            suspended = record["suspended_at"] !== null && record["suspended_at"] !== undefined;
+          }
+          const id = Number(record["id"] ?? 0);
+          installations.push({ id: Number.isFinite(id) ? id : 0, account, suspended });
+        }
+        const next = nextLink(result.headers);
+        url = next !== undefined ? resolveNextUrl(next, apiBase) : undefined;
+      }
+      return installations;
+    },
+
+    async listInstallationRepos(installationId) {
+      const repositories: Array<{ id: number; fullName: string }> = [];
+      let url: string | undefined = `${apiBase}/installation/repositories`;
+      const seen = new Set<string>();
+      while (url !== undefined) {
+        if (seen.has(url)) break;
+        seen.add(url);
+        const result = await installationRequest(installationId, "GET", url);
+        for (const item of arrayOf(result.data)) {
+          const record = recordOf(item);
+          const id = Number(record["id"] ?? 0);
+          const fullName =
+            typeof record["full_name"] === "string"
+              ? (record["full_name"] as string)
+              : typeof record["fullName"] === "string"
+                ? (record["fullName"] as string)
+                : "";
+          repositories.push({ id: Number.isFinite(id) ? id : 0, fullName });
+        }
+        const next = nextLink(result.headers);
+        url = next !== undefined ? resolveNextUrl(next, apiBase) : undefined;
+      }
+      return repositories;
+    },
+
+    async listFailedDeliveries(sinceMs) {
+      const failed: Array<{
+        id: number;
+        guid: string;
+        deliveredAt: number;
+        statusCode: number;
+        event: string;
+      }> = [];
+      let url: string | undefined = `${apiBase}/app/hook/deliveries?per_page=100`;
+      const seen = new Set<string>();
+      while (url !== undefined) {
+        if (seen.has(url)) break;
+        seen.add(url);
+        const result = await appRequest("GET", url);
+        let reachedCutoff = false;
+        for (const item of arrayOf(result.data)) {
+          const record = recordOf(item);
+          const deliveredAt = parseGitHubTime(
+            record["delivered_at"] ?? record["deliveredAt"] ?? record["delivered_at_ms"],
+          );
+          if (Number.isFinite(deliveredAt) && deliveredAt < sinceMs) {
+            // Deliveries are newest-first; everything after this is older.
+            reachedCutoff = true;
+            break;
+          }
+          const rawStatus = record["status_code"] ?? record["statusCode"];
+          const statusCode =
+            typeof rawStatus === "number"
+              ? rawStatus
+              : typeof rawStatus === "string" && rawStatus.trim() !== ""
+                ? Number(rawStatus)
+                : 0;
+          const is2xx = statusCode >= 200 && statusCode < 300;
+          if (is2xx) continue;
+          // Spec: redelivery === false. A missing flag is treated like false;
+          // an explicit redelivery is never a fresh failure to reconcile.
+          if (record["redelivery"] === true) continue;
+          const id = Number(record["id"] ?? 0);
+          failed.push({
+            id: Number.isFinite(id) ? id : 0,
+            guid: typeof record["guid"] === "string" ? (record["guid"] as string) : "",
+            deliveredAt: Number.isFinite(deliveredAt) ? deliveredAt : 0,
+            statusCode: Number.isFinite(statusCode) ? statusCode : 0,
+            event: typeof record["event"] === "string" ? (record["event"] as string) : "",
+          });
+        }
+        if (reachedCutoff) break;
+        const next = nextLink(result.headers);
+        if (next === undefined) {
+          url = undefined;
+        } else {
+          // Cursor pagination: take the cursor out of the Link URL and rebuild
+          // the next request (falling back to the Link URL verbatim if it has
+          // no cursor parameter).
+          let cursor: string | null = null;
+          try {
+            cursor = new URL(next, `${apiBase}/`).searchParams.get("cursor");
+          } catch {
+            cursor = null;
+          }
+          url =
+            cursor !== null && cursor !== ""
+              ? `${apiBase}/app/hook/deliveries?per_page=100&cursor=${encodeURIComponent(cursor)}`
+              : resolveNextUrl(next, apiBase);
+        }
+      }
+      return failed;
+    },
+
+    async redeliver(deliveryId) {
+      await appRequest("POST", `/app/hook/deliveries/${deliveryId}/attempts`);
+    },
+  };
+}
+
+/** Alias using the GitHub casing. */
+export const createGithubClient = createGitHubClient;

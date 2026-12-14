@@ -1,0 +1,686 @@
+import { describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { compileConfig, type CompileResult, type ConfigIssue } from "./compile";
+
+type Doc = Record<string, unknown>;
+
+function validDoc(): Doc {
+  return {
+    repo: "owner/repo",
+    environments: [
+      {
+        name: "linux",
+        kind: "daemon",
+        daemon: "linux-box",
+        cwd: "/home/me/src/repo",
+        profile: "Ubuntu, main dev machine",
+        worktree: { mode: "branch-off", newBranch: "forge/fix-${{ event.number }}" },
+      },
+      {
+        name: "win",
+        kind: "daemon",
+        daemon: "win-box",
+        cwd: "D:\\src\\repo",
+        profile: "Windows 11, MSVC and PowerShell",
+      },
+    ],
+    triggers: [
+      {
+        name: "fix",
+        on: "github.issue_comment_created",
+        max_runtime: "2h",
+        filters: { pattern: "@forge", from_users: ["me"] },
+        routing: {
+          input: "device",
+          label_prefix: "device:",
+          candidates: ["linux", "win"],
+          default: "linux",
+          auto: { enabled: true, min_confidence: 0.6 },
+        },
+        steps: [
+          {
+            id: "fix",
+            environment: "${{ routing.environment }}",
+            max_runtime: "2h",
+            idle_timeout: "20m",
+            startup_timeout: "30m",
+            agent: { provider: "claude", model: "sonnet" },
+            title: "Fix #${{ event.number }}",
+            prompt: [
+              {
+                text: "Fix ${{ event.title }} on ${{ routing.environment }} (${{ routing.daemon }})",
+              },
+            ],
+            github: {
+              permissions: { contents: "write", issues: "write", pull_requests: "write" },
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function triggersOf(doc: Doc): Record<string, unknown>[] {
+  return doc["triggers"] as Record<string, unknown>[];
+}
+
+function stepsOf(doc: Doc, triggerIndex = 0): Record<string, unknown>[] {
+  return triggersOf(doc)[triggerIndex]!["steps"] as Record<string, unknown>[];
+}
+
+function compileDoc(doc: unknown): CompileResult {
+  return compileConfig(stringify(doc));
+}
+
+function expectOk(result: CompileResult) {
+  if (!result.ok) {
+    throw new Error(`expected ok, got errors: ${JSON.stringify(result.errors)}`);
+  }
+  return result;
+}
+
+function expectErrors(result: CompileResult): ConfigIssue[] {
+  if (result.ok) {
+    throw new Error("expected errors, but compilation succeeded");
+  }
+  return result.errors;
+}
+
+function expectIssue(
+  errors: ConfigIssue[],
+  path: (string | number)[],
+  pattern: RegExp,
+): void {
+  const found = errors.filter(
+    (issue) =>
+      issue.path.length === path.length &&
+      issue.path.every((segment, index) => segment === path[index]) &&
+      pattern.test(issue.message),
+  );
+  expect(found, `errors: ${JSON.stringify(errors)}`).not.toHaveLength(0);
+}
+
+const FULL_EXAMPLE_YAML = `
+repo: owner/repo
+environments:
+  - name: linux
+    kind: daemon
+    daemon: linux-box
+    cwd: /home/me/src/repo
+    profile: "Ubuntu, main dev machine"
+    worktree: { mode: branch-off, newBranch: "forge/fix-\${{ event.number }}" }
+  - name: win
+    kind: daemon
+    daemon: win-box
+    cwd: 'D:\\src\\repo'
+    profile: "Windows 11, MSVC and PowerShell"
+triggers:
+  - name: fix
+    on: github.issue_comment_created
+    max_runtime: 2h
+    filters: { pattern: "@forge", from_users: [me] }
+    routing: { input: device, label_prefix: "device:", candidates: [linux, win], default: linux, auto: { enabled: true, min_confidence: 0.6 } }
+    steps:
+      - id: fix
+        environment: "\${{ routing.environment }}"
+        max_runtime: 2h
+        idle_timeout: 20m
+        startup_timeout: 30m
+        agent: { provider: claude, model: sonnet }
+        title: "Fix #\${{ event.number }}"
+        prompt: [ { text: "Fix \${{ event.title }}" } ]
+        github: { permissions: { contents: write, issues: write, pull_requests: write } }
+  - name: review
+    on: github.pull_request_created
+    max_runtime: 1h
+    review_dedup: true
+    filters: { author_associations: [OWNER, MEMBER] }
+    steps:
+      - id: review
+        environment: linux
+        max_runtime: 30m
+        idle_timeout: 10m
+        agent: { provider: claude, mode: plan }
+        prompt: [ { text: "Review PR \${{ event.number }} by \${{ event.actor }}" } ]
+`;
+
+describe("compileConfig: valid documents", () => {
+  it("compiles the full plan §4 example", () => {
+    const result = expectOk(compileConfig(FULL_EXAMPLE_YAML));
+    expect(result.warnings).toEqual([]);
+    const config = result.config;
+    expect(config.repo).toBe("owner/repo");
+    expect(config.environments).toHaveLength(2);
+    expect(config.environments[0]).toMatchObject({
+      name: "linux",
+      kind: "daemon",
+      daemon: "linux-box",
+      cwd: "/home/me/src/repo",
+      profile: "Ubuntu, main dev machine",
+      worktree: { mode: "branch-off", newBranch: "forge/fix-${{ event.number }}" },
+    });
+    expect(config.environments[1]!.profile).toContain("Windows");
+
+    const [fix, review] = config.triggers;
+    expect(fix).toMatchObject({
+      name: "fix",
+      on: "github.issue_comment_created",
+      maxRuntimeMs: 7_200_000,
+      reviewDedup: false,
+      routing: {
+        input: "device",
+        labelPrefix: "device:",
+        candidates: ["linux", "win"],
+        default: "linux",
+        auto: { enabled: true, minConfidence: 0.6 },
+      },
+    });
+    expect(fix!.steps[0]).toMatchObject({
+      id: "fix",
+      environment: "${{ routing.environment }}",
+      maxRuntimeMs: 7_200_000,
+      idleTimeoutMs: 1_200_000,
+      startupTimeoutMs: 1_800_000,
+      prompt: ["Fix ${{ event.title }}"],
+      github: {
+        permissions: { contents: "write", issues: "write", pull_requests: "write" },
+      },
+    });
+    expect(review).toMatchObject({
+      name: "review",
+      on: "github.pull_request_created",
+      reviewDedup: true,
+    });
+    expect(review!.routing).toBeUndefined();
+    expect(review!.steps[0]!.environment).toBe("linux");
+  });
+
+  it("compiles from the object-built valid document", () => {
+    const result = expectOk(compileDoc(validDoc()));
+    expect(result.config.triggers[0]!.steps[0]!.prompt).toEqual([
+      "Fix ${{ event.title }} on ${{ routing.environment }} (${{ routing.daemon }})",
+    ]);
+  });
+
+  it("accepts ${{ inputs.X }} environments whose choices are all environments", () => {
+    const doc = validDoc();
+    const trigger = triggersOf(doc)[0]!;
+    delete trigger["routing"];
+    trigger["inputs"] = { device: { type: "string", choices: ["linux", "win"] } };
+    stepsOf(doc)[0]!["environment"] = "${{ inputs.device }}";
+    stepsOf(doc)[0]!["prompt"] = [{ text: "on ${{ inputs.device }}" }];
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.steps[0]!.environment).toBe(
+      "${{ inputs.device }}",
+    );
+    expect(result.config.triggers[0]!.inputs["device"]).toEqual({
+      type: "string",
+      required: false,
+      choices: ["linux", "win"],
+    });
+  });
+
+  it("defaults github permissions and routing.auto when omitted", () => {
+    const doc = validDoc();
+    const trigger = triggersOf(doc)[0]!;
+    trigger["routing"] = { candidates: ["linux"], default: "linux" };
+    stepsOf(doc)[0]!["github"] = {};
+    stepsOf(doc)[0]!["prompt"] = [{ text: "plain" }];
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.routing).toEqual({
+      candidates: ["linux"],
+      default: "linux",
+      auto: { enabled: false, minConfidence: 0.6 },
+    });
+    expect(result.config.triggers[0]!.steps[0]!.github).toEqual({
+      permissions: { contents: "read" },
+    });
+  });
+
+  it("produces plain JSON-serializable config", () => {
+    const result = expectOk(compileConfig(FULL_EXAMPLE_YAML));
+    expect(JSON.parse(JSON.stringify(result.config))).toEqual(result.config);
+  });
+});
+
+describe("compileConfig: document-level errors", () => {
+  it("reports YAML syntax errors at the root path", () => {
+    const errors = expectErrors(compileConfig("repo: [unclosed"));
+    expect(errors[0]!.path).toEqual([]);
+    expect(errors[0]!.message.length).toBeGreaterThan(0);
+  });
+
+  it("rejects unknown keys (strict schema)", () => {
+    const doc = validDoc();
+    doc["bogus"] = 1;
+    const errors = expectErrors(compileDoc(doc));
+    expectIssue(errors, [], /Unrecognized key.*bogus/);
+  });
+
+  it("rejects a repo that is not owner/name", () => {
+    const doc = validDoc();
+    doc["repo"] = "noslash";
+    expectIssue(expectErrors(compileDoc(doc)), ["repo"], /owner\/name/);
+  });
+
+  it("rejects non-daemon environments with a clear message", () => {
+    const doc = validDoc();
+    (doc["environments"] as Record<string, unknown>[])[0] = {
+      name: "runner",
+      kind: "fly",
+      image: "paseo/test",
+    };
+    const errors = expectErrors(compileDoc(doc));
+    expectIssue(errors, ["environments", 0, "kind"], /not supported/);
+    expectIssue(errors, ["environments", 0, "kind"], /fly/);
+  });
+
+  it("rejects duplicate environment names", () => {
+    const doc = validDoc();
+    (doc["environments"] as Record<string, unknown>[])[1]!["name"] = "linux";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["environments", 1, "name"],
+      /duplicate environment/,
+    );
+  });
+
+  it("rejects duplicate trigger names", () => {
+    const doc = validDoc();
+    triggersOf(doc).push(structuredClone(triggersOf(doc)[0]!));
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 1, "name"],
+      /duplicate trigger/,
+    );
+  });
+
+  it("rejects duplicate step ids within a trigger", () => {
+    const doc = validDoc();
+    stepsOf(doc).push(structuredClone(stepsOf(doc)[0]!));
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 1, "id"],
+      /duplicate step/,
+    );
+  });
+});
+
+describe("compileConfig: trigger validation", () => {
+  it("rejects events outside the 8 semantic events", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.push";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "on"],
+      /unsupported trigger event: github\.push/,
+    );
+  });
+
+  it("requires from_users or author_associations", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["filters"] = { pattern: "@forge" };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "filters"],
+      /from_users or filters\.author_associations/,
+    );
+  });
+
+  it("requires the allowlist when filters is absent entirely", () => {
+    const doc = validDoc();
+    delete triggersOf(doc)[0]!["filters"];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "filters"],
+      /from_users/,
+    );
+  });
+
+  it("rejects an empty from_users list", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["filters"] = { from_users: [] };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "filters"],
+      /from_users or filters\.author_associations/,
+    );
+  });
+
+  it("rejects a bad trigger duration", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["max_runtime"] = "2d";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "max_runtime"],
+      /positive duration/,
+    );
+  });
+
+  it("rejects a required input with a default", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["inputs"] = {
+      extra: { type: "string", required: true, default: "a" },
+    };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "inputs", "extra"],
+      /cannot be both required and defaulted/,
+    );
+  });
+
+  it("rejects an input default outside its choices", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["inputs"] = {
+      extra: { type: "string", choices: ["a", "b"], default: "c" },
+    };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "inputs", "extra"],
+      /default is not an allowed choice/,
+    );
+  });
+});
+
+describe("compileConfig: step validation", () => {
+  it("rejects idle_timeout greater than max_runtime", () => {
+    const doc = validDoc();
+    const step = stepsOf(doc)[0]!;
+    step["max_runtime"] = "2h";
+    step["idle_timeout"] = "3h";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "idle_timeout"],
+      /idle_timeout must not exceed max_runtime/,
+    );
+  });
+
+  it("rejects a step duration over 24h", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["max_runtime"] = "25h";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "max_runtime"],
+      /must not exceed 24h/,
+    );
+  });
+
+  it("rejects an unknown literal environment", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["environment"] = "mac";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /references unknown environment mac/,
+    );
+  });
+
+  it("allows routing.environment only when routing is set", () => {
+    const doc = validDoc();
+    delete triggersOf(doc)[0]!["routing"];
+    stepsOf(doc)[0]!["prompt"] = [{ text: "plain prompt" }];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /routing\.environment.*no routing block/,
+    );
+  });
+
+  it("rejects ${{ inputs.X }} environments without choices", () => {
+    const doc = validDoc();
+    delete triggersOf(doc)[0]!["routing"];
+    triggersOf(doc)[0]!["inputs"] = { device: { type: "string" } };
+    stepsOf(doc)[0]!["environment"] = "${{ inputs.device }}";
+    stepsOf(doc)[0]!["prompt"] = [{ text: "plain" }];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /without finite choices/,
+    );
+  });
+
+  it("rejects ${{ inputs.X }} environments naming an undeclared input", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["environment"] = "${{ inputs.nope }}";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /undeclared input nope/,
+    );
+  });
+
+  it("rejects ${{ inputs.X }} choices that are not environments", () => {
+    const doc = validDoc();
+    delete triggersOf(doc)[0]!["routing"];
+    triggersOf(doc)[0]!["inputs"] = {
+      device: { type: "string", choices: ["linux", "mac"] },
+    };
+    stepsOf(doc)[0]!["environment"] = "${{ inputs.device }}";
+    stepsOf(doc)[0]!["prompt"] = [{ text: "plain" }];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /environment choice mac is not a configured environment/,
+    );
+  });
+
+  it("rejects other environment templates", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["environment"] = "${{ routing.daemon }}";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /is invalid/,
+    );
+  });
+
+  it("validates prompt and title template variables", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["prompt"] = [{ text: "hi ${{ event.bogus }}" }];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "prompt", 0],
+      /unknown template variable: event\.bogus/,
+    );
+
+    const doc2 = validDoc();
+    stepsOf(doc2)[0]!["title"] = "Fix ${{ inputs.nope }}";
+    expectIssue(
+      expectErrors(compileDoc(doc2)),
+      ["triggers", 0, "steps", 0, "title"],
+      /unknown template variable: inputs\.nope/,
+    );
+  });
+
+  it("rejects unterminated prompt templates", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["prompt"] = [{ text: "hi ${{ event.number" }];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "prompt", 0],
+      /unterminated/,
+    );
+  });
+
+  it("rejects routing variables in steps of triggers without routing", () => {
+    const doc = validDoc();
+    delete triggersOf(doc)[0]!["routing"];
+    stepsOf(doc)[0]!["environment"] = "linux";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "prompt", 0],
+      /routing variable routing\.environment is not available/,
+    );
+  });
+
+  it("rejects routing variables in environment worktree templates", () => {
+    const doc = validDoc();
+    const environments = doc["environments"] as Record<string, unknown>[];
+    (environments[0]!["worktree"] as Record<string, unknown>)["newBranch"] =
+      "forge/${{ routing.environment }}";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["environments", 0, "worktree", "newBranch"],
+      /routing variable/,
+    );
+  });
+
+  it("rejects unknown GitHub permissions and unsupported levels", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["github"] = { permissions: { bogus_perm: "read" } };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "github", "permissions", "bogus_perm"],
+      /unknown GitHub permission/,
+    );
+
+    const doc2 = validDoc();
+    stepsOf(doc2)[0]!["github"] = { permissions: { workflows: "read" } };
+    expectIssue(
+      expectErrors(compileDoc(doc2)),
+      ["triggers", 0, "steps", 0, "github", "permissions", "workflows"],
+      /level read is not supported/,
+    );
+  });
+
+  it("rejects reserved env keys when github authority is present", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["env"] = { GH_TOKEN: "x" };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "env", "GH_TOKEN"],
+      /reserved by the step-level github authority/,
+    );
+  });
+});
+
+describe("compileConfig: routing validation", () => {
+  it("rejects empty candidates", () => {
+    const doc = validDoc();
+    (triggersOf(doc)[0]!["routing"] as Record<string, unknown>)["candidates"] = [];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "routing", "candidates"],
+      /at least one environment/,
+    );
+  });
+
+  it("rejects unknown candidates", () => {
+    const doc = validDoc();
+    (triggersOf(doc)[0]!["routing"] as Record<string, unknown>)["candidates"] = [
+      "linux",
+      "mac",
+    ];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "routing", "candidates", 1],
+      /routing candidate "mac" is not a configured environment/,
+    );
+  });
+
+  it("rejects a default outside candidates", () => {
+    const doc = validDoc();
+    (triggersOf(doc)[0]!["routing"] as Record<string, unknown>)["default"] = "mac";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "routing", "default"],
+      /must be one of routing\.candidates/,
+    );
+  });
+
+  it("rejects routing.input also declared in inputs", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["inputs"] = { device: { type: "string" } };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "routing", "input"],
+      /must not also be declared in inputs/,
+    );
+  });
+
+  it("rejects min_confidence outside 0..1", () => {
+    const doc = validDoc();
+    const routing = triggersOf(doc)[0]!["routing"] as Record<string, unknown>;
+    (routing["auto"] as Record<string, unknown>)["min_confidence"] = 1.5;
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "routing", "auto", "min_confidence"],
+      /Too big|<=1/,
+    );
+  });
+});
+
+describe("compileConfig: unsupported upstream features", () => {
+  it("rejects trigger values", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["values"] = { branch: "event.number" };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "values"],
+      /not supported/,
+    );
+  });
+
+  it('rejects step "if"', () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["if"] = "event.number == 1";
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "if"],
+      /not supported/,
+    );
+  });
+
+  it('rejects step "output" and "tools"', () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["output"] = { schema: { type: "object" } };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "output"],
+      /not supported/,
+    );
+
+    const doc2 = validDoc();
+    stepsOf(doc2)[0]!["tools"] = {};
+    expectIssue(
+      expectErrors(compileDoc(doc2)),
+      ["triggers", 0, "steps", 0, "tools"],
+      /not supported/,
+    );
+  });
+
+  it("rejects prompt include partials", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["prompt"] = [{ include: "partials/fix.md" }];
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "prompt", 0, "include"],
+      /include partials are not supported/,
+    );
+  });
+});
+
+describe("compileConfig: bot-loop warning", () => {
+  it("warns when a [bot] login is admitted and a step can write issues/PRs", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["filters"] = { pattern: "@forge", from_users: ["forge[bot]"] };
+    const result = expectOk(compileDoc(doc));
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]!.path).toEqual(["triggers", 0, "filters", "from_users"]);
+    expect(result.warnings[0]!.message).toContain("bot loop");
+  });
+
+  it("does not warn for a [bot] login with read-only permissions", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["filters"] = { from_users: ["forge[bot]"] };
+    stepsOf(doc)[0]!["github"] = { permissions: { contents: "read" } };
+    const result = expectOk(compileDoc(doc));
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("does not warn for human logins with write permissions", () => {
+    const result = expectOk(compileDoc(validDoc()));
+    expect(result.warnings).toEqual([]);
+  });
+});

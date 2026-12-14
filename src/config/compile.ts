@@ -1,0 +1,759 @@
+import { parse as parseYaml } from "yaml";
+import {
+  AuthoredHubConfigSchema,
+  DEFAULT_GITHUB_PERMISSIONS,
+  parseDurationMs,
+  validateGitHubPermissions,
+  type AgentConfig,
+  type AuthoredHubConfig,
+  type AuthoredTrigger,
+  type GitHubPermissionLevel,
+  type InputValue,
+  type WorktreeTarget,
+} from "./schema";
+import { extractVariables, validateTemplate, type ConfigIssue } from "./template";
+
+export type { ConfigIssue } from "./template";
+
+// Compiler for the authored hub YAML (implementation plan §4, design §3.3/§4.3).
+//
+// Upstream `.reference/hub/src/config/compiler.ts` throws on the first error
+// with a path attached; ForgeRelay instead collects every issue into
+// `errors` (and non-fatal `warnings`) so the panel can mark all bad fields in
+// one pass. Paths are structural locations in the authored document, e.g.
+// ["triggers", 0, "steps", 1, "idle_timeout"].
+
+export type CompileResult =
+  | { ok: true; config: CompiledConfig; warnings: ConfigIssue[] }
+  | { ok: false; errors: ConfigIssue[]; warnings: ConfigIssue[] };
+
+export interface CompiledEnvironment {
+  name: string;
+  kind: "daemon";
+  daemon: string;
+  cwd: string;
+  profile?: string;
+  worktree?: WorktreeTarget;
+}
+
+export interface CompiledInput {
+  type: "string" | "number" | "boolean";
+  required: boolean;
+  default?: InputValue;
+  choices?: InputValue[];
+}
+
+/** Compiled filters keep the authored (upstream) key names. */
+export type CompiledTriggerFilter = NonNullable<AuthoredTrigger["filters"]>;
+
+export interface CompiledRouting {
+  input?: string;
+  labelPrefix?: string;
+  candidates: string[];
+  default: string;
+  auto: { enabled: boolean; minConfidence: number };
+}
+
+export interface CompiledGitHubAuthority {
+  permissions: Record<string, GitHubPermissionLevel>;
+}
+
+export interface CompiledStep {
+  id: string;
+  environment: string;
+  maxRuntimeMs: number;
+  idleTimeoutMs: number;
+  startupTimeoutMs?: number;
+  agent: AgentConfig;
+  title?: string;
+  prompt: string[];
+  env?: Record<string, string>;
+  github?: CompiledGitHubAuthority;
+}
+
+export interface CompiledTrigger {
+  name: string;
+  on: string;
+  maxRuntimeMs: number;
+  filters?: CompiledTriggerFilter;
+  inputs: Record<string, CompiledInput>;
+  routing?: CompiledRouting;
+  reviewDedup: boolean;
+  steps: CompiledStep[];
+}
+
+export interface CompiledConfig {
+  repo: string;
+  environments: CompiledEnvironment[];
+  triggers: CompiledTrigger[];
+}
+
+/** The 8 semantic GitHub events (upstream GITHUB_SEMANTIC_TRIGGER_EVENT_NAMES). */
+export const GITHUB_SEMANTIC_EVENTS = [
+  "github.issue_created",
+  "github.pull_request_created",
+  "github.pull_request_ready_for_review",
+  "github.pull_request_synchronized",
+  "github.issue_comment_created",
+  "github.pull_request_comment_created",
+  "github.issue_label_added",
+  "github.pull_request_label_added",
+] as const;
+
+export type GitHubSemanticEvent = (typeof GITHUB_SEMANTIC_EVENTS)[number];
+
+const SEMANTIC_EVENT_SET: ReadonlySet<string> = new Set(GITHUB_SEMANTIC_EVENTS);
+
+const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
+const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
+const INPUT_ENVIRONMENT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
+const DEFAULT_MIN_CONFIDENCE = 0.6;
+
+// Reserved env keys owned by the step-level github authority (upstream
+// github-authority.ts RESERVED_ENVIRONMENT_KEYS / INDEXED_GIT_CONFIG_KEY).
+const RESERVED_ENVIRONMENT_KEYS = new Set([
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_TERMINAL_PROMPT",
+]);
+const INDEXED_GIT_CONFIG_KEY = /^GIT_CONFIG_(?:KEY|VALUE)_[0-9]+$/u;
+
+function isGitHubAuthorityEnvironmentKey(key: string): boolean {
+  return RESERVED_ENVIRONMENT_KEYS.has(key) || INDEXED_GIT_CONFIG_KEY.test(key);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function matchesInputType(
+  value: InputValue | undefined,
+  type: "string" | "number" | "boolean",
+): boolean {
+  if (value === undefined) return true;
+  if (type === "string") return typeof value === "string";
+  if (type === "number") return typeof value === "number" && Number.isFinite(value);
+  return typeof value === "boolean";
+}
+
+/**
+ * Upstream features ForgeRelay does not support (plan §4). Checked on the raw
+ * parsed document before the zod schema so the message names the feature
+ * instead of surfacing a generic "unrecognized key" schema error.
+ */
+function findUnsupportedFeatures(raw: unknown): ConfigIssue[] {
+  const errors: ConfigIssue[] = [];
+  if (!isRecord(raw)) return errors;
+
+  const environments: unknown = raw["environments"];
+  if (Array.isArray(environments)) {
+    environments.forEach((environment: unknown, index) => {
+      if (!isRecord(environment)) return;
+      const kind: unknown = environment["kind"];
+      if (kind !== undefined && kind !== "daemon") {
+        errors.push({
+          path: ["environments", index, "kind"],
+          message: `environment kind "${String(kind)}" is not supported; only "daemon" environments are supported`,
+        });
+      }
+    });
+  }
+
+  const triggers: unknown = raw["triggers"];
+  if (!Array.isArray(triggers)) return errors;
+  triggers.forEach((trigger: unknown, triggerIndex) => {
+    if (!isRecord(trigger)) return;
+    const triggerPath: (string | number)[] = ["triggers", triggerIndex];
+    if ("values" in trigger) {
+      errors.push({
+        path: [...triggerPath, "values"],
+        message: 'unsupported feature: trigger "values" are not supported',
+      });
+    }
+    const steps: unknown = trigger["steps"];
+    if (!Array.isArray(steps)) return;
+    steps.forEach((step: unknown, stepIndex) => {
+      if (!isRecord(step)) return;
+      const stepPath: (string | number)[] = [...triggerPath, "steps", stepIndex];
+      if ("if" in step) {
+        errors.push({
+          path: [...stepPath, "if"],
+          message: 'unsupported feature: step "if" conditions are not supported',
+        });
+      }
+      if ("output" in step) {
+        errors.push({
+          path: [...stepPath, "output"],
+          message: 'unsupported feature: step "output" is not supported',
+        });
+      }
+      if ("tools" in step) {
+        errors.push({
+          path: [...stepPath, "tools"],
+          message: 'unsupported feature: step "tools" is not supported',
+        });
+      }
+      const prompt: unknown = step["prompt"];
+      if (!Array.isArray(prompt)) return;
+      prompt.forEach((block: unknown, blockIndex) => {
+        if (isRecord(block) && "include" in block) {
+          errors.push({
+            path: [...stepPath, "prompt", blockIndex, "include"],
+            message: "unsupported feature: prompt include partials are not supported",
+          });
+        }
+      });
+    });
+  });
+  return errors;
+}
+
+function parseDurationOrError(
+  value: string,
+  fieldLabel: string,
+  path: (string | number)[],
+  errors: ConfigIssue[],
+): number | undefined {
+  try {
+    return parseDurationMs(value, fieldLabel);
+  } catch (error) {
+    errors.push({
+      path,
+      message: error instanceof Error ? error.message : "invalid duration",
+    });
+    return undefined;
+  }
+}
+
+/**
+ * Validate one template-bearing field: allowed names per template.ts, plus
+ * `routing.*` gating (routing variables only resolve when the trigger has a
+ * routing block; environment worktree templates never have one).
+ */
+function validateFieldTemplate(
+  template: string,
+  path: (string | number)[],
+  declaredInputs: readonly string[],
+  routingAllowed: boolean,
+  errors: ConfigIssue[],
+): void {
+  for (const issue of validateTemplate(template, declaredInputs)) {
+    errors.push({ path, message: issue.message });
+  }
+  if (!routingAllowed) {
+    for (const variable of extractVariables(template)) {
+      if (variable === "routing.environment" || variable === "routing.daemon") {
+        errors.push({
+          path,
+          message: `routing variable ${variable} is not available here; it requires a trigger routing block`,
+        });
+      }
+    }
+  }
+}
+
+export function compileConfig(yamlText: string): CompileResult {
+  let raw: unknown;
+  try {
+    raw = parseYaml(yamlText);
+  } catch (error) {
+    return {
+      ok: false,
+      errors: [
+        { path: [], message: error instanceof Error ? error.message : "invalid YAML" },
+      ],
+      warnings: [],
+    };
+  }
+
+  const unsupported = findUnsupportedFeatures(raw);
+  if (unsupported.length > 0) {
+    return { ok: false, errors: unsupported, warnings: [] };
+  }
+
+  const parsed = AuthoredHubConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.map((issue) => ({
+        path: [...issue.path] as (string | number)[],
+        message: issue.message,
+      })),
+      warnings: [],
+    };
+  }
+
+  const authored: AuthoredHubConfig = parsed.data;
+  const errors: ConfigIssue[] = [];
+  const warnings: ConfigIssue[] = [];
+
+  // --- environments ---------------------------------------------------------
+  const environmentNames = new Set<string>();
+  authored.environments.forEach((environment, index) => {
+    const path: (string | number)[] = ["environments", index, "name"];
+    if (!IDENTIFIER.test(environment.name)) {
+      errors.push({ path, message: `invalid environment name: ${environment.name}` });
+    }
+    if (environmentNames.has(environment.name)) {
+      errors.push({ path, message: `duplicate environment id: ${environment.name}` });
+    }
+    environmentNames.add(environment.name);
+
+    if (environment.worktree?.mode === "branch-off") {
+      validateFieldTemplate(
+        environment.worktree.newBranch,
+        ["environments", index, "worktree", "newBranch"],
+        [],
+        false,
+        errors,
+      );
+    }
+  });
+
+  // --- triggers -------------------------------------------------------------
+  const triggerNames = new Set<string>();
+  authored.triggers.forEach((trigger, triggerIndex) => {
+    const triggerPath: (string | number)[] = ["triggers", triggerIndex];
+
+    if (!IDENTIFIER.test(trigger.name)) {
+      errors.push({
+        path: [...triggerPath, "name"],
+        message: `invalid trigger name: ${trigger.name}`,
+      });
+    }
+    if (triggerNames.has(trigger.name)) {
+      errors.push({
+        path: [...triggerPath, "name"],
+        message: `duplicate trigger id: ${trigger.name}`,
+      });
+    }
+    triggerNames.add(trigger.name);
+
+    if (!SEMANTIC_EVENT_SET.has(trigger.on)) {
+      errors.push({
+        path: [...triggerPath, "on"],
+        message: `unsupported trigger event: ${trigger.on}; must be one of ${GITHUB_SEMANTIC_EVENTS.join(", ")}`,
+      });
+    }
+
+    parseDurationOrError(
+      trigger.max_runtime,
+      `trigger ${trigger.name} max_runtime`,
+      [...triggerPath, "max_runtime"],
+      errors,
+    );
+
+    // Inputs (ported compileInputs).
+    const declaredInputs = trigger.inputs ?? {};
+    const declaredInputNames = Object.keys(declaredInputs);
+    for (const [name, input] of Object.entries(declaredInputs)) {
+      const inputPath: (string | number)[] = [...triggerPath, "inputs", name];
+      if (!IDENTIFIER.test(name)) {
+        errors.push({ path: inputPath, message: `invalid input name: ${name}` });
+      }
+      if (input.required === true && input.default !== undefined) {
+        errors.push({
+          path: inputPath,
+          message: `trigger ${trigger.name} input ${name} cannot be both required and defaulted`,
+        });
+      }
+      if (!matchesInputType(input.default, input.type)) {
+        errors.push({
+          path: inputPath,
+          message: `trigger ${trigger.name} input ${name} default does not match type`,
+        });
+      }
+      if (input.choices !== undefined) {
+        if (input.choices.some((choice) => !matchesInputType(choice, input.type))) {
+          errors.push({
+            path: inputPath,
+            message: `trigger ${trigger.name} input ${name} choices do not match type`,
+          });
+        }
+        if (
+          input.default !== undefined &&
+          !input.choices.some((choice) => choice === input.default)
+        ) {
+          errors.push({
+            path: inputPath,
+            message: `trigger ${trigger.name} input ${name} default is not an allowed choice`,
+          });
+        }
+      }
+    }
+
+    // Filter input references must name declared inputs (ported
+    // validateInputFilters).
+    for (const [name, value] of Object.entries(trigger.filters?.inputs ?? {})) {
+      const filterInputPath: (string | number)[] = [
+        ...triggerPath,
+        "filters",
+        "inputs",
+        name,
+      ];
+      const definition = declaredInputs[name];
+      if (definition === undefined) {
+        errors.push({
+          path: filterInputPath,
+          message: `trigger ${trigger.name} input filter references undeclared input ${name}`,
+        });
+      } else if (!matchesInputType(value, definition.type)) {
+        errors.push({
+          path: filterInputPath,
+          message: `trigger ${trigger.name} input filter ${name} does not match type`,
+        });
+      } else if (
+        definition.choices !== undefined &&
+        !definition.choices.some((choice) => choice === value)
+      ) {
+        errors.push({
+          path: filterInputPath,
+          message: `trigger ${trigger.name} input filter ${name} is not an allowed choice`,
+        });
+      }
+    }
+
+    // Sender allowlist required for external events (ported
+    // validateTriggerLaunchSecurity, GitHub-only simplification of upstream
+    // compiler.ts ~1457-1486: every supported event reports an author
+    // association and none is hub-originated, so from_users alone suffices
+    // and author_associations alone suffices).
+    const hasFromUsers = (trigger.filters?.from_users?.length ?? 0) > 0;
+    const hasAssociations = (trigger.filters?.author_associations?.length ?? 0) > 0;
+    if (!hasFromUsers && !hasAssociations) {
+      errors.push({
+        path: [...triggerPath, "filters"],
+        message: `trigger ${trigger.name} requires a non-empty filters.from_users or filters.author_associations allowlist for externally sourced events`,
+      });
+    }
+
+    // Routing block (design §3.3).
+    if (trigger.routing !== undefined) {
+      const routing = trigger.routing;
+      const routingPath: (string | number)[] = [...triggerPath, "routing"];
+      if (routing.input !== undefined && routing.input in declaredInputs) {
+        errors.push({
+          path: [...routingPath, "input"],
+          message: `trigger ${trigger.name} routing.input "${routing.input}" must not also be declared in inputs`,
+        });
+      }
+      if (routing.candidates.length === 0) {
+        errors.push({
+          path: [...routingPath, "candidates"],
+          message: `trigger ${trigger.name} routing.candidates must name at least one environment`,
+        });
+      }
+      routing.candidates.forEach((candidate, candidateIndex) => {
+        if (!environmentNames.has(candidate)) {
+          errors.push({
+            path: [...routingPath, "candidates", candidateIndex],
+            message: `trigger ${trigger.name} routing candidate "${candidate}" is not a configured environment`,
+          });
+        }
+      });
+      if (!routing.candidates.includes(routing.default)) {
+        errors.push({
+          path: [...routingPath, "default"],
+          message: `trigger ${trigger.name} routing.default "${routing.default}" must be one of routing.candidates`,
+        });
+      }
+    }
+
+    // Steps.
+    const stepIds = new Set<string>();
+    let admitsBot = false;
+    let stepRequestsWrite = false;
+    trigger.steps.forEach((step, stepIndex) => {
+      const stepPath: (string | number)[] = [...triggerPath, "steps", stepIndex];
+
+      if (!IDENTIFIER.test(step.id)) {
+        errors.push({
+          path: [...stepPath, "id"],
+          message: `invalid step id: ${step.id}`,
+        });
+      }
+      if (stepIds.has(step.id)) {
+        errors.push({
+          path: [...stepPath, "id"],
+          message: `duplicate step id: ${step.id}`,
+        });
+      }
+      stepIds.add(step.id);
+
+      const maxRuntimeMs = parseDurationOrError(
+        step.max_runtime,
+        `trigger ${trigger.name} step ${step.id} max_runtime`,
+        [...stepPath, "max_runtime"],
+        errors,
+      );
+      const idleTimeoutMs = parseDurationOrError(
+        step.idle_timeout,
+        `trigger ${trigger.name} step ${step.id} idle_timeout`,
+        [...stepPath, "idle_timeout"],
+        errors,
+      );
+      if (step.startup_timeout !== undefined) {
+        parseDurationOrError(
+          step.startup_timeout,
+          `trigger ${trigger.name} step ${step.id} startup_timeout`,
+          [...stepPath, "startup_timeout"],
+          errors,
+        );
+      }
+      if (
+        maxRuntimeMs !== undefined &&
+        idleTimeoutMs !== undefined &&
+        idleTimeoutMs > maxRuntimeMs
+      ) {
+        errors.push({
+          path: [...stepPath, "idle_timeout"],
+          message: `step ${step.id} idle_timeout must not exceed max_runtime`,
+        });
+      }
+
+      // Step environment: literal daemon environment, exactly
+      // `${{ routing.environment }}` (routing triggers only), or
+      // `${{ inputs.X }}` where X declares finite environment choices
+      // (ported upstream validation).
+      const environmentPath: (string | number)[] = [...stepPath, "environment"];
+      const environmentRef = step.environment;
+      if (ROUTING_ENVIRONMENT_REF.test(environmentRef)) {
+        if (trigger.routing === undefined) {
+          errors.push({
+            path: environmentPath,
+            message: `step ${step.id} environment uses routing.environment but trigger ${trigger.name} has no routing block`,
+          });
+        }
+      } else {
+        const inputRef = INPUT_ENVIRONMENT_REF.exec(environmentRef);
+        if (inputRef !== null) {
+          const inputName = inputRef[1]!;
+          const input = declaredInputs[inputName];
+          if (input === undefined) {
+            errors.push({
+              path: environmentPath,
+              message: `step ${step.id} environment references undeclared input ${inputName}`,
+            });
+          } else if (input.choices === undefined) {
+            errors.push({
+              path: environmentPath,
+              message: `step ${step.id} environment uses input ${inputName} without finite choices; declare choices naming the allowed environments`,
+            });
+          } else {
+            for (const choice of input.choices) {
+              if (typeof choice !== "string" || !environmentNames.has(choice)) {
+                errors.push({
+                  path: environmentPath,
+                  message: `step ${step.id} environment choice ${String(choice)} is not a configured environment`,
+                });
+              }
+            }
+          }
+        } else if (environmentRef.includes("${{")) {
+          errors.push({
+            path: environmentPath,
+            message: `step ${step.id} environment "${environmentRef}" is invalid: use a literal environment name, \${{ routing.environment }}, or \${{ inputs.<name> }} with finite environment choices`,
+          });
+        } else if (!environmentNames.has(environmentRef)) {
+          errors.push({
+            path: environmentPath,
+            message: `step ${step.id} references unknown environment ${environmentRef}`,
+          });
+        }
+      }
+
+      // Templates in title / prompt / env.
+      const routingAllowed = trigger.routing !== undefined;
+      if (step.title !== undefined) {
+        validateFieldTemplate(
+          step.title,
+          [...stepPath, "title"],
+          declaredInputNames,
+          routingAllowed,
+          errors,
+        );
+      }
+      step.prompt.forEach((block, blockIndex) => {
+        validateFieldTemplate(
+          block.text,
+          [...stepPath, "prompt", blockIndex],
+          declaredInputNames,
+          routingAllowed,
+          errors,
+        );
+      });
+      for (const [key, value] of Object.entries(step.env ?? {})) {
+        validateFieldTemplate(
+          value,
+          [...stepPath, "env", key],
+          declaredInputNames,
+          routingAllowed,
+          errors,
+        );
+      }
+
+      // Dynamic inline agent fields are not supported (upstream rejects
+      // templates in agent scalar fields; named-agent selection is out of
+      // scope for ForgeRelay's schema).
+      for (const [field, value] of [
+        ["provider", step.agent.provider],
+        ["model", step.agent.model],
+        ["mode", step.agent.mode],
+        ["thinkingOptionId", step.agent.thinkingOptionId],
+      ] as const) {
+        if (value !== undefined && value.includes("${{")) {
+          errors.push({
+            path: [...stepPath, "agent", field],
+            message: `trigger ${trigger.name} step ${step.id} agent.${field}: dynamic agent templates are not supported`,
+          });
+        }
+      }
+
+      // GitHub permission vocabulary + reserved env keys (upstream
+      // validateGitHubPermissions / validateStepEnvironmentContract).
+      const permissions = step.github?.permissions;
+      if (permissions !== undefined) {
+        for (const [name, level] of Object.entries(permissions)) {
+          try {
+            validateGitHubPermissions(
+              { [name]: level },
+              `trigger ${trigger.name} step ${step.id} github.permissions`,
+            );
+          } catch (error) {
+            errors.push({
+              path: [...stepPath, "github", "permissions", name],
+              message: error instanceof Error ? error.message : "invalid GitHub permission",
+            });
+          }
+        }
+        if (permissions["issues"] === "write" || permissions["pull_requests"] === "write") {
+          stepRequestsWrite = true;
+        }
+      }
+      if (step.github !== undefined) {
+        for (const key of Object.keys(step.env ?? {})) {
+          if (isGitHubAuthorityEnvironmentKey(key)) {
+            errors.push({
+              path: [...stepPath, "env", key],
+              message: `trigger ${trigger.name} step ${step.id} env.${key}: reserved by the step-level github authority; remove it from env`,
+            });
+          }
+        }
+      }
+    });
+
+    // Bot-loop warning (design §4.3): admitting a "[bot]" login while a step
+    // can write issues/PRs may let the agent's own events retrigger itself.
+    admitsBot = (trigger.filters?.from_users ?? []).some((login) =>
+      login.endsWith("[bot]"),
+    );
+    if (admitsBot && stepRequestsWrite) {
+      warnings.push({
+        path: [...triggerPath, "filters", "from_users"],
+        message: `trigger ${trigger.name} admits a bot login and a step requests issues or pull_requests write permission; this may create a bot loop`,
+      });
+    }
+  });
+
+  if (errors.length > 0) {
+    return { ok: false, errors, warnings };
+  }
+
+  // Build the plain JSON-serializable compiled config. Durations were
+  // validated above, so re-parsing here cannot throw.
+  const config: CompiledConfig = {
+    repo: authored.repo,
+    environments: authored.environments.map((environment) => ({
+      name: environment.name,
+      kind: "daemon" as const,
+      daemon: environment.daemon,
+      cwd: environment.cwd,
+      ...(environment.profile !== undefined ? { profile: environment.profile } : {}),
+      ...(environment.worktree !== undefined
+        ? { worktree: cloneJson(environment.worktree) }
+        : {}),
+    })),
+    triggers: authored.triggers.map((trigger) => ({
+      name: trigger.name,
+      on: trigger.on,
+      maxRuntimeMs: parseDurationMs(
+        trigger.max_runtime,
+        `trigger ${trigger.name} max_runtime`,
+      ),
+      ...(trigger.filters !== undefined ? { filters: cloneJson(trigger.filters) } : {}),
+      inputs: Object.fromEntries(
+        Object.entries(trigger.inputs ?? {}).map(([name, input]) => [
+          name,
+          {
+            type: input.type,
+            required: input.required ?? false,
+            ...(input.default !== undefined ? { default: input.default } : {}),
+            ...(input.choices !== undefined ? { choices: [...input.choices] } : {}),
+          },
+        ]),
+      ) as Record<string, CompiledInput>,
+      ...(trigger.routing !== undefined
+        ? {
+            routing: {
+              ...(trigger.routing.input !== undefined
+                ? { input: trigger.routing.input }
+                : {}),
+              ...(trigger.routing.label_prefix !== undefined
+                ? { labelPrefix: trigger.routing.label_prefix }
+                : {}),
+              candidates: [...trigger.routing.candidates],
+              default: trigger.routing.default,
+              auto: {
+                enabled: trigger.routing.auto?.enabled ?? false,
+                minConfidence:
+                  trigger.routing.auto?.min_confidence ?? DEFAULT_MIN_CONFIDENCE,
+              },
+            },
+          }
+        : {}),
+      reviewDedup: trigger.review_dedup ?? false,
+      steps: trigger.steps.map((step) => ({
+        id: step.id,
+        environment: step.environment,
+        maxRuntimeMs: parseDurationMs(
+          step.max_runtime,
+          `trigger ${trigger.name} step ${step.id} max_runtime`,
+        ),
+        idleTimeoutMs: parseDurationMs(
+          step.idle_timeout,
+          `trigger ${trigger.name} step ${step.id} idle_timeout`,
+        ),
+        ...(step.startup_timeout !== undefined
+          ? {
+              startupTimeoutMs: parseDurationMs(
+                step.startup_timeout,
+                `trigger ${trigger.name} step ${step.id} startup_timeout`,
+              ),
+            }
+          : {}),
+        agent: cloneJson(step.agent),
+        ...(step.title !== undefined ? { title: step.title } : {}),
+        prompt: step.prompt.map((block) => block.text),
+        ...(step.env !== undefined ? { env: { ...step.env } } : {}),
+        ...(step.github !== undefined
+          ? {
+              github: {
+                permissions: {
+                  ...(step.github.permissions ?? DEFAULT_GITHUB_PERMISSIONS),
+                } as Record<string, GitHubPermissionLevel>,
+              },
+            }
+          : {}),
+      })),
+    })),
+  };
+
+  return { ok: true, config, warnings };
+}

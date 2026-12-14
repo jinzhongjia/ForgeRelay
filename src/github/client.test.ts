@@ -1,0 +1,325 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { createGitHubClient, GitHubApiError } from "./client";
+import type { FetchLike } from "./app-auth";
+
+const NOW = Date.parse("2026-07-28T12:00:00.000Z");
+
+async function makePem(): Promise<string> {
+  const pair = (await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer);
+  let binary = "";
+  for (let i = 0; i < der.length; i += 0x8000) {
+    binary += String.fromCharCode(...der.subarray(i, i + 0x8000));
+  }
+  const b64 = btoa(binary);
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 64) lines.push(b64.slice(i, i + 64));
+  return `-----BEGIN PRIVATE KEY-----\n${lines.join("\n")}\n-----END PRIVATE KEY-----\n`;
+}
+
+let pem: string;
+beforeAll(async () => {
+  pem = await makePem();
+});
+
+interface RecordedRequest {
+  url: string;
+  method: string;
+  headers: Headers;
+  body: unknown;
+}
+
+type Handler = (request: RecordedRequest) => Response | Promise<Response>;
+
+function makeFetch(handler: Handler): { fetchFn: FetchLike; recorded: RecordedRequest[] } {
+  const recorded: RecordedRequest[] = [];
+  const fetchFn = async (input: unknown, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    const rawBody = typeof init?.body === "string" ? init.body : undefined;
+    const request: RecordedRequest = {
+      url,
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      body: rawBody !== undefined ? (JSON.parse(rawBody) as unknown) : undefined,
+    };
+    recorded.push(request);
+    const parsed = new URL(url);
+    if (
+      request.method === "POST" &&
+      /^\/app\/installations\/\d+\/access_tokens$/.test(parsed.pathname)
+    ) {
+      return Response.json({
+        token: "inst-token",
+        expires_at: new Date(NOW + 3600_000).toISOString(),
+      });
+    }
+    return handler(request);
+  };
+  return { fetchFn: fetchFn as unknown as FetchLike, recorded };
+}
+
+function makeClient(fetchFn: FetchLike) {
+  return createGitHubClient({
+    appId: "12345",
+    privateKeyPem: pem,
+    fetch: fetchFn,
+    now: () => NOW,
+  });
+}
+
+function requestsTo(recorded: RecordedRequest[], pathname: string): RecordedRequest[] {
+  return recorded.filter((r) => new URL(r.url).pathname === pathname);
+}
+
+describe("reactions and comments", () => {
+  it("addReaction posts to the issue reactions endpoint with an installation token", async () => {
+    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 201 }));
+    const client = makeClient(fetchFn);
+
+    await client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes");
+
+    const calls = requestsTo(recorded, "/repos/owner/repo/issues/7/reactions");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.body).toEqual({ content: "eyes" });
+    expect(calls[0]?.headers.get("authorization")).toBe("Bearer inst-token");
+    expect(calls[0]?.headers.get("x-github-api-version")).toBe("2022-11-28");
+  });
+
+  it("addReaction posts to the issue-comment reactions endpoint for comments", async () => {
+    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 200 }));
+    const client = makeClient(fetchFn);
+
+    await client.addReaction(9, "owner/repo", { kind: "comment", id: 55 }, "rocket");
+
+    const calls = requestsTo(recorded, "/repos/owner/repo/issues/comments/55/reactions");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body).toEqual({ content: "rocket" });
+  });
+
+  it("addReaction swallows 404 as a no-op", async () => {
+    const { fetchFn } = makeFetch(() =>
+      Response.json({ message: "Not Found" }, { status: 404 }),
+    );
+    const client = makeClient(fetchFn);
+    await expect(
+      client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("addReaction throws GitHubApiError on other failures", async () => {
+    const { fetchFn } = makeFetch(() =>
+      Response.json({ message: "server boom" }, { status: 500 }),
+    );
+    const client = makeClient(fetchFn);
+    const failure = await client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes").then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    expect((failure as GitHubApiError).status).toBe(500);
+  });
+
+  it("createComment posts the body and maps id/html_url", async () => {
+    const { fetchFn, recorded } = makeFetch(() =>
+      Response.json({ id: 123, html_url: "https://github.test/comments/123" }, { status: 201 }),
+    );
+    const client = makeClient(fetchFn);
+
+    await expect(client.createComment(9, "owner/repo", 7, "hello there")).resolves.toEqual({
+      id: 123,
+      url: "https://github.test/comments/123",
+    });
+    const calls = requestsTo(recorded, "/repos/owner/repo/issues/7/comments");
+    expect(calls[0]?.body).toEqual({ body: "hello there" });
+  });
+});
+
+describe("pull request files and listings", () => {
+  it("listPullRequestFiles returns filenames capped at max", async () => {
+    const { fetchFn, recorded } = makeFetch(() =>
+      Response.json([
+        { filename: "src/a.ts" },
+        { filename: "src/b.ts" },
+        { filename: "src/c.ts" },
+      ]),
+    );
+    const client = makeClient(fetchFn);
+
+    await expect(client.listPullRequestFiles(9, "owner/repo", 3, 2)).resolves.toEqual([
+      "src/a.ts",
+      "src/b.ts",
+    ]);
+    const calls = requestsTo(recorded, "/repos/owner/repo/pulls/3/files");
+    expect(calls).toHaveLength(1);
+    expect(new URL(calls[0]?.url ?? "").searchParams.get("per_page")).toBe("100");
+  });
+
+  it("listInstallations maps account login and suspension", async () => {
+    const { fetchFn, recorded } = makeFetch(() =>
+      Response.json([
+        { id: 1, account: { login: "acme" }, suspended_at: null },
+        { id: 2, account: { login: "globex" }, suspended_at: "2026-07-01T00:00:00Z" },
+      ]),
+    );
+    const client = makeClient(fetchFn);
+
+    await expect(client.listInstallations()).resolves.toEqual([
+      { id: 1, account: "acme", suspended: false },
+      { id: 2, account: "globex", suspended: true },
+    ]);
+    const calls = requestsTo(recorded, "/app/installations");
+    expect(calls).toHaveLength(1);
+    // App endpoints authenticate with the app JWT (three parts).
+    const auth = calls[0]?.headers.get("authorization") ?? "";
+    expect(auth.startsWith("Bearer ")).toBe(true);
+    expect(auth.slice("Bearer ".length).split(".")).toHaveLength(3);
+  });
+
+  it("listInstallationRepos follows Link pagination", async () => {
+    const { fetchFn, recorded } = makeFetch((request) => {
+      const url = new URL(request.url);
+      if (url.searchParams.get("page") === "2") {
+        return Response.json({
+          total_count: 2,
+          repositories: [{ id: 22, full_name: "owner/second" }],
+        });
+      }
+      return Response.json(
+        { total_count: 2, repositories: [{ id: 11, full_name: "owner/first" }] },
+        {
+          headers: {
+            Link: '<https://api.github.com/installation/repositories?page=2>; rel="next", <https://api.github.com/installation/repositories?page=2>; rel="last"',
+          },
+        },
+      );
+    });
+    const client = makeClient(fetchFn);
+
+    await expect(client.listInstallationRepos(9)).resolves.toEqual([
+      { id: 11, fullName: "owner/first" },
+      { id: 22, fullName: "owner/second" },
+    ]);
+    expect(requestsTo(recorded, "/installation/repositories")).toHaveLength(2);
+  });
+});
+
+describe("delivery reconciliation", () => {
+  it("listFailedDeliveries filters failures, excludes redeliveries, paginates by cursor until sinceMs", async () => {
+    const sinceMs = NOW - 60 * 60 * 1000;
+    const at = (offsetMs: number) => new Date(NOW - offsetMs).toISOString();
+    const { fetchFn, recorded } = makeFetch((request) => {
+      const url = new URL(request.url);
+      expect(url.pathname).toBe("/app/hook/deliveries");
+      if (url.searchParams.get("cursor") === "abc123") {
+        return Response.json([
+          {
+            id: 3,
+            guid: "guid-3",
+            delivered_at: at(50 * 60_000),
+            redelivery: true,
+            status_code: 404,
+            event: "issues",
+          },
+          {
+            id: 4,
+            guid: "guid-4",
+            delivered_at: at(2 * 3600_000),
+            redelivery: false,
+            status_code: 500,
+            event: "issues",
+          },
+        ]);
+      }
+      return Response.json(
+        [
+          {
+            id: 10,
+            guid: "guid-10",
+            delivered_at: at(5 * 60_000),
+            redelivery: false,
+            status_code: 200,
+            event: "issues",
+          },
+          {
+            id: 11,
+            guid: "guid-11",
+            delivered_at: at(10 * 60_000),
+            redelivery: false,
+            status_code: 500,
+            event: "issues",
+          },
+          {
+            id: 12,
+            guid: "guid-12",
+            delivered_at: at(20 * 60_000),
+            redelivery: false,
+            status_code: 0,
+            event: "pull_request",
+          },
+          {
+            id: 13,
+            guid: "guid-13",
+            delivered_at: at(30 * 60_000),
+            redelivery: false,
+            status_code: 301,
+            event: "issues",
+          },
+        ],
+        {
+          headers: {
+            Link: '<https://api.github.com/app/hook/deliveries?cursor=abc123&per_page=100>; rel="next"',
+          },
+        },
+      );
+    });
+    const client = makeClient(fetchFn);
+
+    const failed = await client.listFailedDeliveries(sinceMs);
+
+    // Included: 500, 0 (timeout) and 301 (not 2xx, per spec). Excluded: the 200,
+    // the redelivered 404 on page 2, and the pre-cutoff delivery on page 2.
+    expect(failed.map((d) => d.id)).toEqual([11, 12, 13]);
+    expect(failed[0]).toEqual({
+      id: 11,
+      guid: "guid-11",
+      deliveredAt: NOW - 10 * 60_000,
+      statusCode: 500,
+      event: "issues",
+    });
+    expect(failed[1]?.statusCode).toBe(0);
+    expect(failed[1]?.event).toBe("pull_request");
+
+    const calls = requestsTo(recorded, "/app/hook/deliveries");
+    expect(calls).toHaveLength(2);
+    expect(new URL(calls[0]?.url ?? "").searchParams.get("per_page")).toBe("100");
+    expect(new URL(calls[1]?.url ?? "").searchParams.get("cursor")).toBe("abc123");
+    // Deliveries use the app JWT.
+    const auth = calls[0]?.headers.get("authorization") ?? "";
+    expect(auth.slice("Bearer ".length).split(".")).toHaveLength(3);
+  });
+
+  it("redeliver posts to the delivery attempts endpoint with the app JWT", async () => {
+    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 202 }));
+    const client = makeClient(fetchFn);
+
+    await client.redeliver(42);
+
+    const calls = requestsTo(recorded, "/app/hook/deliveries/42/attempts");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("POST");
+    const auth = calls[0]?.headers.get("authorization") ?? "";
+    expect(auth.startsWith("Bearer ")).toBe(true);
+    expect(auth.slice("Bearer ".length).split(".")).toHaveLength(3);
+    expect(auth).not.toContain("inst-token");
+  });
+});
