@@ -1,0 +1,820 @@
+import { describe, expect, it } from "vitest";
+import { stringify } from "yaml";
+import { makeTestContext, type TestContext } from "../../test/helpers";
+import { getActiveConfig, listProjects, saveConfig } from "../config/store";
+import { handlePanel } from "./router";
+import type { PanelDeps, PanelSecretFlags, PanelServices } from "./services";
+
+const DAY = 86_400_000;
+
+function yamlWithPrompt(promptText: string, repo = "owner/repo"): string {
+  return stringify({
+    repo,
+    environments: [
+      { name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" },
+    ],
+    triggers: [
+      {
+        name: "fix",
+        on: "github.issue_comment_created",
+        max_runtime: "2h",
+        filters: { pattern: "@forge", from_users: ["me"] },
+        steps: [
+          {
+            id: "fix",
+            environment: "linux",
+            max_runtime: "1h",
+            idle_timeout: "10m",
+            agent: { provider: "claude" },
+            prompt: [{ text: promptText }],
+          },
+        ],
+      },
+    ],
+  });
+}
+
+function yamlWithoutAllowlist(): string {
+  return stringify({
+    repo: "owner/repo",
+    environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+    triggers: [
+      {
+        name: "fix",
+        on: "github.issue_comment_created",
+        max_runtime: "2h",
+        filters: { pattern: "@forge" },
+        steps: [
+          {
+            id: "fix",
+            environment: "linux",
+            max_runtime: "1h",
+            idle_timeout: "10m",
+            agent: { provider: "claude" },
+            prompt: [{ text: "fix it" }],
+          },
+        ],
+      },
+    ],
+  });
+}
+
+interface FakeServices extends PanelServices {
+  calls: {
+    revokeDaemon: Array<[string, string]>;
+    setDaemonExecute: Array<[string, boolean, string]>;
+    setDaemonMaxConcurrent: Array<[string, number, string]>;
+    cancelQueuedRun: Array<[string, string]>;
+    replayReceipt: string[];
+    simulate: Array<{ eventName: string; payload: unknown; yaml?: string; callAi: boolean }>;
+    enrollCount: number;
+  };
+  connectedIds: Set<string>;
+  simulateResult: unknown;
+}
+
+function makeFakeServices(ctx: TestContext): FakeServices {
+  const calls: FakeServices["calls"] = {
+    revokeDaemon: [],
+    setDaemonExecute: [],
+    setDaemonMaxConcurrent: [],
+    cancelQueuedRun: [],
+    replayReceipt: [],
+    simulate: [],
+    enrollCount: 0,
+  };
+  const connectedIds = new Set<string>();
+  const fake: FakeServices = {
+    calls,
+    connectedIds,
+    simulateResult: {
+      matched: true,
+      perTrigger: [{ trigger: "fix", matched: true, reason: "pattern ok" }],
+    },
+    async createEnrollmentToken() {
+      calls.enrollCount += 1;
+      return { token: "enroll-token-123", expiresAt: ctx.now() + 600_000 };
+    },
+    async revokeDaemon(daemonId, actor) {
+      calls.revokeDaemon.push([daemonId, actor]);
+      ctx.sql.run("UPDATE daemons SET status = 'revoked', connected = 0 WHERE id = ?", daemonId);
+    },
+    async setDaemonExecute(daemonId, enabled, actor) {
+      calls.setDaemonExecute.push([daemonId, enabled, actor]);
+      const row = ctx.sql.one<{ permissions: string }>(
+        "SELECT permissions FROM daemons WHERE id = ?",
+        daemonId,
+      );
+      const permissions = new Set<string>(JSON.parse(row?.permissions ?? "[]") as string[]);
+      if (enabled) permissions.add("hub.execute");
+      else permissions.delete("hub.execute");
+      ctx.sql.run("UPDATE daemons SET permissions = ? WHERE id = ?", JSON.stringify([...permissions]), daemonId);
+    },
+    async setDaemonMaxConcurrent(daemonId, n, actor) {
+      calls.setDaemonMaxConcurrent.push([daemonId, n, actor]);
+      ctx.sql.run("UPDATE daemons SET max_concurrent = ? WHERE id = ?", n, daemonId);
+    },
+    async cancelQueuedRun(runId, actor) {
+      calls.cancelQueuedRun.push([runId, actor]);
+      ctx.sql.run("UPDATE trigger_runs SET status = 'rejected' WHERE id = ?", runId);
+    },
+    async replayReceipt(receiptId) {
+      calls.replayReceipt.push(receiptId);
+    },
+    async simulate(input) {
+      calls.simulate.push(input);
+      return fake.simulateResult;
+    },
+    isConnected(daemonId) {
+      return connectedIds.has(daemonId);
+    },
+  };
+  return fake;
+}
+
+function makeDeps(
+  ctx: TestContext,
+  services: PanelServices,
+  envOverrides: Partial<PanelDeps["env"]> = {},
+  extra: Partial<PanelDeps> = {},
+): PanelDeps {
+  return {
+    ctx,
+    services,
+    env: {
+      ACCESS_TEAM_DOMAIN: "team.example.com",
+      ACCESS_AUD: "test-aud",
+      DEV_ALLOW_UNAUTHENTICATED: "1",
+      ...envOverrides,
+    },
+    fetch: (async () => Response.json({ keys: [] })) as never,
+    ...extra,
+  };
+}
+
+const BASE = "https://hub.test";
+
+function get(path: string): Request {
+  return new Request(`${BASE}${path}`);
+}
+
+function postForm(
+  path: string,
+  fields: Record<string, string>,
+  headers: Record<string, string> = {},
+): Request {
+  return new Request(`${BASE}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      Origin: BASE,
+      ...headers,
+    },
+    body: new URLSearchParams(fields).toString(),
+  });
+}
+
+async function panel(request: Request, deps: PanelDeps): Promise<Response> {
+  const response = await handlePanel(request, deps);
+  if (response === null) throw new Error(`handlePanel returned null for ${request.url}`);
+  return response;
+}
+
+function seedDaemon(ctx: TestContext, overrides: Record<string, unknown> = {}): string {
+  const now = ctx.now();
+  const daemonId = (overrides["id"] as string | undefined) ?? "daemon-1";
+  ctx.sql.run(
+    "INSERT INTO daemons (id, slug, machine_id, name, hostname, platform, version, permissions, " +
+      "credential_verifier, status, generation, max_concurrent, connected, last_seen_at, created_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    daemonId,
+    (overrides["slug"] as string | undefined) ?? "linux-box",
+    (overrides["machine_id"] as string | undefined) ?? "machine-1",
+    (overrides["name"] as string | undefined) ?? "Linux Box",
+    "linux-box.local",
+    "linux",
+    "1.2.3",
+    (overrides["permissions"] as string | undefined) ?? JSON.stringify(["hub.execute"]),
+    "verifier-1",
+    (overrides["status"] as string | undefined) ?? "active",
+    1,
+    (overrides["max_concurrent"] as number | undefined) ?? 2,
+    (overrides["connected"] as number | undefined) ?? 1,
+    (overrides["last_seen_at"] as number | undefined) ?? now,
+    now,
+  );
+  return daemonId;
+}
+
+function seedReceipt(
+  ctx: TestContext,
+  overrides: Record<string, unknown> = {},
+): string {
+  const now = ctx.now();
+  const id = (overrides["id"] as string | undefined) ?? "receipt-1";
+  ctx.sql.run(
+    "INSERT INTO receipts (id, delivery_id, signature_hash, event_name, action, installation_id, " +
+      "repository_id, repository_full_name, sender_login, payload, status, drop_reason, received_at, processed_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    id,
+    (overrides["delivery_id"] as string | undefined) ?? `delivery-${id}`,
+    (overrides["signature_hash"] as string | undefined) ?? `sig-${id}`,
+    (overrides["event_name"] as string | undefined) ?? "github.issue_comment_created",
+    "created",
+    42,
+    100,
+    (overrides["repository_full_name"] as string | undefined) ?? "owner/repo",
+    (overrides["sender_login"] as string | undefined) ?? "me",
+    (overrides["payload"] as string | undefined) ??
+      JSON.stringify({ action: "created", issue: { number: 7, title: "Seeded issue" } }),
+    (overrides["status"] as string | undefined) ?? "processed",
+    (overrides["drop_reason"] as string | undefined) ?? null,
+    (overrides["received_at"] as number | undefined) ?? now,
+    now,
+  );
+  return id;
+}
+
+function seedRun(ctx: TestContext, overrides: Record<string, unknown> = {}): string {
+  const now = ctx.now();
+  const id = (overrides["id"] as string | undefined) ?? "run-1";
+  ctx.sql.run(
+    "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
+      "review_key, repo_full_name, installation_id, item_number, comment_id, inputs, prompt, context, " +
+      "error, queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    id,
+    (overrides["receipt_id"] as string | undefined) ?? "receipt-1",
+    (overrides["project_id"] as string | undefined) ?? "project-1",
+    1,
+    (overrides["trigger_name"] as string | undefined) ?? "fix",
+    (overrides["status"] as string | undefined) ?? "running",
+    null,
+    (overrides["repo_full_name"] as string | undefined) ?? "owner/repo",
+    42,
+    (overrides["item_number"] as number | undefined) ?? 7,
+    9001,
+    "{}",
+    "fix it please",
+    JSON.stringify({ repo: "owner/repo", number: 7 }),
+    null,
+    0,
+    now + 1_800_000,
+    now + 3_600_000,
+    (overrides["created_at"] as number | undefined) ?? now,
+    now,
+  );
+  return id;
+}
+
+function seedRouting(ctx: TestContext, runId: string): void {
+  ctx.sql.run(
+    "INSERT INTO routing_decisions (run_id, source, environment, daemon_slug, confidence, reason, model, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    runId,
+    "explicit",
+    "linux",
+    "linux-box",
+    0.95,
+    "device=linux-box 指定",
+    "fake-classifier",
+    ctx.now(),
+  );
+}
+
+function seedProject(ctx: TestContext, prompt = "version one prompt"): { projectId: string } {
+  const result = saveConfig(ctx, {
+    yaml: yamlWithPrompt(prompt),
+    author: "me@example.com",
+    baseVersion: null,
+  });
+  if (!result.ok) throw new Error("seed project failed");
+  return { projectId: result.projectId };
+}
+
+function seedEverything(ctx: TestContext, services: FakeServices): { projectId: string; runId: string; receiptId: string } {
+  const daemonId = seedDaemon(ctx);
+  services.connectedIds.add(daemonId);
+  ctx.sql.run(
+    "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at) VALUES (42, 'owner', 0, ?)",
+    ctx.now(),
+  );
+  ctx.sql.run(
+    "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 100, 'owner/repo', 1)",
+  );
+  const receiptId = seedReceipt(ctx, { status: "processed" });
+  seedReceipt(ctx, {
+    id: "receipt-dropped",
+    status: "dropped",
+    drop_reason: "no matching trigger",
+    sender_login: "stranger",
+  });
+  const runId = seedRun(ctx, { receipt_id: receiptId });
+  seedRouting(ctx, runId);
+  seedRun(ctx, {
+    id: "run-queued",
+    receipt_id: receiptId,
+    status: "queued",
+    trigger_name: "review",
+    item_number: 8,
+  });
+  ctx.sql.run(
+    "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES ('run-queued', ?, ?)",
+    ctx.now(),
+    daemonId,
+  );
+  ctx.sql.run(
+    "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) VALUES ('step-1', ?, 0, 'fix', 'exec-1', 'running', ?, ?)",
+    runId,
+    ctx.now(),
+    ctx.now(),
+  );
+  ctx.sql.run(
+    "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at) " +
+      "VALUES ('exec-1', ?, 'step-1', ?, 'running', 'agent-123', 'ws-1', '{}', 'hash', ?, ?, ?, NULL, NULL, ?, ?)",
+    runId,
+    daemonId,
+    ctx.now() + 1_800_000,
+    ctx.now() + 600_000,
+    ctx.now() + 3_600_000,
+    ctx.now(),
+    ctx.now(),
+  );
+  const { projectId } = seedProject(ctx);
+  ctx.sql.run(
+    'INSERT INTO audit_log ("at", actor, action, target, detail) VALUES (?, ?, ?, ?, ?)',
+    ctx.now(),
+    "me@example.com",
+    "daemon.enroll",
+    "daemon-1",
+    "{}",
+  );
+  return { projectId, runId, receiptId };
+}
+
+describe("handlePanel routing & auth & CSRF", () => {
+  it("returns null for paths it does not own", async () => {
+    const ctx = makeTestContext();
+    const deps = makeDeps(ctx, makeFakeServices(ctx));
+    await expect(handlePanel(get("/webhook"), deps)).resolves.toBeNull();
+    await expect(handlePanel(get("/api/daemons/enroll"), deps)).resolves.toBeNull();
+    await expect(handlePanel(get("/agent-executions/x/mcp"), deps)).resolves.toBeNull();
+  });
+
+  it("answers 401 when Access auth fails (no dev bypass, no JWT)", async () => {
+    const ctx = makeTestContext();
+    const deps = makeDeps(ctx, makeFakeServices(ctx), { DEV_ALLOW_UNAUTHENTICATED: undefined });
+    const response = await panel(get("/"), deps);
+    expect(response.status).toBe(401);
+    expect(await response.text()).toContain("未登录");
+  });
+
+  it("answers 403 for a cross-origin POST and does not call the service", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const daemonId = seedDaemon(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await handlePanel(
+      postForm(`/panel/devices/${daemonId}/execute`, { enabled: "0" }, { Origin: "https://evil.example" }),
+      deps,
+    );
+    expect(response?.status).toBe(403);
+    expect(services.calls.setDaemonExecute).toEqual([]);
+  });
+
+  it("parses a urlencoded body sent as plain text (form fallback)", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const daemonId = seedDaemon(ctx);
+    const deps = makeDeps(ctx, services);
+    const request = new Request(`${BASE}/panel/devices/${daemonId}/execute`, {
+      method: "POST",
+      headers: { Origin: BASE },
+      body: "enabled=0",
+    });
+    const response = await panel(request, deps);
+    expect(response.status).toBe(303);
+    expect(services.calls.setDaemonExecute).toEqual([[daemonId, false, "dev@local"]]);
+  });
+
+  it("accepts a POST with Sec-Fetch-Site: same-origin and no Origin", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const daemonId = seedDaemon(ctx);
+    const deps = makeDeps(ctx, services);
+    const request = new Request(`${BASE}/panel/devices/${daemonId}/execute`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "Sec-Fetch-Site": "same-origin",
+      },
+      body: new URLSearchParams({ enabled: "0" }).toString(),
+    });
+    const response = await panel(request, deps);
+    expect(response.status).toBe(303);
+    expect(services.calls.setDaemonExecute).toEqual([[daemonId, false, "dev@local"]]);
+  });
+});
+
+describe("handlePanel pages", () => {
+  it("every page GET returns 200 with seeded data", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const { projectId, runId } = seedEverything(ctx, services);
+    const deps = makeDeps(ctx, services);
+
+    const expectations: Array<[string, string]> = [
+      ["/", "linux-box"],
+      ["/panel/devices", "linux-box"],
+      ["/panel/github", "https://hub.test/webhook"],
+      ["/panel/github", "owner"],
+      ["/panel/config", "owner/repo"],
+      ["/panel/config/new", "新建配置"],
+      [`/panel/config/${projectId}`, "owner/repo"],
+      [`/panel/config/${projectId}?version=1`, "version one prompt"],
+      ["/panel/simulator", "模拟器"],
+      ["/panel/activity", "fix"],
+      [`/panel/activity/${runId}`, "agent-123"],
+      [`/panel/activity/${runId}`, "fake-classifier"],
+      ["/panel/inbox", "no matching trigger"],
+      ["/panel/system", "安全检查清单"],
+      ["/panel/system?action=daemon.enroll", "daemon.enroll"],
+    ];
+    for (const [path, needle] of expectations) {
+      const response = await panel(get(path), deps);
+      expect(response.status, path).toBe(200);
+      expect(await response.text(), path).toContain(needle);
+    }
+  });
+
+  it("home shows run/dequeue counts and the unmatched count window", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    seedEverything(ctx, services);
+    // An old dropped receipt (>7 days) must not be in the home count.
+    seedReceipt(ctx, {
+      id: "receipt-old-dropped",
+      status: "dropped",
+      drop_reason: "old",
+      received_at: ctx.now() - 8 * DAY,
+    });
+    const deps = makeDeps(ctx, services);
+    const response = await panel(get("/"), deps);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("近 7 天未匹配回执");
+    expect(body).toContain("owner/repo#7");
+    expect(body).toContain("explicit");
+  });
+
+  it("escapes a <script> in a repo name", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    seedReceipt(ctx, { id: "receipt-x" });
+    seedRun(ctx, {
+      receipt_id: "receipt-x",
+      repo_full_name: "owner/<script>alert(1)</script>",
+    });
+    const deps = makeDeps(ctx, services);
+    const response = await panel(get("/"), deps);
+    const body = await response.text();
+    expect(body).not.toContain("<script>alert");
+    expect(body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  });
+
+  it("404s unknown panel paths but still requires auth first", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(get("/panel/nope"), deps);
+    expect(response.status).toBe(404);
+  });
+
+  it("inbox links dropped receipts into the prefilled simulator", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    seedReceipt(ctx, { id: "receipt-drop", status: "dropped", drop_reason: "no trigger matched" });
+    const deps = makeDeps(ctx, services);
+    const inbox = await panel(get("/panel/inbox"), deps);
+    const inboxBody = await inbox.text();
+    expect(inboxBody).toContain("/panel/simulator?receipt_id=receipt-drop");
+
+    const simulator = await panel(get("/panel/simulator?receipt_id=receipt-drop"), deps);
+    expect(simulator.status).toBe(200);
+    expect(await simulator.text()).toContain("Seeded issue");
+  });
+});
+
+describe("config flows", () => {
+  it("POST save of valid YAML redirects and creates version 1", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm("/panel/config/new", {
+        action: "save",
+        yaml: yamlWithPrompt("first version prompt"),
+        note: "first",
+        base_version: "",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(303);
+    const location = response.headers.get("location") ?? "";
+    expect(location).toContain("/panel/config/");
+    expect(location).toContain("flash=");
+    const projects = listProjects(ctx.sql);
+    expect(projects).toHaveLength(1);
+    expect(projects[0]?.activeVersion).toBe(1);
+    const projectId = projects[0]?.id as string;
+    expect(getActiveConfig(ctx.sql, projectId)?.config.triggers[0]?.steps[0]?.prompt).toEqual([
+      "first version prompt",
+    ]);
+
+    const follow = await panel(get(new URL(location, BASE).pathname + new URL(location, BASE).search), deps);
+    expect(follow.status).toBe(200);
+    expect(await follow.text()).toContain("已保存");
+  });
+
+  it("POST validate shows errors with paths and does not save", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm("/panel/config/new", {
+        action: "validate",
+        yaml: yamlWithoutAllowlist(),
+        note: "",
+        base_version: "",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("triggers.0.filters");
+    expect(listProjects(ctx.sql)).toHaveLength(0);
+  });
+
+  it("POST /panel/config/new/validate alias validates without saving", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm("/panel/config/new/validate", {
+        yaml: yamlWithoutAllowlist(),
+        note: "",
+        base_version: "",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("triggers.0.filters");
+    expect(listProjects(ctx.sql)).toHaveLength(0);
+  });
+
+  it("POST save of invalid YAML returns 200 with the error path and no revision", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm("/panel/config/new", {
+        action: "save",
+        yaml: yamlWithoutAllowlist(),
+        note: "",
+        base_version: "",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("triggers.0.filters");
+    expect(listProjects(ctx.sql)).toHaveLength(0);
+  });
+
+  it("stale base_version shows the conflict diff and keeps the user text", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const { projectId } = seedProject(ctx, "current prompt line");
+    const second = saveConfig(ctx, {
+      yaml: yamlWithPrompt("second current prompt"),
+      author: "me@example.com",
+      baseVersion: 1,
+      projectId,
+    });
+    expect(second.ok).toBe(true);
+    const deps = makeDeps(ctx, services);
+    const userYaml = yamlWithPrompt("stale-user-text here");
+    const response = await panel(
+      postForm(`/panel/config/${projectId}`, {
+        action: "save",
+        yaml: userYaml,
+        note: "stale edit",
+        base_version: "1",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("版本冲突");
+    expect(body).toContain("stale-user-text here");
+    expect(body).toContain("+");
+    expect(body).toContain("second current prompt");
+    // Active version is still 2 and the user's text is still in the editor.
+    expect(getActiveConfig(ctx.sql, projectId)?.version).toBe(2);
+  });
+
+  it("activating an old version copies it into a new active version", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const { projectId } = seedProject(ctx, "activated prompt");
+    const second = saveConfig(ctx, {
+      yaml: yamlWithPrompt("newer prompt"),
+      author: "me@example.com",
+      baseVersion: 1,
+      projectId,
+    });
+    expect(second.ok).toBe(true);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm(`/panel/config/${projectId}/activate`, { version: "1" }),
+      deps,
+    );
+    expect(response.status).toBe(303);
+    const active = getActiveConfig(ctx.sql, projectId);
+    expect(active?.version).toBe(3);
+    expect(active?.config.triggers[0]?.steps[0]?.prompt).toEqual(["activated prompt"]);
+  });
+
+  it("exports the active YAML as a text/yaml attachment", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const { projectId } = seedProject(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(get(`/panel/config/${projectId}/export`), deps);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/yaml");
+    expect(response.headers.get("content-disposition")).toContain("attachment");
+    expect(await response.text()).toContain("owner/repo");
+  });
+
+  it("imports a YAML textarea through the same save path", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm("/panel/config/import", {
+        yaml: yamlWithPrompt("imported prompt"),
+        note: "import",
+        base_version: "",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(303);
+    const projects = listProjects(ctx.sql);
+    expect(projects).toHaveLength(1);
+    expect(projects[0]?.activeVersion).toBe(1);
+  });
+});
+
+describe("device & receipt actions", () => {
+  it("revoke requires the typed slug to match", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const daemonId = seedDaemon(ctx, { slug: "linux-box" });
+    const deps = makeDeps(ctx, services);
+
+    const wrong = await panel(
+      postForm(`/panel/devices/${daemonId}/revoke`, { confirm_slug: "other-box" }),
+      deps,
+    );
+    expect(wrong.status).toBe(303);
+    expect(services.calls.revokeDaemon).toEqual([]);
+
+    const right = await panel(
+      postForm(`/panel/devices/${daemonId}/revoke`, { confirm_slug: "linux-box" }),
+      deps,
+    );
+    expect(right.status).toBe(303);
+    expect(services.calls.revokeDaemon).toEqual([[daemonId, "dev@local"]]);
+  });
+
+  it("toggle execute and set max_concurrent call the services and audit", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const daemonId = seedDaemon(ctx);
+    const deps = makeDeps(ctx, services);
+
+    const toggle = await panel(
+      postForm(`/panel/devices/${daemonId}/execute`, { enabled: "0" }),
+      deps,
+    );
+    expect(toggle.status).toBe(303);
+    expect(services.calls.setDaemonExecute).toEqual([[daemonId, false, "dev@local"]]);
+
+    const concurrent = await panel(
+      postForm(`/panel/devices/${daemonId}/max-concurrent`, { max_concurrent: "3" }),
+      deps,
+    );
+    expect(concurrent.status).toBe(303);
+    expect(services.calls.setDaemonMaxConcurrent).toEqual([[daemonId, 3, "dev@local"]]);
+
+    const auditRows = ctx.sql.all<{ actor: string; action: string }>(
+      "SELECT actor, action FROM audit_log ORDER BY id ASC",
+    );
+    expect(auditRows.map((row) => row.action)).toContain("daemon.execute.set");
+    expect(auditRows.map((row) => row.action)).toContain("daemon.max_concurrent.set");
+    expect(auditRows.every((row) => row.actor === "dev@local")).toBe(true);
+  });
+
+  it("enrollment shows the one-time token with the connect command", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(postForm("/panel/devices/enroll", {}), deps);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("paseo hub connect https://hub.test --enroll enroll-token-123");
+    expect(body.split("enroll-token-123")).toHaveLength(2);
+    expect(services.calls.enrollCount).toBe(1);
+  });
+
+  it("cancels a queued run from the device queue and replays a receipt", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const { runId } = seedEverything(ctx, services);
+    const daemonId = "daemon-1";
+    const deps = makeDeps(ctx, services);
+
+    const cancel = await panel(
+      postForm(`/panel/devices/${daemonId}/runs/run-queued/cancel`, {}),
+      deps,
+    );
+    expect(cancel.status).toBe(303);
+    expect(services.calls.cancelQueuedRun).toEqual([["run-queued", "dev@local"]]);
+
+    const replay = await panel(
+      postForm("/panel/github/replay", { receipt_id: "receipt-1" }),
+      deps,
+    );
+    expect(replay.status).toBe(303);
+    expect(services.calls.replayReceipt).toEqual(["receipt-1"]);
+    expect(runId).toBe("run-1");
+  });
+
+  it("github and system pages expose secret presence from deps flags", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services, {}, {
+      secrets: { webhookSecretSet: true, pepperSet: false, completionSecretSet: true } satisfies Partial<PanelSecretFlags>,
+    });
+    const github = await panel(get("/panel/github"), deps);
+    const githubBody = await github.text();
+    expect(githubBody).toContain("Webhook secret");
+    expect(githubBody).toContain("已设置");
+    expect(githubBody).toContain("未设置");
+    expect(githubBody).not.toContain("test-webhook-secret");
+  });
+});
+
+describe("simulator", () => {
+  it("POST calls services.simulate and renders JSON plus the per-trigger table", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm("/panel/simulator", {
+        event_name: "github.issue_comment_created",
+        payload: JSON.stringify({ action: "created", issue: { number: 3 } }),
+        yaml: "",
+        call_ai: "1",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('"matched": true');
+    expect(body).toContain("pattern ok");
+    expect(services.calls.simulate).toHaveLength(1);
+    const input = services.calls.simulate[0] as NonNullable<(typeof services.calls.simulate)[number]>;
+    expect(input.eventName).toBe("github.issue_comment_created");
+    expect(input.payload).toEqual({ action: "created", issue: { number: 3 } });
+    expect(input.callAi).toBe(true);
+    expect("yaml" in input).toBe(false);
+  });
+
+  it("POST with a picked receipt id loads its payload when the textarea is empty", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    seedReceipt(ctx, { id: "receipt-pick" });
+    const deps = makeDeps(ctx, services);
+    const response = await panel(
+      postForm("/panel/simulator", {
+        event_name: "",
+        payload: "",
+        receipt_id: "receipt-pick",
+      }),
+      deps,
+    );
+    expect(response.status).toBe(200);
+    expect(services.calls.simulate).toHaveLength(1);
+    expect(services.calls.simulate[0]?.eventName).toBe("github.issue_comment_created");
+  });
+});
