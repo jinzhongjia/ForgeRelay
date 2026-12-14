@@ -6,7 +6,13 @@ import type { HubContext } from "../hub/context";
 // panel reads straight from the SQL tables (src/db/schema.ts).
 
 export interface PanelServices {
-  createEnrollmentToken(): Promise<{ token: string; expiresAt: number }>;
+  /**
+   * Create a pairing code. `permissions` is the panel-approved permission
+   * set stored with the token (F10; default ["hub.execute"]).
+   */
+  createEnrollmentToken(options?: {
+    permissions?: string[];
+  }): Promise<{ token: string; expiresAt: number }>;
   revokeDaemon(daemonId: string, actor: string): Promise<void>;
   setDaemonExecute(daemonId: string, enabled: boolean, actor: string): Promise<void>;
   setDaemonMaxConcurrent(daemonId: string, n: number, actor: string): Promise<void>;

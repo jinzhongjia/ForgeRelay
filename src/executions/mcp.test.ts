@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
-import { handleMcp } from "./mcp";
+import { MCP_MAX_REPLY_CHARS, handleMcp } from "./mcp";
 import {
   buildExecutionCapabilityMcpServer,
   deriveCompletionToken,
@@ -82,10 +82,12 @@ function rpcRequest(token: string | undefined, body: unknown): Request {
 }
 
 describe("execution MCP endpoint", () => {
-  it("initialize echoes the protocol version and advertises the forge-relay server", async () => {
+  it("initialize negotiates the protocol version and advertises the forge-relay server (F6)", async () => {
     const ctx = makeTestContext();
     const { executionId, token } = await seedLiveExecution(ctx);
-    const response = await handleMcp(
+
+    // Unsupported client version -> newest supported.
+    const unsupported = await handleMcp(
       ctx,
       executionId,
       rpcRequest(token, {
@@ -95,15 +97,40 @@ describe("execution MCP endpoint", () => {
         params: { protocolVersion: "2025-11-25" },
       }),
     );
-    expect(response.status).toBe(200);
-    const json = (await response.json()) as Record<string, unknown>;
+    expect(unsupported.status).toBe(200);
+    const json = (await unsupported.json()) as Record<string, unknown>;
     expect(json["jsonrpc"]).toBe("2.0");
     expect(json["id"]).toBe(1);
     expect(json["result"]).toEqual({
-      protocolVersion: "2025-11-25",
-      serverInfo: { name: "forge-relay" },
+      protocolVersion: "2025-06-18",
+      serverInfo: { name: "forge-relay", version: "1.0.0" },
       capabilities: { tools: {} },
     });
+
+    // Supported client versions are echoed back.
+    for (const version of ["2025-06-18", "2025-03-26", "2024-11-05"]) {
+      const res = await handleMcp(
+        ctx,
+        executionId,
+        rpcRequest(token, {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "initialize",
+          params: { protocolVersion: version },
+        }),
+      );
+      const body = (await res.json()) as { result: { protocolVersion: string } };
+      expect(body.result.protocolVersion).toBe(version);
+    }
+
+    // Missing version -> newest supported.
+    const missing = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, { jsonrpc: "2.0", id: 3, method: "initialize", params: {} }),
+    );
+    const missingBody = (await missing.json()) as { result: { protocolVersion: string } };
+    expect(missingBody.result.protocolVersion).toBe("2025-06-18");
   });
 
   it("notifications/initialized returns 202 with no body", async () => {
@@ -219,6 +246,50 @@ describe("execution MCP endpoint", () => {
     };
     expect(afterJson.result.isError).toBe(true);
     expect(afterJson.result.content[0]?.text).toContain("not live");
+  });
+
+  it("reply limits: 20,000 chars max per body and 5 replies per execution (F22)", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+
+    async function reply(body: string): Promise<{ text: string; isError?: boolean }> {
+      const res = await handleMcp(
+        ctx,
+        executionId,
+        rpcRequest(token, {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "reply", arguments: { body } },
+        }),
+      );
+      const json = (await res.json()) as {
+        result: { content: Array<{ text: string }>; isError?: boolean };
+      };
+      return { text: json.result.content[0]?.text ?? "", isError: json.result.isError };
+    }
+
+    // Overlong body -> tool error, nothing posted (and does not consume quota).
+    const overlong = await reply("x".repeat(MCP_MAX_REPLY_CHARS + 1));
+    expect(overlong.isError).toBe(true);
+    expect(overlong.text).toContain("20000");
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "createComment")).toEqual([]);
+
+    // Exactly at the limit is accepted.
+    const atLimit = await reply("y".repeat(MCP_MAX_REPLY_CHARS));
+    expect(atLimit.isError).toBeUndefined();
+
+    // Four more successful replies reach the cap of 5...
+    for (let i = 0; i < 4; i += 1) {
+      expect((await reply(`reply ${i}`)).isError).toBeUndefined();
+    }
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "createComment")).toHaveLength(5);
+
+    // ...and the sixth reply is a tool error with no comment posted.
+    const sixth = await reply("one too many");
+    expect(sixth.isError).toBe(true);
+    expect(sixth.text).toContain("limit");
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "createComment")).toHaveLength(5);
   });
 
   it("finish_execution with status failed fails the run with the summary as reason", async () => {

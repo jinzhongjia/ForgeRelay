@@ -173,6 +173,7 @@ export function handleDevices(
       <h2>生成配对码</h2>
       <p class="muted">生成一次性配对码后，在设备上运行页面显示的 <code>paseo hub connect</code> 命令完成配对。</p>
       <form method="post" action="/panel/devices/enroll">
+        <label><input type="checkbox" name="hub_execute" value="hub.execute" checked> 允许执行 Hub 任务（hub.execute）</label>
         <button type="submit">生成配对码</button>
       </form>
     </div>
@@ -188,14 +189,37 @@ export function handleDevices(
   return panelResult(htmlResponse(pc, "设备", "devices", body));
 }
 
+/**
+ * Panel-approved permissions for a new pairing code (F10): the
+ * `hub_execute` checkbox (checked by default in the form) approves
+ * hub.execute. A real browser form submission carries the field when
+ * checked and omits it when unchecked; a missing form (direct handler
+ * call) keeps the checked default.
+ */
+export function enrollmentPermissionsFromForm(pc: PanelPageContext): string[] {
+  if (pc.form === null) return ["hub.execute"];
+  const raw =
+    pc.form.get("hub_execute") ??
+    pc.form.get("hubExecute") ??
+    pc.form.get("allow_execute") ??
+    pc.form.get("execute");
+  if (typeof raw !== "string") return [];
+  const value = raw.trim().toLowerCase();
+  if (value === "" || value === "0" || value === "false" || value === "off" || value === "no") {
+    return [];
+  }
+  return ["hub.execute"];
+}
+
 /** POST /panel/devices/enroll — one-time enrollment token, shown once on the devices page. */
 export async function handleCreateEnrollment(pc: PanelPageContext): Promise<PanelHandlerResult> {
-  const created = await pc.services.createEnrollmentToken();
+  const permissions = enrollmentPermissionsFromForm(pc);
+  const created = await pc.services.createEnrollmentToken({ permissions });
   const result = handleDevices(pc, { token: created.token, expiresAt: created.expiresAt });
   return panelResult(result.response, {
     action: "daemon.enroll_token.create",
     target: "enrollment",
-    detail: { expiresAt: created.expiresAt },
+    detail: { expiresAt: created.expiresAt, permissions },
   });
 }
 

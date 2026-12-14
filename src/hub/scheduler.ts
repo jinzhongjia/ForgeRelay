@@ -186,6 +186,16 @@ async function processWakeups(ctx: HubContext): Promise<void> {
 }
 
 export async function runDue(ctx: HubContext): Promise<void> {
+  // F14 ordering: dispatcher timers (deadlines/leases) run FIRST so a slow
+  // periodic GitHub pass can never delay them; then pending work and
+  // wakeups; then the periodic GitHub passes (reconcile, retention, sync).
+  try {
+    await ctx.dispatcher.runTimers(ctx);
+  } catch (error) {
+    ctx.log("warn", "scheduler_timers_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   await processDuePendingWork(ctx);
   await processWakeups(ctx);
   if (isDue(ctx, "next_reconcile_at")) {
@@ -217,7 +227,6 @@ export async function runDue(ctx: HubContext): Promise<void> {
       });
     }
   }
-  await ctx.dispatcher.runTimers(ctx);
 }
 
 export function nextAlarmAt(ctx: HubContext): number | null {

@@ -43,6 +43,13 @@ function rowToLease(row: LeaseRow): TokenLease {
   };
 }
 
+/** F2: lease encryption requires a configured pepper; fail closed. */
+function assertPepperConfigured(ctx: HubContext): void {
+  if (!ctx.secrets.pepper) {
+    throw new Error("hub_secrets_unconfigured: pepper is empty");
+  }
+}
+
 /** Encrypt and persist a freshly minted token before it enters an agent env. */
 export async function createLease(
   ctx: HubContext,
@@ -51,6 +58,7 @@ export async function createLease(
   token: string,
   expiresAt: number,
 ): Promise<void> {
+  assertPepperConfigured(ctx);
   const ciphertext = await encryptToken(ctx.secrets.pepper, token);
   ctx.sql.run(
     "INSERT INTO token_leases (execution_id, installation_id, token_ciphertext, expires_at, revoking, attempts, next_attempt_at) " +
@@ -77,6 +85,7 @@ export function getLease(ctx: HubContext, executionId: string): TokenLease | und
 }
 
 export async function decryptLeaseToken(ctx: HubContext, lease: TokenLease): Promise<string> {
+  assertPepperConfigured(ctx);
   return decryptToken(ctx.secrets.pepper, lease.tokenCiphertext);
 }
 

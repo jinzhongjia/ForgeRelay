@@ -9,6 +9,7 @@ import {
   handleEnroll,
 } from "../../src/daemons/enrollment";
 import { acceptSession, handleFrame } from "../../src/daemons/session";
+import { handleMcp } from "../../src/executions/mcp";
 import { saveConfig, type SaveConfigResult } from "../../src/config/store";
 import { ingest } from "../../src/hub/ingest";
 import { runDue } from "../../src/hub/scheduler";
@@ -460,7 +461,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   async function connectDaemon(slugOrEnv: string): Promise<ConnectedDaemon> {
     const slug = slugFor(slugOrEnv);
     const daemonId = daemonIdForSlug(slug);
-    const { generation, helloFrame } = acceptSession(currentCtx, daemonId);
+    const { generation, helloFrame } = acceptSession(currentCtx, daemonId, {
+      sessionProtocol: "session-v1",
+    });
     currentCtx.fakes.sockets.setConnected(daemonId, generation);
     // Answer the hello with a valid server_info frame, exactly as a real
     // daemon would (permissions must match enrollment, features gate RPCs).
@@ -483,7 +486,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         },
       }),
     );
-    return { daemonId, slug, generation, helloFrame };
+    return { daemonId, slug, generation, helloFrame: helloFrame ?? "" };
   }
 
   async function disconnectDaemon(input: string): Promise<void> {
@@ -668,6 +671,34 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         },
         "status",
       );
+      // F4: the hub runs the watch/subscribe sequence before the prompt:
+      // fetch_agents -> timeline subscription -> fetch_agent snapshot.
+      // Answer each step so the prompt frame is sent.
+      for (let i = 0; i < 10; i += 1) {
+        let progressed = false;
+        for (const kind of ["fetch_agents", "timeline_subscription", "fetch_agent"]) {
+          let watchRequestId: string;
+          try {
+            watchRequestId = harness.pendingRequestId(executionId, kind);
+          } catch {
+            continue;
+          }
+          await harness.reply(
+            daemonId,
+            watchRequestId,
+            {
+              accepted: true,
+              ...(kind === "fetch_agent"
+                ? { agent: { id: agentId, workspaceId: `ws-${agentId}`, status: "idle" } }
+                : {}),
+            },
+            `${kind}_response`,
+          );
+          progressed = true;
+          break;
+        }
+        if (!progressed) return;
+      }
     },
 
     async replyPrompt(daemonId: string, executionId: string): Promise<void> {
@@ -684,6 +715,41 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       await harness.replyPrompt(daemonId, executionId);
       await harness.sendAgentUpdate(daemonId, agentId, "running");
       await harness.sendAgentUpdate(daemonId, agentId, "idle");
+      // F5: going idle no longer finishes the execution — the fake agent
+      // completes through the MCP finish_execution endpoint, using the
+      // completion token from the create_agent_request mcpServers header.
+      const resolved = daemonIdForSlug(daemonId);
+      const createFrame = harness
+        .framesOfType(resolved, "create_agent_request")
+        .find((frame) => frame["idempotencyKey"] === executionId);
+      if (createFrame === undefined) throw new Error(`no create_agent frame for ${executionId}`);
+      const config = createFrame["config"] as Record<string, unknown>;
+      const mcpServers = config["mcpServers"] as Record<string, Record<string, unknown>>;
+      const headers = mcpServers["hub"]?.["headers"] as Record<string, string>;
+      const authorization = headers["Authorization"] ?? "";
+      const token = authorization.startsWith("Bearer ")
+        ? authorization.slice("Bearer ".length)
+        : authorization;
+      const response = await handleMcp(
+        currentCtx,
+        executionId,
+        new Request(`https://hub.test/agent-executions/${executionId}/mcp`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "finish_execution",
+              arguments: { status: "succeeded", summary: "completed" },
+            },
+          }),
+        }),
+      );
+      if (response.status !== 200) {
+        throw new Error(`completeAgent(${executionId}): MCP finish failed HTTP ${response.status}`);
+      }
     },
 
     setClassifierResult(result: ClassifyResult): void {

@@ -22,7 +22,13 @@ import {
   setDaemonExecute,
   setDaemonMaxConcurrent,
 } from "../daemons/admin";
-import { acceptSession, closeSession, handleFrame } from "../daemons/session";
+import {
+  acceptSession,
+  closeSession,
+  handleFrame,
+  markSessionReady,
+  type DaemonSessionProtocol,
+} from "../daemons/session";
 import { createDispatcher } from "../daemons/dispatcher";
 import { handleMcp } from "../executions/mcp";
 import { handlePanel } from "../panel/router";
@@ -38,6 +44,7 @@ import { setRepositoryEnabled as setGithubRepositoryEnabled, syncGitHub } from "
 interface SocketAttachment {
   daemonId: string;
   generation: number;
+  sessionProtocol: DaemonSessionProtocol;
 }
 
 const SENSITIVE_KEY = /secret|token|authorization|private|pepper|credential|password|api[_-]?key/i;
@@ -221,6 +228,12 @@ export class HubDO extends DurableObject<Env> {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    // F2: fail closed with 503 when the hub secrets are unconfigured, for
+    // every daemon endpoint (including the socket upgrade) and the agent
+    // execution MCP endpoint. Logged once (meta flag survives eviction).
+    const secretsGate = this.secretsGateResponse(path);
+    if (secretsGate !== null) return secretsGate;
+
     // Daemon WebSocket upgrade.
     if (path === "/api/daemons/socket") {
       const upgrade = (request.headers.get("Upgrade") ?? "").toLowerCase();
@@ -259,51 +272,109 @@ export class HubDO extends DurableObject<Env> {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
 
+  /** F2 gate: 503 hub_secrets_unconfigured for daemon + MCP paths when PEPPER/COMPLETION_SECRET is empty. */
+  private secretsGateResponse(path: string): Response | null {
+    const gated = path.startsWith("/api/daemons/") || path.startsWith("/agent-executions/");
+    if (!gated) return null;
+    const pepper = this.env.PEPPER ?? "";
+    const completionSecret = this.env.COMPLETION_SECRET ?? "";
+    if (pepper !== "" && completionSecret !== "") return null;
+    const warned = this.hub.sql.one<{ value: string | null }>(
+      "SELECT value FROM meta WHERE key = 'hub_secrets_unconfigured_warned'",
+    );
+    if (warned?.value !== "1") {
+      this.hub.sql.run(
+        "INSERT INTO meta (key, value) VALUES ('hub_secrets_unconfigured_warned', '1') " +
+          "ON CONFLICT(key) DO UPDATE SET value = '1'",
+      );
+      this.hub.log("warn", "hub.secrets_unconfigured", {
+        pepperSet: pepper !== "",
+        completionSecretSet: completionSecret !== "",
+      });
+    }
+    return Response.json({ error: "hub_secrets_unconfigured" }, { status: 503 });
+  }
+
   private async handleDaemonSocket(request: Request): Promise<Response> {
-    const daemon = await authenticateDaemon(this.hub, request.headers);
-    if (daemon === null) {
+    // F19 (upstream registry upgrade): missing daemon-id header or bearer
+    // credential -> 401; daemon id present but bad credential / unknown /
+    // revoked -> 403.
+    const daemonIdHeader = request.headers.get("x-paseo-daemon-id");
+    const authorization = request.headers.get("authorization") ?? "";
+    const credential = authorization.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length)
+      : "";
+    if (daemonIdHeader === null || daemonIdHeader === "" || credential === "") {
       return Response.json({ error: "unauthorized" }, { status: 401 });
     }
+    const daemon = await authenticateDaemon(this.hub, request.headers);
+    if (daemon === null) {
+      return Response.json({ error: "forbidden" }, { status: 403 });
+    }
 
-    // Supersede any older socket for this daemon (upstream registry
-    // semantics: the previous generation is closed with 4409).
+    // F13: negotiate the session protocol from the upgrade offer. The
+    // daemon side only treats the connection as session-v1 when the 101
+    // response echoes x-paseo-session-protocol: 1 (relationship-remote).
+    const sessionProtocol: DaemonSessionProtocol =
+      request.headers.get("x-paseo-session-protocol") === "1" ? "session-v1" : "legacy";
+
+    // F15: supersede any older socket for this daemon (upstream registry
+    // semantics: previous socket closed with 4001 "replaced").
     for (const ws of this.ctx.getWebSockets(daemon.id)) {
       try {
-        ws.close(4409, "superseded");
+        ws.close(4001, "replaced");
       } catch {
         // Already closed.
       }
     }
 
     let generation: number;
-    let helloFrame: string;
+    let helloFrame: string | null;
+    let ready: boolean;
     try {
-      const accepted = acceptSession(this.hub, daemon);
+      const accepted = acceptSession(this.hub, daemon, { sessionProtocol });
       generation = accepted.generation;
       helloFrame = accepted.helloFrame;
+      ready = accepted.ready;
     } catch (error) {
       this.hub.log("warn", "hub.daemon_socket_accept_failed", {
         daemonId: daemon.id,
         error: errorMessage(error),
       });
-      return Response.json({ error: "unauthorized" }, { status: 401 });
+      return Response.json({ error: "forbidden" }, { status: 403 });
     }
 
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [daemon.id]);
-    server.serializeAttachment({ daemonId: daemon.id, generation } satisfies SocketAttachment);
-    try {
-      server.send(helloFrame);
-    } catch (error) {
-      this.hub.log("warn", "hub.daemon_hello_send_failed", {
-        daemonId: daemon.id,
-        generation,
-        error: errorMessage(error),
-      });
+    server.serializeAttachment({
+      daemonId: daemon.id,
+      generation,
+      sessionProtocol,
+    } satisfies SocketAttachment);
+    if (helloFrame !== null) {
+      try {
+        server.send(helloFrame);
+      } catch (error) {
+        this.hub.log("warn", "hub.daemon_hello_send_failed", {
+          daemonId: daemon.id,
+          generation,
+          error: errorMessage(error),
+        });
+      }
     }
-    return new Response(null, { status: 101, webSocket: client });
+    if (ready) {
+      // Legacy: ready immediately (no hello, no server_info wait). Fire
+      // the connected handlers now that the socket is attached.
+      await markSessionReady(this.hub, daemon.id, generation);
+    }
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers:
+        sessionProtocol === "session-v1" ? { "x-paseo-session-protocol": "1" } : undefined,
+    });
   }
 
   // -- Hibernatable WebSocket handlers -----------------------------------------
@@ -392,7 +463,9 @@ export class HubDO extends DurableObject<Env> {
       const generation = record["generation"];
       if (typeof daemonId !== "string" || daemonId === "") return null;
       if (typeof generation !== "number" || !Number.isFinite(generation)) return null;
-      return { daemonId, generation };
+      const sessionProtocol: DaemonSessionProtocol =
+        record["sessionProtocol"] === "legacy" ? "legacy" : "session-v1";
+      return { daemonId, generation, sessionProtocol };
     } catch {
       return null;
     }
@@ -402,7 +475,9 @@ export class HubDO extends DurableObject<Env> {
     const hub = this.hub;
     const env = this.env;
     const services: PanelServices = {
-      createEnrollmentToken: () => createEnrollmentToken(hub),
+      // Forward the panel-approved permissions (enrollment.ts accepts
+      // `{ permissions }` and stores it with the pairing code).
+      createEnrollmentToken: (options) => createEnrollmentToken(hub, options),
       revokeDaemon: async (daemonId, actor) => {
         revokeDaemon(hub, daemonId, actor);
       },

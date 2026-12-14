@@ -1,13 +1,16 @@
 import type { HubContext } from "./context";
 
 // Data retention (design §5): receipts 7 days, runs 90 days, delivery
-// checks 3 days, expired enrollment tokens. Runs the once-a-day cleanup
-// pass and re-arms meta.next_retention_at.
+// checks 3 days, expired enrollment tokens. F17 adds: executions and
+// pending_rpcs belonging to deleted runs, answered/lost/timed_out
+// pending_rpcs older than 7 days, and token_leases past expires_at. Runs
+// the once-a-day cleanup pass and re-arms meta.next_retention_at.
 
 const DAY_MS = 24 * 60 * 60_000;
 const RECEIPT_RETENTION_MS = 7 * DAY_MS;
 const RUN_RETENTION_MS = 90 * DAY_MS;
 const DELIVERY_CHECK_RETENTION_MS = 3 * DAY_MS;
+const RPC_RETENTION_MS = 7 * DAY_MS;
 const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
 
 const FINISHED_STATUSES = "('succeeded', 'failed', 'timed_out', 'rejected')";
@@ -17,11 +20,26 @@ export async function runRetention(ctx: HubContext): Promise<void> {
   const receiptCutoff = now - RECEIPT_RETENTION_MS;
   const runCutoff = now - RUN_RETENTION_MS;
   const deliveryCheckCutoff = now - DELIVERY_CHECK_RETENTION_MS;
+  const rpcCutoff = now - RPC_RETENTION_MS;
 
   ctx.sql.transaction(() => {
-    // Finished runs older than 90 days go first (with their step runs,
-    // routing decisions and any stale wakeup), fully before receipts so a
-    // receipt referenced only by such a run becomes collectable below.
+    // Finished runs older than 90 days go first (with their executions,
+    // those executions' pending RPCs, step runs, routing decisions and
+    // any stale wakeup), fully before receipts so a receipt referenced
+    // only by such a run becomes collectable below. (F17)
+    ctx.sql.run(
+      "DELETE FROM pending_rpcs WHERE execution_id IN (" +
+        "SELECT e.id FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
+        `WHERE r.status IN ${FINISHED_STATUSES} AND r.updated_at < ?` +
+        ")",
+      runCutoff,
+    );
+    ctx.sql.run(
+      "DELETE FROM executions WHERE run_id IN (" +
+        `SELECT id FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?` +
+        ")",
+      runCutoff,
+    );
     ctx.sql.run(
       "DELETE FROM step_runs WHERE run_id IN (" +
         `SELECT id FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?` +
@@ -56,6 +74,15 @@ export async function runRetention(ctx: HubContext): Promise<void> {
 
     ctx.sql.run("DELETE FROM delivery_checks WHERE checked_at < ?", deliveryCheckCutoff);
     ctx.sql.run("DELETE FROM enrollment_tokens WHERE expires_at <= ?", now);
+
+    // F17: terminal RPCs older than 7 days (still-'sent' rows are kept —
+    // they may belong to a live execution), and token leases whose token
+    // is already dead at expires_at.
+    ctx.sql.run(
+      "DELETE FROM pending_rpcs WHERE status IN ('answered', 'lost', 'timed_out') AND created_at < ?",
+      rpcCutoff,
+    );
+    ctx.sql.run("DELETE FROM token_leases WHERE expires_at <= ?", now);
   });
 
   ctx.sql.run(

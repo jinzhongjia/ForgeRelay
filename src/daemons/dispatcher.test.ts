@@ -223,6 +223,55 @@ async function daemonSend(
   await handleFrame(ctx, daemonId, generation, JSON.stringify({ type: "session", message }));
 }
 
+/** Reply to one pending watch RPC (fetch_agents / timeline / fetch_agent). */
+async function replyWatchKind(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+  executionId: string,
+  kind: string,
+  agentId = "agent-1",
+): Promise<void> {
+  const requestId = pendingByKind(ctx, executionId, kind);
+  await daemonSend(ctx, daemonId, generation, {
+    type: `${kind}_response`,
+    payload: {
+      requestId,
+      accepted: true,
+      ...(kind === "fetch_agent"
+        ? { agent: { id: agentId, workspaceId: `ws-${agentId}`, status: "idle" } }
+        : {}),
+    },
+  });
+}
+
+/**
+ * Answer the F4 watch sequence (fetch_agents -> timeline subscription ->
+ * fetch_agent snapshot) until the prompt has been sent.
+ */
+async function driveWatch(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+  executionId: string,
+  agentId = "agent-1",
+): Promise<void> {
+  for (let i = 0; i < 10; i += 1) {
+    let progressed = false;
+    for (const kind of ["fetch_agents", "timeline_subscription", "fetch_agent"]) {
+      try {
+        pendingByKind(ctx, executionId, kind);
+      } catch {
+        continue;
+      }
+      await replyWatchKind(ctx, daemonId, generation, executionId, kind, agentId);
+      progressed = true;
+      break;
+    }
+    if (!progressed) return;
+  }
+}
+
 async function respondCreateOk(
   ctx: TestContext,
   daemonId: string,
@@ -240,6 +289,8 @@ async function respondCreateOk(
       agent: { id: agentId, workspaceId: `ws-${agentId}`, status: "idle" },
     },
   });
+  // F4: the hub now runs the watch/subscribe sequence before the prompt.
+  await driveWatch(ctx, daemonId, generation, executionId, agentId);
 }
 
 async function respondPromptOk(
@@ -253,6 +304,29 @@ async function respondPromptOk(
     type: "send_agent_message_response",
     payload: { requestId, accepted: true },
   });
+}
+
+async function mcpFinish(
+  ctx: TestContext,
+  executionId: string,
+  summary: string,
+  status: "succeeded" | "failed" = "succeeded",
+): Promise<Response> {
+  const token = await deriveCompletionToken(ctx.secrets.completionSecret, executionId);
+  return handleMcp(
+    ctx,
+    executionId,
+    new Request(`https://hub.test/agent-executions/${executionId}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "finish_execution", arguments: { status, summary } },
+      }),
+    }),
+  );
 }
 
 async function agentUpdate(
@@ -278,15 +352,35 @@ interface ExecutionDbRow {
   summary: string | null;
   error: string | null;
   launch_intent: string;
+  idle_deadline_at: number | null;
 }
 
 function executionRow(ctx: TestContext, executionId: string): ExecutionDbRow {
   const row = ctx.sql.one<ExecutionDbRow>(
-    "SELECT status, agent_id, workspace_id, summary, error, launch_intent FROM executions WHERE id = ?",
+    "SELECT status, agent_id, workspace_id, summary, error, launch_intent, idle_deadline_at FROM executions WHERE id = ?",
     executionId,
   );
   if (row === undefined) throw new Error(`execution ${executionId} missing`);
   return row;
+}
+
+async function agentStream(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+  agentId: string,
+  eventType: string,
+): Promise<void> {
+  await daemonSend(ctx, daemonId, generation, {
+    type: "agent_stream",
+    payload: { agentId, event: { type: eventType } },
+  });
+}
+
+function framesOfType(ctx: TestContext, daemonId: string, type: string): Array<Record<string, unknown>> {
+  return frames(ctx, daemonId)
+    .map(messageOf)
+    .filter((m) => m["type"] === type);
 }
 
 function runStatus(ctx: TestContext, runId: string): string {
@@ -364,7 +458,9 @@ describe("dispatcher", () => {
     const config = message["config"] as Record<string, unknown>;
     expect(config["provider"]).toBe("claude");
     expect(config["cwd"]).toBe("/src/repo");
-    expect(config["title"]).toBe("Fix #7");
+    // F18: upstream agent title is static; the authored title goes to the
+    // workspace via workspace.title.set after creation.
+    expect(config["title"]).toBe("Hub agent");
     const mcp = (config["mcpServers"] as Record<string, Record<string, unknown>>)["hub"] as Record<string, unknown>;
     expect(mcp["type"]).toBe("http");
     expect(mcp["url"]).toBe("https://hub.test/agent-executions/exec-1/mcp");
@@ -429,6 +525,25 @@ describe("dispatcher", () => {
     const exec = executionRow(ctx, "exec-1");
     expect(exec.agent_id).toBe("agent-1");
     expect(exec.workspace_id).toBe("ws-agent-1");
+
+    // F4/F18 order: workspace title, then the watch sequence, then prompt.
+    const sentTypes = frames(ctx, daemonId).map(messageOf).map((m) => m["type"]);
+    expect(sentTypes).toEqual([
+      "create_agent_request",
+      "workspace.title.set.request",
+      "fetch_agents_request",
+      "agent.timeline.set_subscription.request",
+      "fetch_agent_request",
+      "send_agent_message_request",
+    ]);
+    const titleFrame = framesOfType(ctx, daemonId, "workspace.title.set.request")[0] as Record<string, unknown>;
+    expect(titleFrame["workspaceId"]).toBe("ws-agent-1");
+    expect(titleFrame["title"]).toBe("Fix #7");
+    const fetchAgents = framesOfType(ctx, daemonId, "fetch_agents_request")[0] as Record<string, unknown>;
+    expect(fetchAgents["includeBackground"]).toBe(true);
+    expect(fetchAgents["subscribe"]).toEqual({ subscriptionId: "hub-continuation" });
+    const timeline = framesOfType(ctx, daemonId, "agent.timeline.set_subscription.request")[0] as Record<string, unknown>;
+    expect(timeline["agentIds"]).toEqual(["agent-1"]);
 
     const sent = frames(ctx, daemonId).map(messageOf);
     const promptMessage = sent.find((m) => m["type"] === "send_agent_message_request");
@@ -531,7 +646,7 @@ describe("dispatcher", () => {
     expect(githubComments(ctx)[0]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
   });
 
-  it("agent_update running then idle succeeds with the default summary, comments, and leases the token", async () => {
+  it("agent_update running then idle arms the idle deadline but does NOT succeed; MCP finish_execution succeeds (F5)", async () => {
     const ctx = makeTestContext();
     const dispatcher = installDispatcher(ctx);
     const { daemonId, generation } = await openSession(ctx);
@@ -543,15 +658,45 @@ describe("dispatcher", () => {
     await respondPromptOk(ctx, daemonId, generation, "exec-1");
 
     await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    expect(executionRow(ctx, "exec-1").idle_deadline_at).toBeNull();
     await agentUpdate(ctx, daemonId, generation, "agent-1", "idle");
 
-    const exec = executionRow(ctx, "exec-1");
+    // Going idle must not complete the execution; it arms the deadline.
+    let exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("running");
+    expect(exec.idle_deadline_at).not.toBeNull();
+    expect(exec.idle_deadline_at).toBeGreaterThan(ctx.now());
+    expect(runStatus(ctx, "run-1")).toBe("running");
+    expect(githubComments(ctx)).toEqual([]);
+
+    // finish_execution (MCP) is the success path.
+    const token = await deriveCompletionToken(ctx.secrets.completionSecret, "exec-1");
+    const finish = await handleMcp(
+      ctx,
+      "exec-1",
+      new Request("https://hub.test/agent-executions/exec-1/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "finish_execution",
+            arguments: { status: "succeeded", summary: "done via mcp" },
+          },
+        }),
+      }),
+    );
+    expect(finish.status).toBe(200);
+
+    exec = executionRow(ctx, "exec-1");
     expect(exec.status).toBe("succeeded");
-    expect(exec.summary).toBe("agent finished without calling finish_execution");
+    expect(exec.summary).toBe("done via mcp");
     expect(runStatus(ctx, "run-1")).toBe("succeeded");
     const comments = githubComments(ctx);
     expect(comments).toHaveLength(1);
-    expect(comments[0]).toContain("agent finished without calling finish_execution");
+    expect(comments[0]).toContain("done via mcp");
     expect(comments[0]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
 
     const lease = ctx.sql.one<{ revoking: number; next_attempt_at: number | null }>(
@@ -595,6 +740,9 @@ describe("dispatcher", () => {
     await respondPromptOk(ctx, daemonId, generation, "exec-1");
     await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
     await agentUpdate(ctx, daemonId, generation, "agent-1", "idle");
+    // Idle alone does not finish the run; finish_execution does.
+    expect(runStatus(ctx, "run-1")).toBe("running");
+    await mcpFinish(ctx, "exec-1", "first done");
 
     expect(runStatus(ctx, "run-1")).toBe("succeeded");
     expect(runStatus(ctx, "run-2")).toBe("running");
@@ -746,5 +894,369 @@ describe("dispatcher", () => {
     expect(message["background"]).toBe(true);
     const intent = JSON.parse(executionRow(ctx, "exec-1").launch_intent) as Record<string, unknown>;
     expect(intent["background"]).toBe(true);
+  });
+
+  it("F4: prompt is sent only after fetch_agents, timeline subscription and fetch_agent are answered; the idle snapshot starts nothing", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    // Manual create reply (no auto-drive): watch starts, prompt does not.
+    const createRequestId = pendingByKind(ctx, "exec-1", "create_agent");
+    await daemonSend(ctx, daemonId, generation, {
+      type: "status",
+      payload: {
+        requestId: createRequestId,
+        status: "agent_created",
+        accepted: true,
+        agent: { id: "agent-1", workspaceId: "ws-agent-1", status: "idle" },
+      },
+    });
+    expect(framesOfType(ctx, daemonId, "fetch_agents_request")).toHaveLength(1);
+    expect(framesOfType(ctx, daemonId, "send_agent_message_request")).toHaveLength(0);
+
+    await replyWatchKind(ctx, daemonId, generation, "exec-1", "fetch_agents");
+    expect(framesOfType(ctx, daemonId, "agent.timeline.set_subscription.request")).toHaveLength(1);
+    expect(framesOfType(ctx, daemonId, "send_agent_message_request")).toHaveLength(0);
+
+    await replyWatchKind(ctx, daemonId, generation, "exec-1", "timeline_subscription");
+    expect(framesOfType(ctx, daemonId, "fetch_agent_request")).toHaveLength(1);
+    expect(framesOfType(ctx, daemonId, "send_agent_message_request")).toHaveLength(0);
+
+    // Snapshot says idle (pre-prompt state): must not arm or complete.
+    await replyWatchKind(ctx, daemonId, generation, "exec-1", "fetch_agent");
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("spawning");
+    expect(exec.idle_deadline_at).toBeNull();
+    expect(framesOfType(ctx, daemonId, "send_agent_message_request")).toHaveLength(1);
+    // fetch_agents was sent exactly once for this session.
+    expect(framesOfType(ctx, daemonId, "fetch_agents_request")).toHaveLength(1);
+  });
+
+  it("F4: reconnect (server_info on a new generation) re-subscribes for live executions without resending an acked prompt", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    const promptsBefore = framesOfType(ctx, daemonId, "send_agent_message_request").length;
+    const fetchAgentsBefore = framesOfType(ctx, daemonId, "fetch_agents_request").length;
+
+    // Reconnect: new session/generation, server_info accepted.
+    const second = acceptSession(ctx, daemonId, { sessionProtocol: "session-v1" });
+    ctx.fakes.sockets.setConnected(daemonId, second.generation);
+    await sendServerInfo(ctx, daemonId, second.generation);
+
+    expect(framesOfType(ctx, daemonId, "fetch_agents_request")).toHaveLength(fetchAgentsBefore + 1);
+    await driveWatch(ctx, daemonId, second.generation, "exec-1");
+    const timelines = framesOfType(ctx, daemonId, "agent.timeline.set_subscription.request");
+    expect(timelines[timelines.length - 1]?.["agentIds"]).toEqual(["agent-1"]);
+    // Prompt was already acked: no resend after the resubscribe completes.
+    expect(framesOfType(ctx, daemonId, "send_agent_message_request")).toHaveLength(promptsBefore);
+    expect(executionRow(ctx, "exec-1").status).toBe("running");
+  });
+
+  it("F5: idle deadline expiry without finish_execution fails with step_idle_timeout", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "idle");
+
+    // idle_timeout in the seeded config is 5m.
+    ctx.clock.advance(5 * 60_000 + 1);
+    await dispatcher.runTimers(ctx);
+
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("failed");
+    expect(exec.error).toBe("step_idle_timeout");
+    expect(runStatus(ctx, "run-1")).toBe("failed");
+    expect(githubComments(ctx)[0]).toContain("step_idle_timeout");
+  });
+
+  it("F5: stream activity refreshes an armed idle deadline only; running clears it", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    expect(executionRow(ctx, "exec-1").idle_deadline_at).toBeNull();
+    // Not armed: stream activity must not arm it.
+    await agentStream(ctx, daemonId, generation, "agent-1", "timeline");
+    expect(executionRow(ctx, "exec-1").idle_deadline_at).toBeNull();
+
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "idle");
+    const armed = executionRow(ctx, "exec-1").idle_deadline_at;
+    expect(armed).not.toBeNull();
+
+    ctx.clock.advance(4 * 60_000);
+    await agentStream(ctx, daemonId, generation, "agent-1", "timeline");
+    const refreshed = executionRow(ctx, "exec-1").idle_deadline_at;
+    expect(refreshed).not.toBeNull();
+    expect(refreshed as number).toBeGreaterThan(armed as number);
+
+    // Past the ORIGINAL deadline but not the refreshed one: still live.
+    ctx.clock.advance(2 * 60_000);
+    await dispatcher.runTimers(ctx);
+    expect(executionRow(ctx, "exec-1").status).toBe("running");
+
+    // Running again clears the deadline.
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    expect(executionRow(ctx, "exec-1").idle_deadline_at).toBeNull();
+  });
+
+  it("F3: next-step dispatch failure recreates the wakeup (+60s, run queued) and a later reconnect dispatches step 2", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx, true);
+    seedRun(ctx, project, {
+      waitingForDaemonId: daemonId,
+      steps: [
+        { stepId: "fix", executionId: "exec-1" },
+        { stepId: "verify", executionId: "exec-2" },
+      ],
+    });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+
+    // Daemon socket drops (DB still says connected): step-2 dispatch will
+    // return "offline" when step 1 finishes via MCP.
+    ctx.fakes.sockets.disconnect(daemonId);
+    const finish = await mcpFinish(ctx, "exec-1", "step one done");
+    expect(finish.status).toBe(200);
+    expect(executionRow(ctx, "exec-1").status).toBe("succeeded");
+
+    const wakeup = ctx.sql.one<{ available_at: number; waiting_for_daemon_id: string | null }>(
+      "SELECT available_at, waiting_for_daemon_id FROM wakeups WHERE run_id = 'run-1'",
+    );
+    expect(wakeup?.waiting_for_daemon_id).toBe(daemonId);
+    expect(wakeup?.available_at).toBe(ctx.now() + 60_000);
+    expect(runStatus(ctx, "run-1")).toBe("queued");
+    expect(ctx.sql.one("SELECT id FROM executions WHERE id = 'exec-2'")).toBeUndefined();
+
+    // Socket back: the waiting wakeup dispatches step 2.
+    ctx.fakes.sockets.setConnected(daemonId, generation);
+    await dispatcher.onConnected(ctx, daemonId, generation);
+    expect(executionRow(ctx, "exec-2").status).toBe("spawning");
+    expect(runStatus(ctx, "run-1")).toBe("running");
+    expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = 'run-1'")).toBeUndefined();
+  });
+
+  it("F3: run-deadline sweep times out an accepted run past deadline_at and comments exactly once", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId } = await openSession(ctx);
+    void daemonId;
+    const project = seedProject(ctx);
+    seedRun(ctx, project, {});
+    ctx.sql.run("UPDATE trigger_runs SET deadline_at = ? WHERE id = 'run-1'", ctx.now() - 1);
+
+    await dispatcher.runTimers(ctx);
+    const run = ctx.sql.one<{ status: string; error: string | null }>(
+      "SELECT status, error FROM trigger_runs WHERE id = 'run-1'",
+    );
+    expect(run).toEqual({ status: "timed_out", error: "run_timeout" });
+    expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = 'run-1'")).toBeUndefined();
+    const timeoutComments = () => githubComments(ctx).filter((b) => b.includes("run_timeout"));
+    expect(timeoutComments()).toHaveLength(1);
+    expect(timeoutComments()[0]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
+
+    await dispatcher.runTimers(ctx);
+    expect(timeoutComments()).toHaveLength(1);
+  });
+
+  it("F3: run-deadline sweep fails the live execution and releases its lease, keeping timed_out", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+
+    // Run deadline passes while the execution hard deadline is still ahead.
+    ctx.sql.run("UPDATE trigger_runs SET deadline_at = ? WHERE id = 'run-1'", ctx.now() - 1);
+    ctx.sql.run(
+      "UPDATE executions SET hard_deadline_at = ? WHERE id = 'exec-1'",
+      ctx.now() + 3_600_000,
+    );
+    await dispatcher.runTimers(ctx);
+
+    const run = ctx.sql.one<{ status: string; error: string | null }>(
+      "SELECT status, error FROM trigger_runs WHERE id = 'run-1'",
+    );
+    expect(run?.status).toBe("timed_out");
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("failed");
+    expect(exec.error).toBe("run_timeout");
+    // The sweep fails the execution (releasing the lease); the same timer
+    // pass's lease revocation then deletes the lease row.
+    expect(
+      ctx.fakes.github.calls.filter((c) => c.method === "revokeToken"),
+    ).toEqual([{ method: "revokeToken", args: ["test-installation-token"] }]);
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
+    ).toBeUndefined();
+    // Exactly one failure comment (the sweep's), not one per failure path.
+    expect(githubComments(ctx).filter((b) => b.includes("run_timeout"))).toHaveLength(1);
+  });
+
+  it("F7: concurrent dispatches for max_concurrent=1 produce exactly one dispatched and one queued", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, {
+      runId: "run-1",
+      steps: [{ stepId: "fix", executionId: "exec-1" }],
+      waitingForDaemonId: daemonId,
+    });
+    seedRun(ctx, project, {
+      runId: "run-2",
+      steps: [{ stepId: "fix", executionId: "exec-2" }],
+      createdOffsetMs: 1,
+      waitingForDaemonId: daemonId,
+    });
+
+    const outcomes = await Promise.all([
+      dispatcher.tryDispatch(ctx, "run-1"),
+      dispatcher.tryDispatch(ctx, "run-2"),
+    ]);
+    expect([...outcomes].sort()).toEqual(["dispatched", "queued"]);
+    const count = ctx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM executions");
+    expect(count?.n).toBe(1);
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "mintScopedToken")).toHaveLength(1);
+    expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(1);
+  });
+
+  it("F8: daemon dropping during mint aborts without a lease or send and revokes the minted token", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+
+    const fake = ctx.fakes.github;
+    const originalMint = fake.mintScopedToken.bind(fake);
+    fake.mintScopedToken = async (installationId, repos, permissions) => {
+      const minted = await originalMint(installationId, repos, permissions);
+      ctx.fakes.sockets.disconnect(daemonId);
+      return minted;
+    };
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("offline");
+    expect(fake.calls.filter((c) => c.method === "revokeToken")).toEqual([
+      { method: "revokeToken", args: ["test-installation-token"] },
+    ]);
+    expect(ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'")).toBeUndefined();
+    expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(0);
+    // The un-sent claim is rolled back so a retry can re-mint cleanly.
+    expect(ctx.sql.one("SELECT id FROM executions WHERE id = 'exec-1'")).toBeUndefined();
+    const step = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM step_runs WHERE run_id = 'run-1'",
+    );
+    expect(step?.status).toBe("pending");
+
+    // Socket back (mint no longer drops it): retry dispatches for real.
+    fake.mintScopedToken = originalMint;
+    ctx.fakes.sockets.setConnected(daemonId, generation);
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
+    ).toBeDefined();
+    expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(1);
+  });
+
+  it("F8: execution finishing during mint aborts as failed and revokes the minted token", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+
+    const fake = ctx.fakes.github;
+    const originalMint = fake.mintScopedToken.bind(fake);
+    fake.mintScopedToken = async (installationId, repos, permissions) => {
+      const minted = await originalMint(installationId, repos, permissions);
+      ctx.sql.run("UPDATE executions SET status = 'failed', error = 'raced' WHERE id = 'exec-1'");
+      return minted;
+    };
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("failed");
+    expect(fake.calls.filter((c) => c.method === "revokeToken")).toEqual([
+      { method: "revokeToken", args: ["test-installation-token"] },
+    ]);
+    expect(ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'")).toBeUndefined();
+    expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(0);
+  });
+
+  it("F9: agent events from another daemon are not applied to this daemon's execution", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    expect(executionRow(ctx, "exec-1").status).toBe("running");
+
+    // A second daemon (same agent id in its update) must not affect exec-1.
+    const otherId = await enrollDaemon(ctx);
+    const other = acceptSession(ctx, otherId, { sessionProtocol: "session-v1" });
+    ctx.fakes.sockets.setConnected(otherId, other.generation);
+    await sendServerInfo(ctx, otherId, other.generation);
+    await agentUpdate(ctx, otherId, other.generation, "agent-1", "error");
+    await agentUpdate(ctx, otherId, other.generation, "agent-1", "idle");
+
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("running");
+    expect(exec.idle_deadline_at).toBeNull();
+  });
+
+  it("F13: a legacy session is connected but not dispatchable (features unknown)", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const daemonId = await enrollDaemon(ctx);
+    const legacy = acceptSession(ctx, daemonId, { sessionProtocol: "legacy" });
+    expect(legacy.ready).toBe(true);
+    expect(legacy.helloFrame).toBeNull();
+    ctx.fakes.sockets.setConnected(daemonId, legacy.generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("offline");
+    expect(ctx.sql.one("SELECT id FROM executions")).toBeUndefined();
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "mintScopedToken")).toEqual([]);
   });
 });

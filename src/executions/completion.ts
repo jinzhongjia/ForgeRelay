@@ -10,8 +10,16 @@ import {
 //   token = HMAC-SHA256(completionSecret, executionId), base64url
 // Only sha256(token) (base64url) is stored in executions.completion_token_hash.
 
-export function deriveCompletionToken(secret: string, executionId: string): Promise<string> {
-  return hmacSha256Bytes(secret, executionId).then((bytes) => base64urlEncode(bytes));
+export async function deriveCompletionToken(
+  secret: string,
+  executionId: string,
+): Promise<string> {
+  // F2: an empty completion secret must never derive (or mint) tokens.
+  if (!secret) {
+    throw new Error("hub_secrets_unconfigured: completionSecret is empty");
+  }
+  const bytes = await hmacSha256Bytes(secret, executionId);
+  return base64urlEncode(bytes);
 }
 
 /** Upstream name. */
@@ -27,8 +35,12 @@ export const hashAgentExecutionCompletionToken = hashCompletionToken;
 export async function verifyCompletionToken(
   token: string,
   expectedHash: string,
+  secret?: string,
 ): Promise<boolean> {
-  if (token === "") return false;
+  if (token === "" || expectedHash === "") return false;
+  // F2: when a caller supplies the completion secret, an empty one refuses
+  // verification (fail closed) rather than accepting on a known-empty key.
+  if (secret !== undefined && !secret) return false;
   const actual = await hashCompletionToken(token);
   return timingSafeEqual(actual, expectedHash);
 }

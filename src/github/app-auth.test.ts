@@ -42,6 +42,7 @@ interface RecordedRequest {
   method: string;
   headers: Headers;
   body: unknown;
+  signal?: AbortSignal | null;
 }
 
 function makeFakeFetch(
@@ -56,6 +57,7 @@ function makeFakeFetch(
       method: init?.method ?? "GET",
       headers: new Headers(init?.headers),
       body: rawBody !== undefined ? (JSON.parse(rawBody) as unknown) : undefined,
+      signal: init?.signal ?? null,
     };
     recorded.push(request);
     return handler(request);
@@ -228,6 +230,46 @@ describe("InstallationTokens", () => {
     expect(recorded[0]?.headers.get("x-github-api-version")).toBe("2022-11-28");
     expect(recorded[0]?.headers.get("accept")).toBe("application/vnd.github+json");
     expect(recorded[0]?.headers.get("user-agent")).toBe("forge-relay");
+  });
+
+  it("every fetch carries a 10s AbortSignal timeout (F14)", async () => {
+    const recorded: RecordedRequest[] = [];
+    const fetchFn = makeFakeFetch(() => tokenResponse("ghs_timeout", NOW), recorded);
+    const tokens = new InstallationTokens({
+      appId: "12345",
+      privateKeyPem: keyPair.pem,
+      fetch: fetchFn,
+      now: () => NOW,
+    });
+    await tokens.get(5);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("concurrent get() calls share one in-flight mint (F20 single-flight)", async () => {
+    let mintCount = 0;
+    const recorded: RecordedRequest[] = [];
+    const fetchFn = makeFakeFetch(() => {
+      mintCount += 1;
+      const token = `ghs_flight_${mintCount}`;
+      return new Promise<Response>((resolve) => {
+        setTimeout(() => resolve(tokenResponse(token, NOW)), 25);
+      });
+    }, recorded);
+    const tokens = new InstallationTokens({
+      appId: "12345",
+      privateKeyPem: keyPair.pem,
+      fetch: fetchFn,
+      now: () => NOW,
+    });
+
+    const results = await Promise.all([tokens.get(99), tokens.get(99), tokens.get(99)]);
+    expect(results).toEqual(["ghs_flight_1", "ghs_flight_1", "ghs_flight_1"]);
+    expect(mintCount).toBe(1);
+
+    // And the minted token is cached for later callers.
+    await expect(tokens.get(99)).resolves.toBe("ghs_flight_1");
+    expect(mintCount).toBe(1);
   });
 
   it("surfaces non-2xx mint failures as GitHubApiError", async () => {

@@ -34,7 +34,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 1", () => {
+  it("migrate() is idempotent and records schema_version = 2 (v2 columns)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -43,7 +43,28 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("1");
+    expect(meta?.value).toBe("2");
+
+    // v2 additive columns (F10/F16): enrollment_tokens.permissions with the
+    // ["hub.execute"] default, daemons.idempotency_key nullable.
+    const tokenCols = sql
+      .all<{ name: string }>("PRAGMA table_info(enrollment_tokens)")
+      .map((row) => row.name);
+    expect(tokenCols).toContain("permissions");
+    const daemonCols = sql
+      .all<{ name: string }>("PRAGMA table_info(daemons)")
+      .map((row) => row.name);
+    expect(daemonCols).toContain("idempotency_key");
+    sql.run(
+      "INSERT INTO enrollment_tokens (id, verifier, expires_at, created_at) VALUES ('t1', 'v1', 9999999999999, 1000)",
+    );
+    const tokenRow = sql.one<{ permissions: string }>(
+      "SELECT permissions FROM enrollment_tokens WHERE id = 't1'",
+    );
+    expect(tokenRow?.permissions).toBe('["hub.execute"]');
+    // Re-migrating keeps existing rows intact.
+    migrate(sql);
+    expect(sql.one("SELECT id FROM enrollment_tokens WHERE id = 't1'")).toBeDefined();
 
     const tables = sql
       .all<{ name: string }>(

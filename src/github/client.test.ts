@@ -264,6 +264,7 @@ describe("delivery reconciliation", () => {
             delivered_at: at(20 * 60_000),
             redelivery: false,
             status_code: 0,
+            status: "failed",
             event: "pull_request",
           },
           {
@@ -272,6 +273,41 @@ describe("delivery reconciliation", () => {
             delivered_at: at(30 * 60_000),
             redelivery: false,
             status_code: 301,
+            event: "issues",
+          },
+          // F21: skipped — null status_code, 0 with a non-terminal status,
+          // 0 with no status string, and a missing status_code entirely.
+          {
+            id: 14,
+            guid: "guid-14",
+            delivered_at: at(35 * 60_000),
+            redelivery: false,
+            status_code: null,
+            status: "failed",
+            event: "issues",
+          },
+          {
+            id: 15,
+            guid: "guid-15",
+            delivered_at: at(40 * 60_000),
+            redelivery: false,
+            status_code: 0,
+            status: "pending",
+            event: "issues",
+          },
+          {
+            id: 16,
+            guid: "guid-16",
+            delivered_at: at(45 * 60_000),
+            redelivery: false,
+            status_code: 0,
+            event: "issues",
+          },
+          {
+            id: 17,
+            guid: "guid-17",
+            delivered_at: at(50 * 60_000),
+            redelivery: false,
             event: "issues",
           },
         ],
@@ -286,8 +322,10 @@ describe("delivery reconciliation", () => {
 
     const failed = await client.listFailedDeliveries(sinceMs);
 
-    // Included: 500, 0 (timeout) and 301 (not 2xx, per spec). Excluded: the 200,
-    // the redelivered 404 on page 2, and the pre-cutoff delivery on page 2.
+    // Included: 500, 0 with terminal status "failed", and 301 (not 2xx).
+    // Excluded: the 200, the redelivered 404 on page 2, the pre-cutoff
+    // delivery on page 2, and the F21 cases (null/missing status_code, and
+    // status_code 0 without a terminal status string).
     expect(failed.map((d) => d.id)).toEqual([11, 12, 13]);
     expect(failed[0]).toEqual({
       id: 11,
@@ -306,6 +344,38 @@ describe("delivery reconciliation", () => {
     // Deliveries use the app JWT.
     const auth = calls[0]?.headers.get("authorization") ?? "";
     expect(auth.slice("Bearer ".length).split(".")).toHaveLength(3);
+  });
+
+  it("listFailedDeliveries stops paginating after 10 pages (F14)", async () => {
+    const sinceMs = NOW - 60 * 60 * 1000;
+    const { fetchFn, recorded } = makeFetch((request) => {
+      const url = new URL(request.url);
+      const cursor = url.searchParams.get("cursor");
+      const page = cursor === null ? 1 : Number(cursor) + 1;
+      return Response.json(
+        [
+          {
+            id: page,
+            guid: `guid-page-${page}`,
+            delivered_at: new Date(NOW - page * 60_000).toISOString(),
+            redelivery: false,
+            status_code: 500,
+            event: "issues",
+          },
+        ],
+        {
+          headers: {
+            Link: `<https://api.github.com/app/hook/deliveries?cursor=${page}&per_page=100>; rel="next"`,
+          },
+        },
+      );
+    });
+    const client = makeClient(fetchFn);
+
+    const failed = await client.listFailedDeliveries(sinceMs);
+
+    expect(failed.map((d) => d.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(requestsTo(recorded, "/app/hook/deliveries")).toHaveLength(10);
   });
 
   it("redeliver posts to the delivery attempts endpoint with the app JWT", async () => {

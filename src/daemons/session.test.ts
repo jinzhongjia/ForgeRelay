@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
 import { createEnrollmentToken, getDaemonById, handleEnroll } from "./enrollment";
-import { acceptSession, closeSession, getDaemonFeatures, handleFrame } from "./session";
+import {
+  acceptSession,
+  closeSession,
+  getDaemonFeatures,
+  getDaemonSessionProtocol,
+  handleFrame,
+  markSessionReady,
+} from "./session";
 import { sendRpc } from "./rpc";
 import { base64urlEncode, sha256Bytes } from "../security/crypto";
 
@@ -51,7 +58,10 @@ describe("daemon sessions", () => {
 
     const first = acceptSession(ctx, daemonId);
     expect(first.generation).toBe(1);
-    expect(JSON.parse(first.helloFrame)).toEqual({
+    expect(first.sessionProtocol).toBe("session-v1");
+    expect(first.ready).toBe(false);
+    expect(first.helloFrame).not.toBeNull();
+    expect(JSON.parse(first.helloFrame as string)).toEqual({
       type: "hello",
       clientId: `hub:${daemonId}`,
       clientType: "hub",
@@ -85,6 +95,50 @@ describe("daemon sessions", () => {
     );
     expect(after?.status).toBe("lost");
     expect(getDaemonById(ctx, daemonId)?.generation).toBe(2);
+  });
+
+  it("legacy sessions are ready immediately: no hello, connected=1, protocol stored, features unknown (F13)", async () => {
+    const ctx = makeTestContext();
+    const daemonId = await makeDaemon(ctx);
+
+    const legacy = acceptSession(ctx, daemonId, { sessionProtocol: "legacy" });
+    expect(legacy.generation).toBe(1);
+    expect(legacy.sessionProtocol).toBe("legacy");
+    expect(legacy.ready).toBe(true);
+    expect(legacy.helloFrame).toBeNull();
+    const daemon = getDaemonById(ctx, daemonId);
+    expect(daemon?.connected).toBe(true);
+    expect(getDaemonSessionProtocol(ctx, daemonId)).toBe("legacy");
+    // No server_info on a legacy session -> features unknown -> the panel
+    // (features data) shows a daemon that cannot run Hub agents.
+    expect(getDaemonFeatures(ctx, daemonId)).toBeNull();
+
+    // markSessionReady fires the connected handler (dispatch stays gated
+    // off in the real dispatcher because features are unknown).
+    ctx.fakes.sockets.setConnected(daemonId, legacy.generation);
+    await markSessionReady(ctx, daemonId, legacy.generation);
+    expect(ctx.fakes.dispatcher.calls).toContainEqual({
+      method: "onConnected",
+      args: [daemonId, legacy.generation],
+    });
+  });
+
+  it("session-v1 is not ready until server_info; a new accept clears stale features (F13)", async () => {
+    const ctx = makeTestContext();
+    const daemonId = await makeDaemon(ctx);
+    const first = acceptSession(ctx, daemonId, { sessionProtocol: "session-v1" });
+    expect(getDaemonById(ctx, daemonId)?.connected).toBe(false);
+    expect(getDaemonSessionProtocol(ctx, daemonId)).toBe("session-v1");
+    ctx.fakes.sockets.setConnected(daemonId, first.generation);
+    await handleFrame(ctx, daemonId, first.generation, serverInfoFrame());
+    expect(getDaemonFeatures(ctx, daemonId)).toMatchObject({ hubAgentRpc: true });
+
+    // Reconnecting clears the previous session's features until the new
+    // server_info arrives.
+    const second = acceptSession(ctx, daemonId, { sessionProtocol: "session-v1" });
+    expect(second.generation).toBe(first.generation + 1);
+    expect(getDaemonFeatures(ctx, daemonId)).toBeNull();
+    expect(getDaemonById(ctx, daemonId)?.connected).toBe(false);
   });
 
   it("server_info with matching permissions marks connected, records features, calls onConnected", async () => {

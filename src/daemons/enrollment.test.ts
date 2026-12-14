@@ -9,7 +9,7 @@ import {
   handleEnroll,
 } from "./enrollment";
 import { base64urlEncode, sha256Bytes } from "../security/crypto";
-import { revokeDaemon } from "./admin";
+import { revokeDaemon, setDaemonExecute } from "./admin";
 
 async function upstreamVerifier(credential: string): Promise<string> {
   return base64urlEncode(await sha256Bytes(credential));
@@ -195,7 +195,7 @@ describe("enrollment", () => {
     expect(plain?.id).toBe(daemonId);
   });
 
-  it("PATCH updates permissions for the authenticated daemon only", async () => {
+  it("PATCH updates permissions for the authenticated daemon only (removals only, F10)", async () => {
     const ctx = makeTestContext();
     const { daemonId } = await enrollOk(ctx, "daemon-secret-1");
     const url = `https://hub.test/api/daemons/${daemonId}`;
@@ -208,7 +208,9 @@ describe("enrollment", () => {
       }),
     );
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ permissions: ["hub.execute", "extra.perm"] });
+    // F10: PATCH may only remove — "extra.perm" was never granted, so it is
+    // intersected away instead of being added.
+    expect(await ok.json()).toEqual({ permissions: ["hub.execute"] });
 
     const bad = await handleDaemonPatch(
       ctx,
@@ -262,5 +264,151 @@ describe("enrollment", () => {
       "SELECT actor, action FROM audit_log WHERE action = 'daemon.revoke' ORDER BY id DESC LIMIT 1",
     );
     expect(audit).toEqual({ actor: "panel", action: "daemon.revoke" });
+  });
+
+  it("F1: the submitted verifier itself never works as a bearer credential", async () => {
+    const ctx = makeTestContext();
+    const { daemonId } = await enrollOk(ctx, "daemon-secret-1");
+    const verifierAsBearer = await authenticateDaemon(
+      ctx,
+      new Headers({
+        authorization: `Bearer ${await upstreamVerifier("daemon-secret-1")}`,
+        "x-paseo-daemon-id": daemonId,
+      }),
+    );
+    expect(verifierAsBearer).toBeNull();
+    const rawCredential = await authenticateDaemon(
+      ctx,
+      new Headers({
+        authorization: "Bearer daemon-secret-1",
+        "x-paseo-daemon-id": daemonId,
+      }),
+    );
+    expect(rawCredential?.id).toBe(daemonId);
+  });
+
+  it("F1: enrollment rejects the non-upstream raw credential field", async () => {
+    const ctx = makeTestContext();
+    const { token } = await createEnrollmentToken(ctx);
+    const body = await enrollBody(ctx, "daemon-secret-1", {
+      credentialVerifier: undefined,
+      credential: "daemon-secret-1",
+    });
+    const response = await handleEnroll(ctx, enrollRequest(token, body));
+    expect(response.status).toBe(400);
+    expect(ctx.sql.one("SELECT id FROM daemons")).toBeUndefined();
+  });
+
+  it("F2: empty pepper refuses enrollment with 503 and token creation", async () => {
+    const ctx = makeTestContext();
+    ctx.secrets.pepper = "";
+    await expect(createEnrollmentToken(ctx)).rejects.toThrow(/hub_secrets_unconfigured/);
+    await expect(credentialVerifierFor(ctx, "anything")).rejects.toThrow(/pepper/);
+
+    const body = {
+      daemonId: ctx.uuid(),
+      idempotencyKey: ctx.uuid(),
+      serverId: ctx.uuid(),
+      credentialVerifier: await upstreamVerifier("daemon-secret-1"),
+      permissions: ["hub.execute"],
+    };
+    const response = await handleEnroll(ctx, enrollRequest("some-token", body));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "hub_secrets_unconfigured" });
+    expect(ctx.sql.one("SELECT id FROM daemons")).toBeUndefined();
+  });
+
+  it("F10: enrollment grants only the intersection with the token-approved set", async () => {
+    const ctx = makeTestContext();
+    // Panel approved nothing on this pairing code.
+    const { token } = await createEnrollmentToken(ctx, { permissions: [] });
+    const tokenRow = ctx.sql.one<{ permissions: string }>(
+      "SELECT permissions FROM enrollment_tokens",
+    );
+    expect(tokenRow?.permissions).toBe("[]");
+    const body = await enrollBody(ctx, "daemon-secret-1");
+    const response = await handleEnroll(ctx, enrollRequest(token, body));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ permissions: [] });
+    const row = ctx.sql.one<DaemonDbRow>("SELECT * FROM daemons WHERE id = ?", body.daemonId);
+    expect(JSON.parse(row?.permissions ?? "null") as unknown).toEqual([]);
+  });
+
+  it("F10: PATCH cannot re-add hub.execute; only the panel (setDaemonExecute) can", async () => {
+    const ctx = makeTestContext();
+    const { daemonId } = await enrollOk(ctx, "daemon-secret-1");
+    const url = `https://hub.test/api/daemons/${daemonId}`;
+    const headers = {
+      authorization: "Bearer daemon-secret-1",
+      "content-type": "application/json",
+    };
+    const remove = await handleDaemonPatch(
+      ctx,
+      new Request(url, { method: "PATCH", headers, body: JSON.stringify({ permissions: [] }) }),
+    );
+    expect(remove.status).toBe(200);
+    expect(await remove.json()).toEqual({ permissions: [] });
+
+    const reAdd = await handleDaemonPatch(
+      ctx,
+      new Request(url, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ permissions: ["hub.execute"] }),
+      }),
+    );
+    expect(reAdd.status).toBe(200);
+    expect(await reAdd.json()).toEqual({ permissions: [] });
+
+    const restored = setDaemonExecute(ctx, daemonId, true, "panel");
+    expect(restored?.permissions).toEqual(["hub.execute"]);
+  });
+
+  it("F16: replay requires the stored idempotency key and an active daemon", async () => {
+    const ctx = makeTestContext();
+    const { token } = await createEnrollmentToken(ctx);
+    const body = await enrollBody(ctx, "daemon-secret-1");
+    expect((await handleEnroll(ctx, enrollRequest(token, body))).status).toBe(200);
+    const row = ctx.sql.one<{ idempotency_key: string | null }>(
+      "SELECT idempotency_key FROM daemons WHERE id = ?",
+      body.daemonId,
+    );
+    expect(row?.idempotency_key).toBe(body.idempotencyKey);
+
+    // Same everything: replay succeeds.
+    expect((await handleEnroll(ctx, enrollRequest(token, body))).status).toBe(200);
+    // Different idempotency key: no replay (token already consumed) => 401.
+    const otherKey = { ...body, idempotencyKey: ctx.uuid() };
+    expect((await handleEnroll(ctx, enrollRequest(token, otherKey))).status).toBe(401);
+
+    // After revocation the same replay is refused (status must be active).
+    revokeDaemon(ctx, body.daemonId, "panel");
+    expect((await handleEnroll(ctx, enrollRequest(token, body))).status).toBe(401);
+  });
+
+  it("F11: enroll and PATCH reject bodies over 64 KiB with 413", async () => {
+    const ctx = makeTestContext();
+    const { token } = await createEnrollmentToken(ctx);
+    const huge = JSON.stringify({ pad: "x".repeat(70 * 1024) });
+    const enrollResponse = await handleEnroll(
+      ctx,
+      new Request("https://hub.test/api/daemons/enroll", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: huge,
+      }),
+    );
+    expect(enrollResponse.status).toBe(413);
+
+    const { daemonId } = await enrollOk(ctx, "daemon-secret-1");
+    const patchResponse = await handleDaemonPatch(
+      ctx,
+      new Request(`https://hub.test/api/daemons/${daemonId}`, {
+        method: "PATCH",
+        headers: { authorization: "Bearer daemon-secret-1", "content-type": "application/json" },
+        body: huge,
+      }),
+    );
+    expect(patchResponse.status).toBe(413);
   });
 });

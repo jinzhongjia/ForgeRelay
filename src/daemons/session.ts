@@ -10,11 +10,14 @@ import {
 // WebSocket session semantics (plan §5) ported from upstream
 // `.reference/hub/src/daemons/registry.ts`:
 //   accept()          -> generation bump, previous pending RPCs lost, hello
+//                        (session-v1 only; legacy is ready immediately)
 //   receive()         -> stale generation ignored, bad JSON closes 4400
 //   acceptServerInfo()-> permissions must match enrollment else close 4403
 // Generation and connection state live in the daemons row (survives DO
 // eviction); agent-RPC features from server_info are kept in meta, keyed
-// `daemon_features:{daemonId}`, since the daemons table has no column.
+// `daemon_features:{daemonId}`, and the negotiated session protocol in
+// `daemon_session_protocol:{daemonId}`, since the daemons table has no
+// columns for them.
 
 export interface DaemonFeatures {
   hubAgentRpc: boolean;
@@ -75,29 +78,85 @@ export function recordDaemonFeatures(
   );
 }
 
+/**
+ * Session protocol negotiated at upgrade (upstream registry.ts
+ * DaemonSessionProtocol): "session-v1" when the daemon offers
+ * `x-paseo-session-protocol: 1`, otherwise "legacy".
+ */
+export type DaemonSessionProtocol = "legacy" | "session-v1";
+
+export function daemonSessionProtocolMetaKey(daemonId: string): string {
+  return `daemon_session_protocol:${daemonId}`;
+}
+
+/** Persisted protocol for the daemon's current session (meta; the daemons table has no column). */
+export function getDaemonSessionProtocol(
+  ctx: HubContext,
+  daemonId: string,
+): DaemonSessionProtocol | null {
+  const row = ctx.sql.one<{ value: string | null }>(
+    "SELECT value FROM meta WHERE key = ?",
+    daemonSessionProtocolMetaKey(daemonId),
+  );
+  return row?.value === "legacy" || row?.value === "session-v1" ? row.value : null;
+}
+
+export function recordDaemonSessionProtocol(
+  ctx: HubContext,
+  daemonId: string,
+  protocol: DaemonSessionProtocol,
+): void {
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    daemonSessionProtocolMetaKey(daemonId),
+    protocol,
+  );
+}
+
 export interface AcceptedSession {
   generation: number;
-  helloFrame: string;
+  /** Exact upstream hello frame for session-v1; null for legacy (no hello is sent). */
+  helloFrame: string | null;
+  sessionProtocol: DaemonSessionProtocol;
+  /** True when the session is ready immediately (legacy); session-v1 waits for server_info. */
+  ready: boolean;
+}
+
+export interface AcceptSessionOptions {
+  sessionProtocol?: DaemonSessionProtocol;
 }
 
 /**
  * Accept a new socket session for a daemon: bump daemons.generation,
- * mark the previous generation's sent RPCs 'lost', and build the exact
+ * mark the previous generation's sent RPCs 'lost', clear the previous
+ * session's agent-RPC features (a legacy session's features are unknown,
+ * so it is not dispatchable), and — for session-v1 — build the exact
  * upstream `hello` frame for the caller to send on the socket.
+ *
+ * Legacy sessions (no `x-paseo-session-protocol: 1` offer) are ready
+ * immediately (upstream registry accept -> markReady): connected is set
+ * right away and no hello is sent. The caller must still invoke
+ * {@link markSessionReady} after the socket is attached so connected
+ * handlers (dispatch/resubscribe) run against the live socket.
+ * session-v1 sessions become ready only when server_info is accepted.
  */
 export function acceptSession(
   ctx: HubContext,
   daemon: DaemonRecord | string,
+  options?: AcceptSessionOptions,
 ): AcceptedSession {
   const daemonId = typeof daemon === "string" ? daemon : daemon.id;
+  const sessionProtocol: DaemonSessionProtocol = options?.sessionProtocol ?? "session-v1";
+  const ready = sessionProtocol === "legacy";
   const outcome = ctx.sql.transaction(() => {
     const row = getDaemonRow(ctx, daemonId);
     if (row === undefined) throw new Error(`daemon not found: ${daemonId}`);
     if (row.status !== "active") throw new Error(`daemon not active: ${daemonId}`);
     const generation = row.generation + 1;
     ctx.sql.run(
-      "UPDATE daemons SET generation = ?, connected = 0, last_seen_at = ? WHERE id = ?",
+      "UPDATE daemons SET generation = ?, connected = ?, last_seen_at = ? WHERE id = ?",
       generation,
+      ready ? 1 : 0,
       ctx.now(),
       daemonId,
     );
@@ -105,20 +164,58 @@ export function acceptSession(
       "UPDATE pending_rpcs SET status = 'lost' WHERE daemon_id = ? AND status = 'sent'",
       daemonId,
     );
+    // Features belong to a session: a fresh session starts unknown until
+    // server_info records them (legacy sessions never do, upstream
+    // DaemonAgents.supported=false until server_info).
+    ctx.sql.run("DELETE FROM meta WHERE key = ?", daemonFeaturesMetaKey(daemonId));
+    recordDaemonSessionProtocol(ctx, daemonId, sessionProtocol);
     return generation;
   });
-  const helloFrame = JSON.stringify({
-    type: "hello",
-    clientId: `hub:${daemonId}`,
-    clientType: "hub",
-    capabilities: {
-      all_providers: true,
-      selective_agent_timeline: true,
-      background_agents: true,
-    },
-    protocolVersion: 1,
-  });
-  return { generation: outcome, helloFrame };
+  const helloFrame =
+    sessionProtocol === "session-v1"
+      ? JSON.stringify({
+          type: "hello",
+          clientId: `hub:${daemonId}`,
+          clientType: "hub",
+          capabilities: {
+            all_providers: true,
+            selective_agent_timeline: true,
+            background_agents: true,
+          },
+          protocolVersion: 1,
+        })
+      : null;
+  return { generation: outcome, helloFrame, sessionProtocol, ready };
+}
+
+/**
+ * Mark a legacy session ready (upstream markReady): the daemon row is
+ * already connected=1 from acceptSession; this fires the connected
+ * handlers so waiting work is considered against the live socket. The
+ * DO calls this right after attaching the socket; a legacy daemon has
+ * no recorded features, so dispatch stays gated off (not dispatchable)
+ * until/unless a server_info arrives.
+ */
+export async function markSessionReady(
+  ctx: HubContext,
+  daemonId: string,
+  generation: number,
+): Promise<void> {
+  const row = getDaemonRow(ctx, daemonId);
+  if (row === undefined || row.generation !== generation) return;
+  ctx.sql.run(
+    "UPDATE daemons SET connected = 1, last_seen_at = ? WHERE id = ?",
+    ctx.now(),
+    daemonId,
+  );
+  try {
+    await ctx.dispatcher.onConnected(ctx, daemonId, generation);
+  } catch (error) {
+    ctx.log("error", "daemon.connected.handler_failed", {
+      daemonId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** Alias. */

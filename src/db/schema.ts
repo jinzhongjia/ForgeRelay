@@ -1,8 +1,12 @@
 import type { Sql } from "./sql";
 
 // Schema v1 — every table from implementation plan §3 / design §5.
+// Schema v2 (additive, ALTER TABLE only): enrollment_tokens.permissions
+// (panel-approved permission set for a pairing code) and
+// daemons.idempotency_key (enrollment replay key, F16).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
-// migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere.
+// migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
+// and v2 columns are added only when PRAGMA shows them missing.
 
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -212,10 +216,38 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+/** Column names of a table via PRAGMA (empty when the table is absent). */
+function columnNames(sql: Sql, table: string): Set<string> {
+  const rows = sql.all<{ name: string }>(`PRAGMA table_info(${table})`);
+  return new Set(rows.map((row) => row.name));
+}
+
+/**
+ * v2 migration (additive only, idempotent): pairing-code approved
+ * permissions + daemon enrollment idempotency key. Existing enrollment
+ * tokens gain the default ["hub.execute"] permission set; existing daemons
+ * gain a NULL idempotency key (they can never replay, F16). The unique
+ * index tolerates any number of NULLs (SQLite semantics).
+ */
+function migrateV2(sql: Sql): void {
+  if (!columnNames(sql, "enrollment_tokens").has("permissions")) {
+    sql.run(
+      "ALTER TABLE enrollment_tokens ADD COLUMN permissions TEXT NOT NULL DEFAULT '[\"hub.execute\"]'",
+    );
+  }
+  if (!columnNames(sql, "daemons").has("idempotency_key")) {
+    sql.run("ALTER TABLE daemons ADD COLUMN idempotency_key TEXT");
+  }
+  sql.script(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_daemons_idempotency_key ON daemons(idempotency_key);",
+  );
+}
 
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
+  migrateV2(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

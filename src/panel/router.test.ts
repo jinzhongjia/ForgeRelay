@@ -69,6 +69,7 @@ interface FakeServices extends PanelServices {
     replayReceipt: string[];
     simulate: Array<{ eventName: string; payload: unknown; yaml?: string; callAi: boolean }>;
     enrollCount: number;
+    enrollPermissions: Array<string[] | undefined>;
     syncGitHub: number;
     setRepositoryEnabled: Array<[number, number, boolean, string]>;
   };
@@ -85,6 +86,7 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     replayReceipt: [],
     simulate: [],
     enrollCount: 0,
+    enrollPermissions: [],
     syncGitHub: 0,
     setRepositoryEnabled: [],
   };
@@ -96,8 +98,9 @@ function makeFakeServices(ctx: TestContext): FakeServices {
       matched: true,
       perTrigger: [{ trigger: "fix", matched: true, reason: "pattern ok" }],
     },
-    async createEnrollmentToken() {
+    async createEnrollmentToken(options?: { permissions?: string[] }) {
       calls.enrollCount += 1;
+      calls.enrollPermissions.push(options?.permissions);
       return { token: "enroll-token-123", expiresAt: ctx.now() + 600_000 };
     },
     async revokeDaemon(daemonId, actor) {
@@ -766,6 +769,31 @@ describe("device & receipt actions", () => {
     expect(body).toContain("paseo hub connect https://hub.test --enroll enroll-token-123");
     expect(body.split("enroll-token-123")).toHaveLength(2);
     expect(services.calls.enrollCount).toBe(1);
+    // A form submission without the checkbox field approves no permissions.
+    expect(services.calls.enrollPermissions).toEqual([[]]);
+  });
+
+  it("F10: devices page checkbox (default checked) approves hub.execute on the pairing code", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+
+    const page = await panel(get("/panel/devices"), deps);
+    const pageBody = await page.text();
+    expect(pageBody).toContain('name="hub_execute"');
+    expect(pageBody).toContain("checked");
+
+    // Browser submission with the box checked sends hub_execute=hub.execute.
+    const checked = await panel(
+      postForm("/panel/devices/enroll", { hub_execute: "hub.execute" }),
+      deps,
+    );
+    expect(checked.status).toBe(200);
+    expect(services.calls.enrollPermissions).toEqual([["hub.execute"]]);
+
+    // Explicitly disabled values approve nothing.
+    await panel(postForm("/panel/devices/enroll", { hub_execute: "0" }), deps);
+    expect(services.calls.enrollPermissions).toEqual([["hub.execute"], []]);
   });
 
   it("cancels a queued run from the device queue and replays a receipt", async () => {

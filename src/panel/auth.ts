@@ -166,10 +166,12 @@ export async function verifyAccessJwt(
     const nowMs = resolveNow(options.now);
     const nowSeconds = Math.floor(nowMs / 1000);
 
-    const expectedAud = options.aud ?? options.ACCESS_AUD ?? options.audience;
-    if (expectedAud !== undefined && expectedAud !== "") {
-      if (!audContains(payload.aud, expectedAud)) return null;
-    }
+    // F12: an empty expected audience is a misconfiguration — fail closed
+    // (the dev bypass above is the only exception). ACCESS_TEAM_DOMAIN is
+    // likewise required and already returns null when empty below.
+    const expectedAud = options.aud ?? options.ACCESS_AUD ?? options.audience ?? "";
+    if (expectedAud === "") return null;
+    if (!audContains(payload.aud, expectedAud)) return null;
 
     if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return null;
     if (payload.exp < nowSeconds - CLOCK_SKEW_SECONDS) return null;

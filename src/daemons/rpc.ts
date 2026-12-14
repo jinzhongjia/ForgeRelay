@@ -8,6 +8,7 @@ import {
 import {
   failExecution,
   getExecution,
+  handleAgentSnapshot,
   isTerminalExecutionStatus,
   type ExecutionRecord,
 } from "../executions/lifecycle";
@@ -208,8 +209,33 @@ async function leaseTokenFor(ctx: HubContext, executionId: string): Promise<stri
 
 const AGENT_TITLE_MAX_CHARS = 100;
 
+/**
+ * Upstream agent title is static (lifecycle.ts EXECUTION_AGENT_TITLE):
+ * the workspace carries the identity via workspace.title.set (F18).
+ */
+export const EXECUTION_AGENT_TITLE = "Hub agent";
+
 function clampTitle(title: string): string {
   return title.slice(0, AGENT_TITLE_MAX_CHARS).trim();
+}
+
+/**
+ * Workspace title ported from upstream executionWorkspaceTitle: the
+ * authored step title when present, otherwise
+ * `Hub · <triggerName> · <executionId prefix>`, clamped to the daemon
+ * title limit.
+ */
+export function executionWorkspaceTitle(
+  intent: { title?: unknown; triggerName?: unknown },
+  executionId: string,
+): string {
+  const authored = typeof intent.title === "string" ? intent.title.trim() : "";
+  const trigger =
+    typeof intent.triggerName === "string" && intent.triggerName.trim() !== ""
+      ? intent.triggerName.trim()
+      : "hub";
+  const title = authored.length > 0 ? authored : `Hub · ${trigger} · ${executionId.slice(0, 8)}`;
+  return clampTitle(title);
 }
 
 /**
@@ -242,11 +268,10 @@ export async function sendCreateAgentRequest(
   };
   const config: Record<string, unknown> = {
     provider,
-    title: clampTitle(
-      typeof intent.title === "string" && intent.title.trim() !== ""
-        ? intent.title
-        : "Hub agent",
-    ),
+    // F18: upstream agent title is the static EXECUTION_AGENT_TITLE; the
+    // authored title goes to the workspace via workspace.title.set after
+    // creation (sendWorkspaceTitle).
+    title: EXECUTION_AGENT_TITLE,
     cwd: typeof intent.cwd === "string" ? intent.cwd : "",
   };
   if (typeof agent["model"] === "string") config["model"] = agent["model"];
@@ -357,7 +382,7 @@ export function sendAgentPrompt(
     }
   }
   const text = withHubToolInstructions(prompt, repo, itemNumber);
-  return sendRpc(
+  const requestId = sendRpc(
     ctx,
     execution.daemonId,
     "send_agent_message",
@@ -370,10 +395,254 @@ export function sendAgentPrompt(
     },
     executionId,
   );
+  if (requestId !== null) {
+    updateIntent(ctx, executionId, { _promptSent: true });
+  }
+  return requestId;
 }
 
 /** Alias. */
 export const sendPromptMessage = sendAgentPrompt;
+
+// ---------------------------------------------------------------------------
+// Watch / subscribe state machine (F4), ported from upstream
+// DaemonAgents.watch (.reference/hub/src/daemons/agents/index.ts) and the
+// recovery resubscribe (lifecycle.ts subscribeRecoveredExecution). Every
+// step is a persisted pending_rpc: the prompt is sent only after the
+// subscription RPCs have been answered, and the sequence resumes from
+// pending_rpcs + launch_intent flags after DO eviction or a reconnect.
+//   1. fetch_agents_request {includeBackground:true,
+//        subscribe:{subscriptionId:"hub-continuation"}} — once per session
+//   2. agent.timeline.set_subscription.request
+//        {agentIds:[all live agent ids on this daemon]} — once per session
+//   3. fetch_agent_request {agentId} — snapshot fed to the lifecycle as a
+//      snapshot (attached only; pre-prompt state is ignored there)
+//   4. send_agent_message_request (the prompt), unless already sent/acked
+// ---------------------------------------------------------------------------
+
+function updateIntent(
+  ctx: HubContext,
+  executionId: string,
+  flags: Record<string, unknown>,
+): void {
+  const execution = getExecution(ctx, executionId);
+  if (execution === undefined) return;
+  const changed = Object.entries(flags).some(
+    ([key, value]) => execution.launchIntent[key] !== value,
+  );
+  if (!changed) return;
+  const merged = { ...execution.launchIntent, ...flags };
+  ctx.sql.run("UPDATE executions SET launch_intent = ? WHERE id = ?", JSON.stringify(merged), executionId);
+}
+
+function watchMetaKey(daemonId: string, generation: number, kind: string): string {
+  return `daemon_${kind}:${daemonId}:${generation}`;
+}
+
+function watchMetaDone(ctx: HubContext, daemonId: string, generation: number, kind: string): boolean {
+  const row = ctx.sql.one<{ value: string | null }>(
+    "SELECT value FROM meta WHERE key = ?",
+    watchMetaKey(daemonId, generation, kind),
+  );
+  return row?.value === "1";
+}
+
+function markWatchMetaDone(ctx: HubContext, daemonId: string, generation: number, kind: string): void {
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+    watchMetaKey(daemonId, generation, kind),
+  );
+}
+
+function watchRpcInFlight(
+  ctx: HubContext,
+  daemonId: string,
+  generation: number,
+  kind: string,
+  exceptExecutionId?: string,
+): boolean {
+  const row =
+    exceptExecutionId === undefined
+      ? ctx.sql.one<{ request_id: string }>(
+          "SELECT request_id FROM pending_rpcs WHERE daemon_id = ? AND generation = ? AND kind = ? AND status = 'sent' LIMIT 1",
+          daemonId,
+          generation,
+          kind,
+        )
+      : ctx.sql.one<{ request_id: string }>(
+          "SELECT request_id FROM pending_rpcs WHERE daemon_id = ? AND generation = ? AND kind = ? AND status = 'sent' AND (execution_id IS NULL OR execution_id != ?) LIMIT 1",
+          daemonId,
+          generation,
+          kind,
+          exceptExecutionId,
+        );
+  return row !== undefined;
+}
+
+function liveExecutionsWithAgent(ctx: HubContext, daemonId: string): ExecutionRecord[] {
+  const rows = ctx.sql.all<{ id: string }>(
+    "SELECT id FROM executions WHERE daemon_id = ? AND agent_id IS NOT NULL " +
+      "AND status IN ('pending', 'spawning', 'running') ORDER BY created_at ASC, id ASC",
+    daemonId,
+  );
+  const executions: ExecutionRecord[] = [];
+  for (const row of rows) {
+    const execution = getExecution(ctx, row.id);
+    if (execution !== undefined && execution.agentId !== null) executions.push(execution);
+  }
+  return executions;
+}
+
+function liveAgentIds(ctx: HubContext, daemonId: string): string[] {
+  return liveExecutionsWithAgent(ctx, daemonId).map((execution) => execution.agentId as string);
+}
+
+async function promptDecision(ctx: HubContext, execution: ExecutionRecord): Promise<void> {
+  if (isTerminalExecutionStatus(execution.status)) return;
+  if (execution.launchIntent._promptSent !== true) {
+    sendAgentPrompt(ctx, execution.id);
+    return;
+  }
+  // Prompt was sent on an earlier connection but never acked (its RPC was
+  // lost): resend under the same messageId once the watch completes.
+  if (execution.status === "spawning") {
+    const sent = ctx.sql.one<{ request_id: string }>(
+      "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'send_agent_message' AND status = 'sent' LIMIT 1",
+      execution.id,
+    );
+    const answered = ctx.sql.one<{ request_id: string }>(
+      "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'send_agent_message' AND status = 'answered' LIMIT 1",
+      execution.id,
+    );
+    if (sent === undefined && answered === undefined) {
+      sendAgentPrompt(ctx, execution.id);
+    }
+  }
+}
+
+/**
+ * Advance the watch sequence for one execution by one persisted RPC step.
+ * Safe to call repeatedly (timeout resends, reconnects, eviction
+ * recovery): in-flight steps are detected from pending_rpcs and the
+ * once-per-session steps from meta flags keyed by generation.
+ */
+export async function continueWatch(ctx: HubContext, executionId: string): Promise<void> {
+  const execution = getExecution(ctx, executionId);
+  if (execution === undefined || isTerminalExecutionStatus(execution.status)) return;
+  if (execution.agentId === null) return;
+  const daemonId = execution.daemonId;
+  const generation = generationFor(ctx, daemonId);
+
+  if (execution.launchIntent._watchGen === generation) {
+    await promptDecision(ctx, execution);
+    return;
+  }
+  const inFlight = ctx.sql.one<{ request_id: string }>(
+    "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind IN ('fetch_agents', 'timeline_subscription', 'fetch_agent') AND status = 'sent' LIMIT 1",
+    executionId,
+  );
+  if (inFlight !== undefined) return;
+
+  if (!watchMetaDone(ctx, daemonId, generation, "observe")) {
+    // Once per session: another execution's in-flight fetch_agents defers
+    // this one; its answer continues every awaiting execution.
+    if (watchRpcInFlight(ctx, daemonId, generation, "fetch_agents")) return;
+    updateIntent(ctx, executionId, { _watchPhase: "fetch_agents" });
+    sendRpc(
+      ctx,
+      daemonId,
+      "fetch_agents",
+      {
+        type: "fetch_agents_request",
+        includeBackground: true,
+        subscribe: { subscriptionId: "hub-continuation" },
+      },
+      executionId,
+    );
+    return;
+  }
+
+  if (!watchMetaDone(ctx, daemonId, generation, "timeline")) {
+    if (watchRpcInFlight(ctx, daemonId, generation, "timeline_subscription")) return;
+    updateIntent(ctx, executionId, { _watchPhase: "timeline" });
+    sendRpc(
+      ctx,
+      daemonId,
+      "timeline_subscription",
+      {
+        type: "agent.timeline.set_subscription.request",
+        agentIds: liveAgentIds(ctx, daemonId),
+      },
+      executionId,
+    );
+    return;
+  }
+
+  updateIntent(ctx, executionId, { _watchPhase: "fetch_agent" });
+  sendRpc(
+    ctx,
+    daemonId,
+    "fetch_agent",
+    { type: "fetch_agent_request", agentId: execution.agentId },
+    executionId,
+  );
+}
+
+/**
+ * Mark the watch's fetch_agent step complete for the current generation
+ * and make the prompt decision (send the prompt iff it was never sent, or
+ * resend it when its earlier RPC was lost before the ack).
+ */
+export async function completeWatchFetch(ctx: HubContext, executionId: string): Promise<void> {
+  const execution = getExecution(ctx, executionId);
+  if (execution === undefined || isTerminalExecutionStatus(execution.status)) return;
+  updateIntent(ctx, executionId, {
+    _watchGen: generationFor(ctx, execution.daemonId),
+    _watchPhase: "done",
+  });
+  const current = getExecution(ctx, executionId) ?? execution;
+  await promptDecision(ctx, current);
+}
+
+/** Continue the watch sequence for every live execution on a daemon. */
+export async function continueAwaitingWatch(ctx: HubContext, daemonId: string): Promise<void> {
+  const generation = generationFor(ctx, daemonId);
+  for (const execution of liveExecutionsWithAgent(ctx, daemonId)) {
+    if (execution.launchIntent._watchGen === generation) continue;
+    await continueWatch(ctx, execution.id);
+  }
+}
+
+/**
+ * Re-subscribe for all live executions on a daemon (recovery resubscribe
+ * on every reconnect / server_info acceptance).
+ */
+export async function resubscribeLiveExecutions(ctx: HubContext, daemonId: string): Promise<void> {
+  for (const execution of liveExecutionsWithAgent(ctx, daemonId)) {
+    await continueWatch(ctx, execution.id);
+  }
+}
+
+/**
+ * F18: title the workspace after creation (upstream
+ * DaemonAgents.titleWorkspace). Persisted RPC; failure is ignored by the
+ * generic resolveRpc path (logged, no state change).
+ */
+export function sendWorkspaceTitle(ctx: HubContext, execution: ExecutionRecord): string | null {
+  const workspaceId = execution.workspaceId;
+  if (workspaceId === null || workspaceId === "") return null;
+  return sendRpc(
+    ctx,
+    execution.daemonId,
+    "workspace_title_set",
+    {
+      type: "workspace.title.set.request",
+      workspaceId,
+      title: executionWorkspaceTitle(execution.launchIntent, execution.id),
+    },
+    execution.id,
+  );
+}
 
 function markExecutionRunning(ctx: HubContext, execution: ExecutionRecord): void {
   if (execution.status !== "spawning" && execution.status !== "pending") return;
@@ -514,7 +783,64 @@ export async function resolveRpc(
     );
     const execution = getExecution(ctx, pending.executionId);
     if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {
-      sendAgentPrompt(ctx, execution.id);
+      // F18: workspace title right after creation (failure ignored).
+      sendWorkspaceTitle(ctx, execution);
+      // F4: watch/subscribe BEFORE the prompt; the prompt is sent only
+      // after the subscription RPCs are answered (completeWatchFetch).
+      await continueWatch(ctx, execution.id);
+    }
+    return true;
+  }
+
+  if (pending.kind === "fetch_agents" || pending.kind === "timeline_subscription") {
+    const failed = isRpcError || genericError !== null || acceptedFalse;
+    if (failed) {
+      if (pending.executionId !== null) {
+        const execution = getExecution(ctx, pending.executionId);
+        if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {
+          await failExecution(ctx, execution.id, genericError ?? "watch_failed");
+        }
+      }
+      return true;
+    }
+    markWatchMetaDone(
+      ctx,
+      daemonId,
+      pending.generation,
+      pending.kind === "fetch_agents" ? "observe" : "timeline",
+    );
+    await continueAwaitingWatch(ctx, daemonId);
+    return true;
+  }
+
+  if (pending.kind === "fetch_agent") {
+    const failed = isRpcError || genericError !== null || acceptedFalse;
+    if (failed) {
+      // Snapshot reads are best effort (upstream watch): log and still
+      // proceed to the prompt decision.
+      ctx.log("warn", "rpc.watch_snapshot_failed", {
+        daemonId,
+        requestId,
+        executionId: pending.executionId,
+        error: genericError ?? "daemon request rejected",
+      });
+    } else if (pending.executionId !== null) {
+      const agentValue = payload["agent"];
+      const agent =
+        typeof agentValue === "object" && agentValue !== null && !Array.isArray(agentValue)
+          ? (agentValue as Record<string, unknown>)
+          : null;
+      const agentId = agent === null ? null : stringField(agent, "id");
+      if (agent !== null && agentId !== null) {
+        await handleAgentSnapshot(ctx, pending.executionId, {
+          id: agentId,
+          workspaceId: stringField(agent, "workspaceId"),
+          status: stringField(agent, "status") ?? "",
+        });
+      }
+    }
+    if (pending.executionId !== null) {
+      await completeWatchFetch(ctx, pending.executionId);
     }
     return true;
   }

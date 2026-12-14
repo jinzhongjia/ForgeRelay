@@ -16,11 +16,14 @@ import {
 //   DELETE /api/daemons/{id}       Bearer = daemon credential
 //
 // Deviation from upstream (design §4.2): upstream stores the
-// daemon-submitted credentialVerifier verbatim (bare SHA-256 of the
-// credential). ForgeRelay stores HMAC-SHA256(pepper, submittedValue) and
-// authenticates by comparing HMAC(pepper, bearer) — and, for daemons that
-// submit the upstream sha256(credential) verifier, HMAC(pepper, that
-// verifier) — against the stored value, in constant time either way.
+// daemon-submitted credentialVerifier verbatim and authenticates a bearer
+// by checking sha256(bearer) == storedVerifier. ForgeRelay stores
+// HMAC-SHA256(pepper, submittedVerifier) and authenticates a bearer by
+// comparing HMAC(pepper, base64url(sha256(bearer))) against the stored
+// value, in constant time. ONLY that upstream-contract derivation is
+// accepted: the submitted verifier itself (whose preimage is the raw
+// credential) never works as a bearer token, and there is no non-upstream
+// raw `credential` enrollment field.
 
 export const ENROLLMENT_LIFETIME_MS = 10 * 60_000;
 
@@ -51,6 +54,7 @@ interface DaemonRow {
   version: string | null;
   permissions: string;
   credential_verifier: string;
+  idempotency_key: string | null;
   status: string;
   generation: number;
   max_concurrent: number;
@@ -89,7 +93,7 @@ export function rowToDaemon(row: DaemonRow): DaemonRecord {
 
 const DAEMON_COLUMNS =
   "id, slug, machine_id, name, hostname, platform, version, permissions, credential_verifier, " +
-  "status, generation, max_concurrent, connected, last_seen_at, created_at";
+  "idempotency_key, status, generation, max_concurrent, connected, last_seen_at, created_at";
 
 export function getDaemonRow(ctx: HubContext, daemonId: string): DaemonRow | undefined {
   return ctx.sql.one<DaemonRow>(
@@ -130,7 +134,19 @@ export function slugify(value: string, fallback: string): string {
   return slug.length > 0 ? slug.slice(0, 72).replace(/-+$/u, "") : fallback;
 }
 
+/** Fail closed when the pepper secret is not configured (F2). */
+function assertPepperConfigured(ctx: HubContext): void {
+  if (!ctx.secrets.pepper) {
+    throw new Error("hub_secrets_unconfigured: pepper is empty");
+  }
+}
+
+function pepperConfigured(ctx: HubContext): boolean {
+  return Boolean(ctx.secrets.pepper);
+}
+
 async function verifierFor(ctx: HubContext, value: string): Promise<string> {
+  assertPepperConfigured(ctx);
   return base64urlEncode(await hmacSha256Bytes(ctx.secrets.pepper, value));
 }
 
@@ -152,14 +168,16 @@ async function matchesStoredVerifier(
   bearerCredential: string,
   expectedVerifier: string,
 ): Promise<boolean> {
-  // Daemon submitted the raw credential: stored = HMAC(pepper, credential).
-  const direct = await verifierFor(ctx, bearerCredential);
-  if (timingSafeEqual(direct, expectedVerifier)) return true;
-  // Upstream daemons submit sha256(credential) (base64url) as the verifier:
-  // stored = HMAC(pepper, that verifier), recomputed here from the bearer.
+  // F1/F2: refuse (fail closed) when the pepper is unconfigured, and accept
+  // ONLY the upstream contract: stored =
+  // HMAC(pepper, base64url(sha256(bearer))). Presenting the submitted
+  // verifier itself as the bearer must not match — its preimage is the
+  // credential, so accepting HMAC(pepper, bearer) directly would let a
+  // leaked verifier authenticate.
+  if (!pepperConfigured(ctx)) return false;
   const upstreamVerifier = base64urlEncode(await sha256Bytes(bearerCredential));
-  const viaUpstream = await verifierFor(ctx, upstreamVerifier);
-  return timingSafeEqual(viaUpstream, expectedVerifier);
+  const recomputed = await verifierFor(ctx, upstreamVerifier);
+  return timingSafeEqual(recomputed, expectedVerifier);
 }
 
 type HeaderSource =
@@ -222,13 +240,29 @@ export async function authenticateDaemon(
 
 // --- enrollment token -------------------------------------------------------
 
+/** Permission set granted to a pairing code by default (F10). */
+export const DEFAULT_ENROLLMENT_PERMISSIONS: readonly string[] = ["hub.execute"];
+
+export interface CreateEnrollmentTokenOptions {
+  /** Panel-approved permission set stored with the token (F10). */
+  permissions?: string[];
+}
+
 /**
  * Create a one-time enrollment token (32 random bytes, 10 minute lifetime).
  * Only its verifier is stored; the plaintext is returned exactly once.
+ * The panel-approved permission set (default ["hub.execute"]) is stored
+ * with the token; enrollment grants the intersection of the daemon's
+ * requested permissions and this approved set.
  */
 export async function createEnrollmentToken(
   ctx: HubContext,
+  options: CreateEnrollmentTokenOptions | string[] = {},
 ): Promise<{ token: string; expiresAt: number }> {
+  const requested = Array.isArray(options) ? options : options.permissions;
+  const permissions = [
+    ...new Set(requested ?? DEFAULT_ENROLLMENT_PERMISSIONS),
+  ];
   const token = base64urlEncode(ctx.randomBytes(32));
   const verifier = await verifierFor(ctx, token);
   const now = ctx.now();
@@ -236,9 +270,11 @@ export async function createEnrollmentToken(
   ctx.sql.transaction(() => {
     ctx.sql.run("DELETE FROM enrollment_tokens WHERE expires_at <= ?", now);
     ctx.sql.run(
-      "INSERT INTO enrollment_tokens (id, verifier, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO enrollment_tokens (id, verifier, permissions, expires_at, created_at) " +
+        "VALUES (?, ?, ?, ?, ?)",
       ctx.uuid(),
       verifier,
+      JSON.stringify(permissions),
       expiresAt,
       now,
     );
@@ -246,8 +282,29 @@ export async function createEnrollmentToken(
   return { token, expiresAt };
 }
 
+/**
+ * Parse the panel-approved permission set stored on an enrollment token.
+ * NULL (rows predating the v2 column) means the default set; unparseable
+ * values fail closed to no permissions.
+ */
+export function parseApprovedPermissions(value: string | null | undefined): string[] {
+  if (value === null || value === undefined) {
+    return [...DEFAULT_ENROLLMENT_PERMISSIONS];
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((entry): entry is string => typeof entry === "string"))];
+  } catch {
+    return [];
+  }
+}
+
 // --- enrollment handler -----------------------------------------------------
 
+// Upstream enrollment contract (.reference/hub/src/daemons/registration.ts):
+// credentialVerifier is required and is base64url(sha256(credential)); the
+// non-upstream raw `credential` field is rejected by .strict() (F1).
 const enrollmentBody = z
   .object({
     daemonId: z.uuid(),
@@ -255,8 +312,7 @@ const enrollmentBody = z
     hostname: z.string().trim().min(1).max(253).optional(),
     serverId: z.string(),
     daemonPublicKey: z.string().optional(),
-    credentialVerifier: z.string().optional(),
-    credential: z.string().optional(),
+    credentialVerifier: z.string(),
     permissions: z.array(z.string().min(1)).optional(),
     scopes: z.array(z.literal("hub.execution.*")).max(1).optional(),
   })
@@ -264,12 +320,6 @@ const enrollmentBody = z
   .superRefine((value, context) => {
     if (value.permissions !== undefined && value.scopes !== undefined) {
       context.addIssue({ code: "custom", message: "Use permissions or legacy scopes, not both" });
-    }
-    if (value.credentialVerifier === undefined && value.credential === undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "credentialVerifier is required",
-      });
     }
   });
 
@@ -283,12 +333,82 @@ export function enrollmentPermissions(input: {
   return input.scopes?.includes("hub.execution.*") === false ? [] : ["hub.execute"];
 }
 
-async function parsedJson(request: Request): Promise<unknown> {
-  try {
-    return await request.json();
-  } catch {
-    return undefined;
+/** Maximum enrollment/PATCH body size read before JSON parsing (F11). */
+export const MAX_ENROLLMENT_BODY_BYTES = 64 * 1024;
+
+type BoundedJson =
+  | { kind: "ok"; value: unknown }
+  | { kind: "too_large" }
+  | { kind: "invalid" };
+
+/**
+ * Read at most MAX_ENROLLMENT_BODY_BYTES from the request body (streaming,
+ * cancelling as soon as the cap is exceeded) and JSON-parse it. Bodies
+ * larger than the cap are rejected with 413 by callers without ever being
+ * fully buffered or parsed.
+ */
+async function readBoundedJson(request: Request): Promise<BoundedJson> {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > MAX_ENROLLMENT_BODY_BYTES) {
+    return { kind: "too_large" };
   }
+  const decoder = new TextDecoder();
+  try {
+    const body = request.body as ReadableStream<Uint8Array> | null;
+    if (body !== null && body !== undefined && typeof body.getReader === "function") {
+      const reader = body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value === undefined) continue;
+        total += value.byteLength;
+        if (total > MAX_ENROLLMENT_BODY_BYTES) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Cancel is best-effort; the 413 below is what matters.
+          }
+          return { kind: "too_large" };
+        }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      try {
+        return { kind: "ok", value: JSON.parse(decoder.decode(bytes)) as unknown };
+      } catch {
+        return { kind: "invalid" };
+      }
+    }
+    if (typeof request.text === "function") {
+      const text = await request.text();
+      if (new TextEncoder().encode(text).byteLength > MAX_ENROLLMENT_BODY_BYTES) {
+        return { kind: "too_large" };
+      }
+      try {
+        return { kind: "ok", value: JSON.parse(text) as unknown };
+      } catch {
+        return { kind: "invalid" };
+      }
+    }
+    return { kind: "ok", value: await request.json() };
+  } catch {
+    return { kind: "invalid" };
+  }
+}
+
+function payloadTooLarge(): Response {
+  return Response.json({ error: "payload_too_large" }, { status: 413 });
+}
+
+function hubSecretsUnconfigured(): Response {
+  return Response.json({ error: "hub_secrets_unconfigured" }, { status: 503 });
 }
 
 function daemonSlugConflict(slug: string): Response {
@@ -301,19 +421,27 @@ export async function handleEnroll(
 ): Promise<Response> {
   const token = bearer(request.headers.get("authorization"));
   if (token === undefined) return Response.json({ error: "unauthorized" }, { status: 401 });
-  const input = enrollmentBody.safeParse(await parsedJson(request));
+  // F2: without a pepper no verifier can be computed safely — refuse with
+  // 503 instead of storing/comparing verifiers under an empty key.
+  if (!pepperConfigured(ctx)) return hubSecretsUnconfigured();
+  const bounded = await readBoundedJson(request);
+  if (bounded.kind === "too_large") return payloadTooLarge();
+  const input = enrollmentBody.safeParse(bounded.kind === "ok" ? bounded.value : undefined);
   if (!input.success) return Response.json({ error: "invalid enrollment" }, { status: 400 });
 
   const data = input.data;
-  const submitted = data.credential ?? data.credentialVerifier ?? "";
   const fallbackSlug = `daemon-${data.daemonId.slice(0, 8)}`;
   const suggestedSlug =
     data.hostname === undefined ? fallbackSlug : slugify(data.hostname, fallbackSlug);
-  const permissions = enrollmentPermissions(data);
-  const credentialVerifier = await verifierFor(ctx, submitted);
+  // F10: the daemon may request a permission set, but enrollment grants
+  // only the intersection with the panel-approved set stored on the token.
+  const requestedPermissions = enrollmentPermissions(data);
+  const credentialVerifier = await verifierFor(ctx, data.credentialVerifier);
   const tokenVerifier = await verifierFor(ctx, token);
   const now = ctx.now();
   const machineId = data.serverId !== "" ? data.serverId : null;
+  // F16: an empty idempotency key is stored as NULL and can never replay.
+  const idempotencyKey = data.idempotencyKey !== "" ? data.idempotencyKey : null;
 
   type EnrollOutcome =
     | { kind: "ok"; daemon: DaemonRecord }
@@ -322,42 +450,50 @@ export async function handleEnroll(
     | { kind: "machine_conflict" };
 
   const outcome = ctx.sql.transaction((): EnrollOutcome => {
-    // Idempotent replay (upstream pg enrollDaemon): the same daemon retrying
-    // after its first success — the token is already consumed — gets its
-    // existing record back when identity, credential verifier, and the
-    // original enrollment-token verifier (kept in meta, mirroring upstream's
-    // daemons.enrollment_verifier) all match.
+    // Idempotent replay (upstream pg.ts enrollDaemon, ~1644-1650): find the
+    // daemon by its stored idempotency_key, then require the daemon id, the
+    // credential verifier, and the original enrollment-token verifier (kept
+    // in meta, mirroring upstream's daemons.enrollment_verifier) to all
+    // match — and (F16) the daemon to still be active. No stored key means
+    // no replay, ever: a retry after success with a consumed token is 401.
     const existing = getDaemonRow(ctx, data.daemonId);
-    if (
-      existing !== undefined &&
-      existing.machine_id === machineId &&
-      timingSafeEqual(existing.credential_verifier, credentialVerifier)
-    ) {
-      const replayToken = ctx.sql.one<{ value: string | null }>(
-        "SELECT value FROM meta WHERE key = ?",
-        `daemon_enrollment_verifier:${data.daemonId}`,
+    if (idempotencyKey !== null) {
+      const byKey = ctx.sql.one<DaemonRow>(
+        `SELECT ${DAEMON_COLUMNS} FROM daemons WHERE idempotency_key = ?`,
+        idempotencyKey,
       );
       if (
-        replayToken?.value !== null &&
-        replayToken?.value !== undefined &&
-        timingSafeEqual(replayToken.value, tokenVerifier)
+        byKey !== undefined &&
+        byKey.id === data.daemonId &&
+        byKey.status === "active" &&
+        byKey.machine_id === machineId &&
+        timingSafeEqual(byKey.credential_verifier, credentialVerifier)
       ) {
-        return { kind: "ok", daemon: rowToDaemon(existing) };
-      }
-      if (replayToken === undefined) {
-        // Daemon row seeded without a stored enrollment verifier: fall back
-        // to the identity + credential match above.
-        return { kind: "ok", daemon: rowToDaemon(existing) };
+        const replayToken = ctx.sql.one<{ value: string | null }>(
+          "SELECT value FROM meta WHERE key = ?",
+          `daemon_enrollment_verifier:${data.daemonId}`,
+        );
+        if (
+          replayToken?.value !== null &&
+          replayToken?.value !== undefined &&
+          timingSafeEqual(replayToken.value, tokenVerifier)
+        ) {
+          return { kind: "ok", daemon: rowToDaemon(byKey) };
+        }
       }
     }
 
-    const tokenRow = ctx.sql.one<{ verifier: string; expires_at: number }>(
-      "SELECT verifier, expires_at FROM enrollment_tokens WHERE verifier = ?",
+    const tokenRow = ctx.sql.one<{ verifier: string; expires_at: number; permissions: string | null }>(
+      "SELECT verifier, expires_at, permissions FROM enrollment_tokens WHERE verifier = ?",
       tokenVerifier,
     );
     if (tokenRow === undefined || tokenRow.expires_at <= now) {
       return { kind: "invalid_token" };
     }
+    const approvedPermissions = parseApprovedPermissions(tokenRow.permissions);
+    const permissions = requestedPermissions.filter((permission) =>
+      approvedPermissions.includes(permission),
+    );
 
     const slugTaken = (slug: string): boolean =>
       ctx.sql.one<{ id: string }>("SELECT id FROM daemons WHERE slug = ?", slug) !== undefined;
@@ -379,8 +515,8 @@ export async function handleEnroll(
     ctx.sql.run("DELETE FROM enrollment_tokens WHERE verifier = ?", tokenVerifier);
     ctx.sql.run(
       "INSERT INTO daemons (id, slug, machine_id, name, hostname, platform, version, permissions, " +
-        "credential_verifier, status, generation, max_concurrent, connected, last_seen_at, created_at) " +
-        "VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'active', 0, 1, 0, ?, ?)",
+        "credential_verifier, idempotency_key, status, generation, max_concurrent, connected, last_seen_at, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'active', 0, 1, 0, ?, ?)",
       data.daemonId,
       slug,
       machineId,
@@ -388,6 +524,7 @@ export async function handleEnroll(
       data.hostname ?? null,
       JSON.stringify(permissions),
       credentialVerifier,
+      idempotencyKey,
       now,
       now,
     );
@@ -483,9 +620,17 @@ export async function handleDaemonPatch(
   const daemonId = daemonIdFromRequest(request, explicitId);
   const daemon = await authenticatedForPath(ctx, request, daemonId);
   if (daemon === null) return Response.json({ error: "unauthorized" }, { status: 401 });
-  const input = permissionsBody.safeParse(await parsedJson(request));
+  const bounded = await readBoundedJson(request);
+  if (bounded.kind === "too_large") return payloadTooLarge();
+  const input = permissionsBody.safeParse(bounded.kind === "ok" ? bounded.value : undefined);
   if (!input.success) return Response.json({ error: "invalid permissions" }, { status: 400 });
-  const permissions = [...new Set(input.data.permissions)];
+  // F10: a daemon may only REMOVE permissions via PATCH — never add beyond
+  // its currently granted set. Re-adding hub.execute after removal is a
+  // panel-only operation (admin.setDaemonExecute). Intersection with the
+  // current set gives exactly the daemon-requested removals.
+  const permissions = [...new Set(input.data.permissions)].filter((permission) =>
+    daemon.permissions.includes(permission),
+  );
   ctx.sql.transaction(() => {
     ctx.sql.run("UPDATE daemons SET permissions = ? WHERE id = ?", JSON.stringify(permissions), daemonId);
     audit(ctx, `daemon:${daemonId}`, "daemon.permissions.update", daemonId, { permissions });

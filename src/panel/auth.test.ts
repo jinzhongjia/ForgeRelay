@@ -175,6 +175,39 @@ describe("verifyAccessJwt", () => {
     ).resolves.toEqual({ email: "dev@local" });
   });
 
+  it("F12: fails closed when the expected ACCESS_AUD or team domain is empty", async () => {
+    const token = await signToken();
+    // Valid token, but no audience configured -> null (no JWKS call needed).
+    await expect(
+      verifyAccessJwt(requestWithToken(token), {
+        teamDomain: TEAM_DOMAIN,
+        aud: "",
+        fetch: makeJwksFetch(),
+        now: () => NOW_MS,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      verifyAccessJwt(requestWithToken(token), {
+        teamDomain: TEAM_DOMAIN,
+        fetch: makeJwksFetch(),
+        now: () => NOW_MS,
+      }),
+    ).resolves.toBeNull();
+    // Audience configured, but no team domain -> null.
+    await expect(
+      verifyAccessJwt(requestWithToken(token), {
+        teamDomain: "",
+        aud: AUD,
+        fetch: makeJwksFetch(),
+        now: () => NOW_MS,
+      }),
+    ).resolves.toBeNull();
+    // Dev bypass is the only exception to the empty-config failure.
+    await expect(
+      verifyAccessJwt(requestWithToken(token), { aud: "", teamDomain: "", devBypass: true }),
+    ).resolves.toEqual({ email: "dev@local" });
+  });
+
   it("does not bypass when the dev flag is not \"1\"", async () => {
     const bare = new Request("https://hub.test/");
     await expect(verifyAccessJwt(bare, { devBypass: false })).resolves.toBeNull();

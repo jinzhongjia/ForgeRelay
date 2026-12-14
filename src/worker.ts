@@ -7,12 +7,108 @@ import { verifyGitHubWebhook } from "./github/webhook";
 
 export { HubDO } from "./hub/durable-object";
 
+// ---------------------------------------------------------------------------
+// Best-effort per-IP fixed-window rate limiting (F11)
+//
+// An in-memory Map in this Worker isolate: counters reset whenever the
+// isolate is evicted and are not shared across isolates/colos, so this is
+// only a cheap first line of defence. THE real control is Cloudflare WAF
+// rate limiting rules in front of the Worker (see README §4: POST
+// /api/daemons/enroll 10/min/IP, /api/daemons/socket 30/min/IP).
+// ---------------------------------------------------------------------------
+
+export interface RateLimitRule {
+  limit: number;
+  windowMs: number;
+}
+
+/** POST /api/daemons/enroll — pairing attempts. */
+export const ENROLL_RATE_LIMIT: RateLimitRule = { limit: 10, windowMs: 60_000 };
+/** /api/daemons/socket — WebSocket/auth attempts. */
+export const SOCKET_RATE_LIMIT: RateLimitRule = { limit: 30, windowMs: 60_000 };
+
+interface WindowState {
+  windowStart: number;
+  count: number;
+}
+
+const rateWindows = new Map<string, WindowState>();
+
+/** Test helper: drop all limiter state. Not used in production paths. */
+export function __resetWorkerRateLimitsForTests(): void {
+  rateWindows.clear();
+}
+
+function clientIp(request: Request): string {
+  const connecting = request.headers.get("cf-connecting-ip");
+  if (connecting !== null && connecting.trim() !== "") return connecting.trim();
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded !== null && forwarded.trim() !== "") {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first !== undefined && first !== "") return first;
+  }
+  return "unknown";
+}
+
+/**
+ * Fixed-window check. Returns null when the request is allowed, or the
+ * Retry-After seconds when it exceeds `rule.limit` within the window.
+ * Counts every call (allowed or not), so hammering keeps the window busy.
+ */
+export function checkRateLimit(
+  key: string,
+  rule: RateLimitRule,
+  nowMs: number,
+): number | null {
+  let state = rateWindows.get(key);
+  if (state === undefined || nowMs - state.windowStart >= rule.windowMs) {
+    state = { windowStart: nowMs, count: 0 };
+    rateWindows.set(key, state);
+    // Opportunistic sweep so the map cannot grow without bound.
+    if (rateWindows.size > 10_000) {
+      for (const [candidate, value] of rateWindows) {
+        if (nowMs - value.windowStart >= rule.windowMs) rateWindows.delete(candidate);
+      }
+    }
+  }
+  state.count += 1;
+  if (state.count > rule.limit) {
+    return Math.max(1, Math.ceil((state.windowStart + rule.windowMs - nowMs) / 1000));
+  }
+  return null;
+}
+
+function rateLimited(retryAfterSeconds: number): Response {
+  return Response.json(
+    { error: "rate_limited" },
+    { status: 429, headers: { "retry-after": String(retryAfterSeconds) } },
+  );
+}
+
 const worker: ExportedHandler<Env> = {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
       return Response.json({ ok: true }, { status: 200 });
+    }
+
+    // F11: per-IP fixed-window limits, checked before the DO is touched.
+    const nowMs = Date.now();
+    if (url.pathname === "/api/daemons/enroll" && request.method === "POST") {
+      const retryAfter = checkRateLimit(
+        `enroll:${clientIp(request)}`,
+        ENROLL_RATE_LIMIT,
+        nowMs,
+      );
+      if (retryAfter !== null) return rateLimited(retryAfter);
+    } else if (url.pathname === "/api/daemons/socket") {
+      const retryAfter = checkRateLimit(
+        `socket:${clientIp(request)}`,
+        SOCKET_RATE_LIMIT,
+        nowMs,
+      );
+      if (retryAfter !== null) return rateLimited(retryAfter);
     }
 
     const stub = env.HUB.getByName("hub");

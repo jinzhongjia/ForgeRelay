@@ -10,15 +10,22 @@ import {
   handleFrame,
   hasAgentRpcSupport,
 } from "./session";
-import { sendAgentPrompt, sendCreateAgentRequest } from "./rpc";
+import {
+  completeWatchFetch,
+  continueWatch,
+  resubscribeLiveExecutions,
+  sendCreateAgentRequest,
+} from "./rpc";
 import { createLease, nextLeaseTimerAt, runLeaseRevocations } from "../executions/leases";
 import { deriveCompletionToken, hashCompletionToken } from "../executions/completion";
 import {
   expireDueExecutions,
+  expireRunDeadlines,
   failExecution,
   getExecution,
   isTerminalExecutionStatus,
   nextExecutionTimerAt,
+  nextRunDeadlineAt,
 } from "../executions/lifecycle";
 
 // Dispatcher (implementation plan §7): resolves the daemon for the next
@@ -343,13 +350,14 @@ export async function tryDispatchRun(
   if (!isSocketConnected(ctx, daemon)) return "offline";
   if (!hasAgentRpcSupport(getDaemonFeatures(ctx, daemon.id))) return "offline";
 
-  if (activeExecutionCount(ctx, daemon.id) >= daemon.maxConcurrent) return "queued";
-
+  // F7: the concurrency count, the active-execution check, the executions
+  // insert and the step claim happen in ONE sql.transaction below, before
+  // any await that could interleave a competing dispatch. The only await
+  // before that transaction is the stateless completion-hash precompute
+  // (a pure function of executionId), so the loser of a race observes the
+  // winner's inserted execution and returns "queued".
   const executionId =
     stepRun.execution_id !== "" ? stepRun.execution_id : ctx.uuid();
-  if (stepRun.execution_id === "") {
-    ctx.sql.run("UPDATE step_runs SET execution_id = ? WHERE id = ?", executionId, stepRun.id);
-  }
 
   const vars = buildTemplateVars(ctx, run, inputs, decision, environmentName, daemon.slug);
   const title =
@@ -412,18 +420,71 @@ export async function tryDispatchRun(
     _initialIdleSeen: false,
   };
 
-  await insertExecutionRow(ctx, {
-    executionId,
-    runId: run.id,
-    stepRunId: stepRun.id,
-    daemonId: daemon.id,
-    intent,
-    startupDeadlineAt,
-    hardDeadlineAt,
+  const completionHash = await hashCompletionToken(
+    await deriveCompletionToken(ctx.secrets.completionSecret, executionId),
+  );
+
+  // F7: atomic claim — re-validate daemon state, count live executions,
+  // check for an active execution on this run, claim the step, and insert
+  // the execution row, all in one synchronous transaction.
+  const claim = ctx.sql.transaction((): "proceed" | "queued" | "offline" | "failed" => {
+    const freshRow = getDaemonRow(ctx, daemon.id);
+    if (freshRow === undefined) return "offline";
+    const fresh = rowToDaemon(freshRow);
+    if (fresh.status !== "active") return "offline";
+    if (!fresh.permissions.includes("hub.execute")) return "offline";
+    if (!fresh.connected) return "offline";
+    if (!isSocketConnected(ctx, fresh)) return "offline";
+    if (!hasAgentRpcSupport(getDaemonFeatures(ctx, fresh.id))) return "offline";
+
+    const activeForRun = ctx.sql.one<{ id: string }>(
+      "SELECT id FROM executions WHERE run_id = ? AND status IN ('pending', 'spawning', 'running') ORDER BY created_at ASC LIMIT 1",
+      run.id,
+    );
+    if (activeForRun !== undefined) return "queued";
+
+    if (activeExecutionCount(ctx, fresh.id) >= fresh.maxConcurrent) return "queued";
+
+    const stepNow = ctx.sql.one<{ status: string; execution_id: string }>(
+      "SELECT status, execution_id FROM step_runs WHERE id = ?",
+      stepRun.id,
+    );
+    // Lost the race for this step, or it was claimed by another execution.
+    if (stepNow === undefined || stepNow.status !== "pending") return "queued";
+    if (stepNow.execution_id !== "" && stepNow.execution_id !== executionId) return "queued";
+
+    const existing = getExecution(ctx, executionId);
+    if (existing !== undefined) {
+      if (isTerminalExecutionStatus(existing.status)) return "failed";
+      return "queued";
+    }
+
+    if (stepNow.execution_id === "") {
+      ctx.sql.run(
+        "UPDATE step_runs SET execution_id = ? WHERE id = ? AND execution_id = ''",
+        executionId,
+        stepRun.id,
+      );
+    }
+    insertExecutionRowSync(
+      ctx,
+      {
+        executionId,
+        runId: run.id,
+        stepRunId: stepRun.id,
+        daemonId: fresh.id,
+        intent,
+        startupDeadlineAt,
+        hardDeadlineAt,
+      },
+      completionHash,
+      ctx.now(),
+    );
+    return "proceed";
   });
-  const inserted = getExecution(ctx, executionId);
-  if (inserted === undefined || isTerminalExecutionStatus(inserted.status)) return "failed";
-  if (inserted.status !== "spawning") return "queued";
+  if (claim === "offline") return "offline";
+  if (claim === "queued") return "queued";
+  if (claim === "failed") return "failed";
 
   // Mint the scoped GitHub token and record its lease BEFORE the token can
   // enter an agent environment (design I10).
@@ -447,6 +508,60 @@ export async function tryDispatchRun(
       });
       await failExecution(ctx, executionId, "github_token_mint_failed");
       return "failed";
+    }
+    // F8: minting awaited — another request may have finished the
+    // execution or taken the daemon offline meanwhile. Re-check
+    // synchronously that the execution is still non-terminal and the
+    // daemon still active+connected; if not, revoke the just-minted
+    // token (best effort) and abort WITHOUT creating a lease or sending.
+    const stillDispatchable = ctx.sql.transaction(
+      (): { ok: true } | { ok: false; failed: boolean } => {
+        const current = getExecution(ctx, executionId);
+        if (current === undefined || isTerminalExecutionStatus(current.status)) {
+          return { ok: false, failed: true };
+        }
+        const freshRow = getDaemonRow(ctx, daemon.id);
+        if (freshRow === undefined) return { ok: false, failed: false };
+        const fresh = rowToDaemon(freshRow);
+        if (
+          fresh.status !== "active" ||
+          !fresh.connected ||
+          !fresh.permissions.includes("hub.execute") ||
+          !isSocketConnected(ctx, fresh)
+        ) {
+          return { ok: false, failed: false };
+        }
+        return { ok: true };
+      },
+    );
+    if (!stillDispatchable.ok) {
+      try {
+        await ctx.github.revokeToken(minted.token);
+      } catch (error) {
+        ctx.log("warn", "dispatcher.mint_revoke_failed", {
+          runId: run.id,
+          executionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (!stillDispatchable.failed) {
+        // Roll back the un-sent claim (no lease was created and nothing
+        // was sent): deleting the execution row and re-pending the step
+        // lets a later retry re-claim, re-mint, and lease cleanly instead
+        // of resending create_agent without a GitHub token.
+        ctx.sql.transaction(() => {
+          ctx.sql.run(
+            "DELETE FROM executions WHERE id = ? AND status NOT IN ('succeeded', 'failed')",
+            executionId,
+          );
+          ctx.sql.run(
+            "UPDATE step_runs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'spawning'",
+            ctx.now(),
+            stepRun.id,
+          );
+        });
+      }
+      return stillDispatchable.failed ? "failed" : "offline";
     }
     try {
       await createLease(ctx, executionId, run.installation_id, minted.token, minted.expiresAt);
@@ -503,17 +618,10 @@ async function resendSpawningExecutions(ctx: HubContext, daemonId: string): Prom
         await sendCreateAgentRequest(ctx, row.id);
       }
     } else {
-      const sentPrompt = ctx.sql.one<{ request_id: string }>(
-        "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'send_agent_message' AND status = 'sent' LIMIT 1",
-        row.id,
-      );
-      const answeredPrompt = ctx.sql.one<{ request_id: string }>(
-        "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'send_agent_message' AND status = 'answered' LIMIT 1",
-        row.id,
-      );
-      if (sentPrompt === undefined && answeredPrompt === undefined) {
-        sendAgentPrompt(ctx, row.id);
-      }
+      // F4: an agent exists but the prompt was not acked. Route through
+      // the watch state machine — it completes any missing subscription
+      // RPCs first, then sends (or resends) the prompt.
+      await continueWatch(ctx, row.id);
     }
   }
 }
@@ -528,6 +636,10 @@ export async function dispatchWaitingRuns(
   if (generation !== undefined && generation !== daemonRow.generation) return;
   const daemon = rowToDaemon(daemonRow);
   if (!isDaemonDispatchable(ctx, daemon)) return;
+
+  // F4: on every reconnect (server_info accepted), re-subscribe for all
+  // live executions on this daemon before considering new dispatches.
+  await resubscribeLiveExecutions(ctx, daemonId);
 
   await resendSpawningExecutions(ctx, daemonId);
 
@@ -579,22 +691,78 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
     );
     if (row.execution_id === null) continue;
     const execution = getExecution(ctx, row.execution_id);
-    if (execution === undefined || execution.status !== "spawning") continue;
-    if (execution.startupDeadlineAt !== null && execution.startupDeadlineAt <= now) continue;
+    if (execution === undefined || isTerminalExecutionStatus(execution.status)) continue;
     const daemonRow = getDaemonRow(ctx, execution.daemonId);
     if (daemonRow === undefined) continue;
-      if (!isDaemonDispatchable(ctx, rowToDaemon(daemonRow))) continue;
+    if (!isDaemonDispatchable(ctx, rowToDaemon(daemonRow))) continue;
+    if (
+      row.kind === "fetch_agents" ||
+      row.kind === "timeline_subscription" ||
+      row.kind === "fetch_agent"
+    ) {
+      // F4 watch timeouts: a fetch_agent snapshot read that times out
+      // before the prompt is best-effort (proceed to the prompt);
+      // otherwise resume the watch sequence from persisted state.
+      if (
+        row.kind === "fetch_agent" &&
+        execution.status === "spawning" &&
+        execution.launchIntent._promptSent !== true
+      ) {
+        await completeWatchFetch(ctx, execution.id);
+      } else {
+        await continueWatch(ctx, execution.id);
+      }
+      continue;
+    }
+    if (execution.status !== "spawning") continue;
+    if (execution.startupDeadlineAt !== null && execution.startupDeadlineAt <= now) continue;
     if (row.kind === "create_agent" && execution.agentId === null) {
       await sendCreateAgentRequest(ctx, execution.id, {
         withoutToolPolicy: storedKeyEndsWithoutToolPolicy(row.payload),
       });
     } else if (row.kind === "send_agent_message" && execution.agentId !== null) {
-      sendAgentPrompt(ctx, execution.id);
+      await continueWatch(ctx, execution.id);
     }
   }
 
   // Execution deadlines (startup / idle / hard).
   await expireDueExecutions(ctx);
+
+  // F3 run-deadline sweep: accepted/queued/running runs past deadline_at
+  // become timed_out (live executions failed, wakeup deleted, one comment).
+  await expireRunDeadlines(ctx);
+
+  // F3 backstop: due wakeups for running runs (next-step dispatches that
+  // could not proceed when the previous step finished). The scheduler
+  // owns accepted/queued wakeups; this covers runs parked in 'running'.
+  const dueWakeups = ctx.sql.all<{ run_id: string }>(
+    "SELECT run_id FROM wakeups WHERE available_at <= ? ORDER BY available_at ASC, run_id ASC",
+    now,
+  );
+  for (const wakeup of dueWakeups) {
+    const runNow = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM trigger_runs WHERE id = ?",
+      wakeup.run_id,
+    );
+    if (runNow === undefined || runNow.status !== "running") continue;
+    let outcome: string;
+    try {
+      outcome = await tryDispatchRun(ctx, wakeup.run_id);
+    } catch (error) {
+      ctx.log("warn", "dispatcher.wakeup_retry_failed", {
+        runId: wakeup.run_id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      outcome = "queued";
+    }
+    if (outcome !== "dispatched") {
+      ctx.sql.run(
+        "UPDATE wakeups SET available_at = ? WHERE run_id = ?",
+        ctx.now() + 60_000,
+        wakeup.run_id,
+      );
+    }
+  }
 
   // Backstop: spawning executions whose RPC was lost (disconnect) while the
   // daemon is dispatchable again.
@@ -620,6 +788,12 @@ function nextTimerAtImpl(ctx: HubContext): number | null {
   if (rpc?.earliest !== null && rpc?.earliest !== undefined) candidates.push(rpc.earliest);
   const execution = nextExecutionTimerAt(ctx);
   if (execution !== null) candidates.push(execution);
+  const runDeadline = nextRunDeadlineAt(ctx);
+  if (runDeadline !== null) candidates.push(runDeadline);
+  const wakeup = ctx.sql.one<{ earliest: number | null }>(
+    "SELECT MIN(available_at) AS earliest FROM wakeups",
+  );
+  if (wakeup?.earliest !== null && wakeup?.earliest !== undefined) candidates.push(wakeup.earliest);
   const lease = nextLeaseTimerAt(ctx);
   if (lease !== null) candidates.push(lease);
   if (candidates.length === 0) return null;

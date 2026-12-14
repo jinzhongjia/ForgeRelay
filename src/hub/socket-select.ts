@@ -1,7 +1,7 @@
 // Pure WebSocket selection for the HubDO socket transport (Fix 1).
 //
 // `ctx.getWebSockets(daemonId)` order is not guaranteed, and superseded
-// sockets closed with 4409 may still be listed briefly. So selection must
+// sockets closed with 4001 ("replaced") may still be listed briefly. So selection must
 // consider only OPEN sockets (readyState === 1 / READY_STATE_OPEN) whose
 // attachment belongs to the requested daemon, and pick the highest
 // generation among those. No cloudflare:workers import here so this is

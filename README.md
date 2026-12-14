@@ -72,6 +72,13 @@ WEBHOOK_SECRET / PEPPER / COMPLETION_SECRET 各用 32 字节随机值，例如 `
 
 作为纵深防御，Worker 在 Access 之外还会自己校验 `Cf-Access-Jwt-Assertion` 头（团队域名 + AUD 见 vars），所以绕过 Access 的直连请求也会被拒（401）。注意：`wrangler dev` 本地没有 Access，第 4 步的生产环境才生效；本地用 `DEV_ALLOW_UNAUTHENTICATED=1`。
 
+**限流（纵深防御，真正的控制在 WAF）**：Worker isolate 内置一个按 IP 的固定窗口限流（内存 Map，isolate 被回收就会清零、跨 isolate/机房也不共享，只是尽力而为的第一道兜底）：`POST /api/daemons/enroll` 10 次/分钟/IP、`/api/daemons/socket` 30 次/分钟/IP，超限返回 429 + `Retry-After`。在 Cloudflare Dashboard → Security → WAF → Rate limiting rules 建以下两条规则作为真正的控制（按 IP 计数、Action = Block、Duration 10 秒量级即可，上限与 Worker 内置值一致）：
+
+| 规则 | 匹配条件 | 阈值 |
+| --- | --- | --- |
+| daemon 配对限流 | Method = POST 且 Path 以 `/api/daemons/enroll` 结尾 | 10 次 / 60 秒 / IP |
+| daemon 连接限流 | Path 以 `/api/daemons/socket` 结尾 | 30 次 / 60 秒 / IP |
+
 ### 5. 部署
 
 ```bash

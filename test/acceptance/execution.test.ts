@@ -208,7 +208,8 @@ describe("Full happy path", () => {
     const config = frame["config"] as Record<string, unknown>;
     expect(config["provider"]).toBe("claude");
     expect(config["cwd"]).toBe(LINUX_CWD);
-    expect(config["title"]).toBe("Fix #7");
+    // F18: static upstream agent title; authored title goes to the workspace.
+    expect(config["title"]).toBe("Hub agent");
     expect(frame["worktree"]).toEqual({ mode: "branch-off", newBranch: "forge/7" });
     const mcpServers = config["mcpServers"] as Record<string, Record<string, unknown>>;
     const hubMcp = mcpServers["hub"] as Record<string, unknown>;
@@ -222,8 +223,14 @@ describe("Full happy path", () => {
     expect(env["GH_TOKEN"]).toBe("test-installation-token");
     expect(env["GITHUB_TOKEN"]).toBe("test-installation-token");
 
-    // Daemon creates the agent; the hub sends the rendered prompt.
+    // Daemon creates the agent; the hub titles the workspace and runs the
+    // F4 watch sequence before sending the rendered prompt.
     await h.replyCreateAgent(linux.daemonId, execution.id, "agent-happy");
+    const titleFrame = h.expectFrame(linux.daemonId, "workspace.title.set.request");
+    expect(titleFrame["workspaceId"]).toBe("ws-agent-happy");
+    expect(titleFrame["title"]).toBe("Fix #7");
+    expect(h.framesOfType(linux.daemonId, "fetch_agents_request")).toHaveLength(1);
+    expect(h.framesOfType(linux.daemonId, "fetch_agent_request")).toHaveLength(1);
     const promptFrame = h.expectFrame(linux.daemonId, "send_agent_message_request");
     expect(promptFrame["agentId"]).toBe("agent-happy");
     expect(promptFrame["messageId"]).toBe(execution.id);

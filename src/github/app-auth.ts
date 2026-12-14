@@ -231,9 +231,13 @@ async function readResponseBody(response: Response): Promise<unknown> {
   return undefined;
 }
 
+/** Hard timeout for every GitHub API fetch (F14). */
+export const GITHUB_FETCH_TIMEOUT_MS = 10_000;
+
 /**
  * One GitHub API request with the standard headers. Never logs tokens.
- * Non-2xx -> GitHubApiError(status, message-from-body).
+ * Non-2xx -> GitHubApiError(status, message-from-body). Every fetch carries
+ * an AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS) (F14).
  */
 export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitHubFetchResult> {
   const headers: Record<string, string> = {
@@ -242,7 +246,11 @@ export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitH
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "forge-relay",
   };
-  const init: RequestInit = { method: options.method ?? "GET", headers };
+  const init: RequestInit = {
+    method: options.method ?? "GET",
+    headers,
+    signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
+  };
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
@@ -323,6 +331,8 @@ export class InstallationTokens {
   private readonly pepper: string | undefined;
   private readonly apiBase: string;
   private readonly cache = new Map<number, InstallationTokenCacheEntry>();
+  /** Single-flight: one in-flight mint per installation (F20). */
+  private readonly inFlight = new Map<number, Promise<InstallationTokenCacheEntry>>();
 
   constructor(options: InstallationTokensOptions) {
     this.appId = options.appId;
@@ -343,7 +353,35 @@ export class InstallationTokens {
     return this.sql !== undefined && this.pepper !== undefined && this.pepper.length > 0;
   }
 
-  /** Cached installation token; refreshed when <60s from expiry (upstream logic). */
+  /** Mint (or reuse the in-flight mint) and populate both caches. */
+  private async mintAndCache(installationId: number): Promise<InstallationTokenCacheEntry> {
+    // Re-check the caches: a concurrent caller may have populated them
+    // while this flight was being set up (F20).
+    const nowMs = this.nowMs();
+    const cached = this.cache.get(installationId);
+    if (cached !== undefined && cached.expiresAt - REFRESH_WINDOW_MS > nowMs) {
+      return cached;
+    }
+    if (this.useSqlCache) {
+      const fromSql = await this.readSqlCache(installationId, nowMs);
+      if (fromSql !== null) {
+        this.cache.set(installationId, fromSql);
+        return fromSql;
+      }
+    }
+    const minted = await this.requestToken(installationId);
+    this.cache.set(installationId, minted);
+    if (this.useSqlCache) {
+      await this.writeSqlCache(installationId, minted);
+    }
+    return minted;
+  }
+
+  /**
+   * Cached installation token; refreshed when <60s from expiry (upstream
+   * logic). Concurrent callers for the same installation share one
+   * in-flight mint (single-flight, F20) and re-check the cache after it.
+   */
   async get(installationId: number): Promise<string> {
     const nowMs = this.nowMs();
     const cached = this.cache.get(installationId);
@@ -351,20 +389,31 @@ export class InstallationTokens {
       return cached.token;
     }
 
-    if (this.useSqlCache) {
-      const fromSql = await this.readSqlCache(installationId, nowMs);
-      if (fromSql !== null) {
-        this.cache.set(installationId, fromSql);
-        return fromSql.token;
+    const existing = this.inFlight.get(installationId);
+    if (existing !== undefined) {
+      const entry = await existing;
+      const rechecked = this.cache.get(installationId);
+      if (
+        rechecked !== undefined &&
+        rechecked.expiresAt - REFRESH_WINDOW_MS > this.nowMs()
+      ) {
+        return rechecked.token;
       }
+      return entry.token;
     }
 
-    const minted = await this.requestToken(installationId);
-    this.cache.set(installationId, minted);
-    if (this.useSqlCache) {
-      await this.writeSqlCache(installationId, minted);
+    // No await between the inFlight check above and this set: the promise
+    // is registered synchronously so concurrent callers join this flight.
+    const flight = this.mintAndCache(installationId);
+    this.inFlight.set(installationId, flight);
+    try {
+      const entry = await flight;
+      return entry.token;
+    } finally {
+      if (this.inFlight.get(installationId) === flight) {
+        this.inFlight.delete(installationId);
+      }
     }
-    return minted.token;
   }
 
   /** Alias using the upstream method name. */

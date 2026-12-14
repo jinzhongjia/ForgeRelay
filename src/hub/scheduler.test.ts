@@ -322,6 +322,28 @@ describe("reconcileDeliveries", () => {
   });
 });
 
+describe("runDue ordering (F14)", () => {
+  it("runs dispatcher timers FIRST, before pending work and periodic passes", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    ingest(ctx, {
+      deliveryId: "d-order",
+      eventName: "issue_comment",
+      signatureHash: "sig-order",
+      payload: issueCommentPayload(),
+    });
+
+    await runDue(ctx);
+
+    const methods = ctx.fakes.dispatcher.calls.map((call) => call.method);
+    expect(methods[0]).toBe("runTimers");
+    // Pending work was processed and its wakeup dispatched after timers.
+    expect(methods).toContain("tryDispatch");
+    expect(methods.indexOf("tryDispatch")).toBeGreaterThan(0);
+  });
+});
+
 describe("runRetention", () => {
   function insertReceipt(
     ctx: TestContext,
@@ -430,5 +452,81 @@ describe("runRetention", () => {
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-old'")).toBeUndefined();
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-new'")).toBeDefined();
     expect(Number(getMeta(ctx, "next_retention_at"))).toBe(now + DAY_MS);
+  });
+
+  it("F17: deletes executions/RPCs of deleted runs, old terminal RPCs, expired leases", async () => {
+    const ctx = makeTestContext();
+    const now = ctx.now();
+    insertReceipt(ctx, "r-f17-old", "processed", now - 91 * DAY_MS);
+    insertRun(ctx, "run-f17-old", "r-f17-old", "succeeded", now - 91 * DAY_MS);
+    insertReceipt(ctx, "r-f17-recent", "processed", now - 1 * DAY_MS);
+    insertRun(ctx, "run-f17-recent", "r-f17-recent", "running", now - 1 * DAY_MS);
+
+    const insertExecution = (id: string, runId: string): void => {
+      ctx.sql.run(
+        "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, " +
+          "completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+          "VALUES (?, ?, ?, 'daemon-1', 'succeeded', '{}', 'hash', ?, ?, ?)",
+        id,
+        runId,
+        `step-${id}`,
+        now,
+        now,
+        now,
+      );
+    };
+    insertExecution("exec-f17-old", "run-f17-old");
+    insertExecution("exec-f17-recent", "run-f17-recent");
+
+    const insertRpc = (
+      requestId: string,
+      executionId: string | null,
+      status: string,
+      createdAt: number,
+    ): void => {
+      ctx.sql.run(
+        "INSERT INTO pending_rpcs (request_id, daemon_id, generation, kind, execution_id, payload, " +
+          "status, response, deadline_at, created_at) VALUES (?, 'daemon-1', 1, 'create_agent', ?, '{}', ?, NULL, ?, ?)",
+        requestId,
+        executionId,
+        status,
+        createdAt + DAY_MS,
+        createdAt,
+      );
+    };
+    // Belongs to a deleted run's execution -> deleted with the run.
+    insertRpc("rpc-oldrun", "exec-f17-old", "sent", now - 91 * DAY_MS);
+    // Terminal RPCs older than 7 days -> deleted.
+    insertRpc("rpc-answered-old", "exec-f17-recent", "answered", now - 8 * DAY_MS);
+    insertRpc("rpc-lost-old", null, "lost", now - 8 * DAY_MS);
+    insertRpc("rpc-timeout-old", null, "timed_out", now - 8 * DAY_MS);
+    // Kept: recent terminal RPC, and an old still-'sent' RPC (not terminal).
+    insertRpc("rpc-answered-new", "exec-f17-recent", "answered", now - 1 * DAY_MS);
+    insertRpc("rpc-sent-old", "exec-f17-recent", "sent", now - 8 * DAY_MS);
+
+    ctx.sql.run(
+      "INSERT INTO token_leases (execution_id, installation_id, token_ciphertext, expires_at) VALUES ('exec-f17-recent', 42, 'cipher-old', ?)",
+      now - 1,
+    );
+    ctx.sql.run(
+      "INSERT INTO token_leases (execution_id, installation_id, token_ciphertext, expires_at) VALUES ('exec-f17-old', 42, 'cipher-live', ?)",
+      now + DAY_MS,
+    );
+
+    await runRetention(ctx);
+
+    expect(ctx.sql.one("SELECT id FROM executions WHERE id = 'exec-f17-old'")).toBeUndefined();
+    expect(ctx.sql.one("SELECT id FROM executions WHERE id = 'exec-f17-recent'")).toBeDefined();
+    const rpcIds = ctx.sql
+      .all<{ request_id: string }>("SELECT request_id FROM pending_rpcs ORDER BY request_id ASC")
+      .map((row) => row.request_id);
+    expect(rpcIds).toEqual(["rpc-answered-new", "rpc-sent-old"]);
+    // Expired lease deleted; the not-yet-expired lease is kept (F17 scope).
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-f17-recent'"),
+    ).toBeUndefined();
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-f17-old'"),
+    ).toBeDefined();
   });
 });

@@ -6,7 +6,8 @@
 //   (b) mint an enrollment token in the panel, enroll the fake daemon,
 //   (c) connect the daemon socket and answer `hello` with `server_info`,
 //   (d) POST a signed issue_comment webhook ("@forge fix it" from tester),
-//   (e) answer create_agent_request, deliver the prompt, run agent to idle,
+//   (e) answer create_agent_request, run the F4 watch sequence, deliver
+//       the prompt, run the agent, finish via MCP finish_execution (F5),
 //   (f) assert the 👀 reaction + completion comment (forge:reply marker),
 //   (g) re-POST the same delivery and assert no second create_agent_request.
 //
@@ -276,7 +277,11 @@ async function main() {
   const daemon = {
     createAgentRequests: [],
     promptRequests: [],
+    workspaceTitleFrames: [],
     frames: [],
+    // Completion auth captured from create_agent_request mcpServers.hub.
+    completionAuth: null,
+    executionId: null,
   };
 
   const dumpLogs = () => {
@@ -373,6 +378,10 @@ async function main() {
 
     await step("(b) enrollment token via panel + daemon enroll", async () => {
       const form = new FormData();
+      // Panel-approved permissions (F10): the checked hub_execute checkbox
+      // approves hub.execute for this pairing code; enrollment grants the
+      // intersection with the daemon's requested permissions.
+      form.set("hub_execute", "hub.execute");
       const res = await fetch(`${base}/panel/devices/enroll`, {
         method: "POST",
         body: form,
@@ -479,6 +488,11 @@ async function main() {
           const message = frame.type === "session" ? frame.message : frame;
           if (message?.type === "create_agent_request") {
             daemon.createAgentRequests.push(message);
+            // F5: keep the execution id + completion token for the MCP
+            // finish_execution call at the end of the run.
+            daemon.executionId = message.idempotencyKey;
+            daemon.completionAuth =
+              message.config?.mcpServers?.hub?.headers?.Authorization ?? null;
             ws.send(
               JSON.stringify({
                 type: "session",
@@ -501,6 +515,46 @@ async function main() {
                 message: {
                   type: "send_agent_message_response",
                   payload: { requestId: message.requestId, accepted: true },
+                },
+              }),
+            );
+          } else if (message?.type === "workspace.title.set.request") {
+            // F18: persisted RPC, failure ignored by the hub.
+            daemon.workspaceTitleFrames.push(message);
+            ws.send(
+              JSON.stringify({
+                type: "session",
+                message: {
+                  type: "workspace.title.set.response",
+                  payload: { requestId: message.requestId, accepted: true },
+                },
+              }),
+            );
+          } else if (
+            message?.type === "fetch_agents_request" ||
+            message?.type === "agent.timeline.set_subscription.request" ||
+            message?.type === "fetch_agent_request"
+          ) {
+            // F4 watch sequence: answer each subscription RPC; the hub
+            // sends the prompt only after fetch_agent is answered.
+            ws.send(
+              JSON.stringify({
+                type: "session",
+                message: {
+                  type: message.type.replace(/_request$/u, "_response"),
+                  payload: {
+                    requestId: message.requestId,
+                    accepted: true,
+                    ...(message.type === "fetch_agent_request"
+                      ? {
+                          agent: {
+                            id: AGENT_ID,
+                            workspaceId: WORKSPACE_ID,
+                            status: "idle",
+                          },
+                        }
+                      : {}),
+                  },
                 },
               }),
             );
@@ -560,7 +614,7 @@ async function main() {
     });
 
     // (e) ------------------------------------------------------------
-    await step("(e) create_agent_request answered; agent running then idle", async () => {
+    await step("(e) create_agent answered, watch sequence, prompt delivered, agent finishes via MCP finish_execution", async () => {
       await waitFor(
         () => daemon.createAgentRequests.length >= 1,
         15_000,
@@ -569,7 +623,20 @@ async function main() {
       await waitFor(
         () => daemon.promptRequests.length >= 1,
         15_000,
-        "send_agent_message_request frame",
+        "send_agent_message_request frame (after the F4 watch sequence)",
+      );
+      assert(
+        daemon.workspaceTitleFrames.length >= 1 &&
+          daemon.workspaceTitleFrames[0].workspaceId === WORKSPACE_ID,
+        "expected a workspace.title.set.request for the created workspace (F18)",
+      );
+      assert(
+        typeof daemon.completionAuth === "string" && daemon.completionAuth.startsWith("Bearer "),
+        "create_agent_request did not carry the hub MCP completion token",
+      );
+      assert(
+        typeof daemon.executionId === "string" && daemon.executionId !== "",
+        "create_agent_request did not carry an execution idempotencyKey",
       );
       const sendUpdate = (status) =>
         ws.send(
@@ -586,7 +653,35 @@ async function main() {
         );
       sendUpdate("running");
       await sleep(300);
-      sendUpdate("idle");
+      // F5: idle no longer finishes an execution. The fake agent calls
+      // the MCP finish_execution tool with the completion token taken
+      // from the create_agent_request mcpServers header.
+      const mcpRes = await fetch(
+        `${base}/agent-executions/${encodeURIComponent(daemon.executionId)}/mcp`,
+        {
+          method: "POST",
+          headers: {
+            authorization: daemon.completionAuth,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "finish_execution",
+              arguments: { status: "succeeded", summary: "Fixed it in smoke test" },
+            },
+          }),
+        },
+      );
+      const mcpText = await mcpRes.text();
+      assert(mcpRes.ok, `finish_execution MCP call failed: ${mcpRes.status} ${mcpText.slice(0, 300)}`);
+      const mcpBody = JSON.parse(mcpText);
+      assert(
+        mcpBody.result?.content?.[0]?.text === "Execution finished",
+        `unexpected finish_execution result: ${mcpText.slice(0, 300)}`,
+      );
     });
 
     // (f) ------------------------------------------------------------
@@ -609,10 +704,11 @@ async function main() {
               r.method === "POST" &&
               /\/issues\/1\/comments$/u.test(r.path) &&
               typeof r.body?.body === "string" &&
+              r.body.body.includes("Fixed it in smoke test") &&
               r.body.body.includes("<!-- forge:reply -->"),
           ),
         15_000,
-        "completion comment with <!-- forge:reply --> marker",
+        "completion comment with finish summary + <!-- forge:reply --> marker",
       );
     });
 

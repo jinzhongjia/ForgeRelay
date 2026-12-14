@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeTestContext } from "../../test/helpers";
 import {
   createLease,
+  decryptLeaseToken,
   getLease,
   releaseLease,
   runLeaseRevocations,
@@ -117,5 +118,23 @@ describe("token leases", () => {
       ctx.clock.advance(delay);
     }
     expect(getLease(ctx, "exec-1")?.attempts).toBe(8);
+  });
+
+  it("F2: empty pepper refuses encrypt/decrypt of lease tokens", async () => {
+    const ctx = makeTestContext();
+    await createLease(ctx, "exec-1", 42, "secret-token-value", ctx.now() + 3_600_000);
+    const lease = getLease(ctx, "exec-1");
+    expect(lease).toBeDefined();
+    await expect(decryptLeaseToken(ctx, lease as NonNullable<typeof lease>)).resolves.toBe(
+      "secret-token-value",
+    );
+
+    ctx.secrets.pepper = "";
+    await expect(
+      createLease(ctx, "exec-2", 42, "another-token", ctx.now() + 3_600_000),
+    ).rejects.toThrow(/hub_secrets_unconfigured/);
+    await expect(decryptLeaseToken(ctx, lease as NonNullable<typeof lease>)).rejects.toThrow(
+      /pepper/,
+    );
   });
 });

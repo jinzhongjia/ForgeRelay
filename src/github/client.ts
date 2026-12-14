@@ -269,9 +269,14 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
       }> = [];
       let url: string | undefined = `${apiBase}/app/hook/deliveries?per_page=100`;
       const seen = new Set<string>();
+      // F14: delivery pagination stops after 10 pages.
+      const MAX_PAGES = 10;
+      let pages = 0;
       while (url !== undefined) {
         if (seen.has(url)) break;
+        if (pages >= MAX_PAGES) break;
         seen.add(url);
+        pages += 1;
         const result = await appRequest("GET", url);
         let reachedCutoff = false;
         for (const item of arrayOf(result.data)) {
@@ -284,15 +289,28 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
             reachedCutoff = true;
             break;
           }
+          // F21: only include a delivery when status_code is an explicit
+          // number that is not 2xx — or is 0 with a terminal status string
+          // (anything other than pending/in_progress/queued). Null or
+          // missing status_code deliveries are skipped, never defaulted.
           const rawStatus = record["status_code"] ?? record["statusCode"];
-          const statusCode =
-            typeof rawStatus === "number"
-              ? rawStatus
-              : typeof rawStatus === "string" && rawStatus.trim() !== ""
-                ? Number(rawStatus)
-                : 0;
+          if (typeof rawStatus !== "number" || !Number.isFinite(rawStatus)) continue;
+          const statusCode = rawStatus;
           const is2xx = statusCode >= 200 && statusCode < 300;
           if (is2xx) continue;
+          if (statusCode === 0) {
+            const rawStatusText = record["status"];
+            const statusText =
+              typeof rawStatusText === "string" ? rawStatusText.trim().toLowerCase() : "";
+            if (
+              statusText === "" ||
+              statusText === "pending" ||
+              statusText === "in_progress" ||
+              statusText === "queued"
+            ) {
+              continue;
+            }
+          }
           // Spec: redelivery === false. A missing flag is treated like false;
           // an explicit redelivery is never a fresh failure to reconcile.
           if (record["redelivery"] === true) continue;

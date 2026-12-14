@@ -4,14 +4,17 @@ import { getDaemonRow } from "../daemons/enrollment";
 
 // Execution lifecycle (plan §5/§7, design §2.3). Ported from upstream
 // `.reference/hub/src/daemons/lifecycle.ts` handleAgentStatus /
-// handleAgentStreamEvent / deadline expiry, with one deliberate ForgeRelay
-// deviation specified for this implementation:
-//   upstream arms an idle deadline when an agent goes idle and FAILS the
-//   execution with step_idle_timeout if finish_execution was never called;
-//   ForgeRelay instead treats "running agent goes idle" as a successful
-//   completion with summary DEFAULT_IDLE_SUMMARY (the agent evidently
-//   finished its turn). Idle deadlines still fail executions that stop
-//   producing any activity while running.
+// handleAgentStreamEvent / deadline expiry (F5):
+//   - the idle deadline is armed ONLY when the agent reports status idle
+//     after it has started its prompt turn (_agentStarted); going idle
+//     never completes the execution by itself;
+//   - stream activity refreshes the idle deadline only when one is
+//     already armed (upstream refreshAgentIdleDeadline);
+//   - the agent going running again clears the idle deadline;
+//   - idle-deadline expiry without a finish_execution call FAILS the
+//     execution with step_idle_timeout (the agent stopped without
+//     reporting). finish_execution (MCP) is the success path; the hard
+//     deadline still applies.
 
 export const HUB_REPLY_MARKER = "<!-- forge:reply -->";
 export const DEFAULT_IDLE_SUMMARY = "agent finished without calling finish_execution";
@@ -33,6 +36,10 @@ export interface LaunchIntent {
   agent?: { provider?: string; [key: string]: unknown };
   _agentStarted?: boolean;
   _initialIdleSeen?: boolean;
+  _promptSent?: boolean;
+  _watchPhase?: string;
+  _watchGen?: number;
+  _replyCount?: number;
   [key: string]: unknown;
 }
 
@@ -129,17 +136,14 @@ export function getExecutionByAgentId(
   daemonId: string,
   agentId: string,
 ): ExecutionRecord | undefined {
+  // F9: agent events are only applied to executions whose daemon_id equals
+  // the sending daemon — no cross-daemon fallback by agent id alone.
   const scoped = ctx.sql.one<ExecutionRow>(
     `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE daemon_id = ? AND agent_id = ? ORDER BY updated_at DESC LIMIT 1`,
     daemonId,
     agentId,
   );
-  if (scoped !== undefined) return rowToExecution(scoped);
-  const anywhere = ctx.sql.one<ExecutionRow>(
-    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE agent_id = ? ORDER BY updated_at DESC LIMIT 1`,
-    agentId,
-  );
-  return anywhere === undefined ? undefined : rowToExecution(anywhere);
+  return scoped === undefined ? undefined : rowToExecution(scoped);
 }
 
 export function isTerminalExecutionStatus(status: string): boolean {
@@ -202,7 +206,7 @@ function transitionToRunning(ctx: HubContext, execution: ExecutionRecord): void 
   }
 }
 
-function refreshIdleDeadline(ctx: HubContext, execution: ExecutionRecord): void {
+function armIdleDeadline(ctx: HubContext, execution: ExecutionRecord): void {
   const idleTimeoutMs = execution.launchIntent.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const deadline = Math.min(ctx.now() + idleTimeoutMs, execution.hardDeadlineAt);
   ctx.sql.run(
@@ -211,6 +215,27 @@ function refreshIdleDeadline(ctx: HubContext, execution: ExecutionRecord): void 
     ctx.now(),
     execution.id,
   );
+}
+
+function clearIdleDeadline(ctx: HubContext, execution: ExecutionRecord): void {
+  if (execution.idleDeadlineAt === null) return;
+  ctx.sql.run(
+    "UPDATE executions SET idle_deadline_at = NULL, updated_at = ? WHERE id = ?",
+    ctx.now(),
+    execution.id,
+  );
+}
+
+/**
+ * Refresh the idle deadline from stream activity — only when one is
+ * already armed (upstream refreshAgentIdleDeadline returns early when
+ * idleDeadlineAt is null). An already-elapsed deadline is left alone so
+ * expireDueExecutions fails the execution instead of extending it.
+ */
+function refreshIdleDeadlineIfArmed(ctx: HubContext, execution: ExecutionRecord): void {
+  if (execution.idleDeadlineAt === null) return;
+  if (execution.idleDeadlineAt <= ctx.now()) return;
+  armIdleDeadline(ctx, execution);
 }
 
 export interface AgentSnapshotLike {
@@ -238,31 +263,53 @@ export async function handleAgentUpdate(
     return;
   }
   if (agent.status === "initializing") {
+    // Non-idle statuses clear the idle deadline (upstream
+    // idleDeadlineForStatus returns null for them).
+    clearIdleDeadline(ctx, execution);
     return;
   }
   if (agent.status === "running") {
     updateIntentFlags(ctx, execution, { _agentStarted: true });
     transitionToRunning(ctx, execution);
     const current = getExecution(ctx, executionId) ?? execution;
-    refreshIdleDeadline(ctx, current);
+    clearIdleDeadline(ctx, current);
     return;
   }
   if (agent.status === "idle") {
     if (execution.launchIntent._agentStarted === true) {
-      // ForgeRelay deviation (see header): a started agent going idle has
-      // finished its turn, even without calling finish_execution.
-      await succeedExecution(ctx, executionId, DEFAULT_IDLE_SUMMARY);
+      // F5: arm the idle deadline; going idle does NOT succeed the
+      // execution. Expiry without finish_execution fails it with
+      // step_idle_timeout in expireDueExecutions.
+      const current = getExecution(ctx, executionId) ?? execution;
+      armIdleDeadline(ctx, current);
       return;
     }
-    // Initial idle of a freshly created agent (no turn has begun): start
-    // tracking it and arm the idle deadline instead of completing.
+    // Initial idle of a freshly created agent (no turn has begun): the
+    // state belongs to the pre-prompt turn, so it neither arms a deadline
+    // nor starts/completes the execution. The prompt ack and the first
+    // running update drive the transition instead.
     updateIntentFlags(ctx, execution, { _initialIdleSeen: true });
-    transitionToRunning(ctx, execution);
-    const current = getExecution(ctx, executionId) ?? execution;
-    refreshIdleDeadline(ctx, current);
     return;
   }
   // Unknown agent status: ignore (upstream AgentStatusSchema rejects it).
+}
+
+/**
+ * Feed a fetch_agent snapshot (the watch snapshot read, F4) into the
+ * lifecycle. Upstream ignores snapshot state that belongs to a previous
+ * turn (lifecycle.ts snapshot guard): watches read state before the
+ * prompt is delivered, so the snapshot must not start, fail, or arm an
+ * idle deadline for the new execution. Only the agent/workspace identity
+ * is attached; live agent_update/agent_stream events drive the rest.
+ */
+export async function handleAgentSnapshot(
+  ctx: HubContext,
+  executionId: string,
+  agent: AgentSnapshotLike,
+): Promise<void> {
+  const execution = getExecution(ctx, executionId);
+  if (execution === undefined || isTerminalExecutionStatus(execution.status)) return;
+  attachAgent(ctx, execution, agent.id, agent.workspaceId);
 }
 
 /**
@@ -301,7 +348,8 @@ export async function handleAgentStream(
   }
   const current = getExecution(ctx, executionId) ?? execution;
   if (!isTerminalExecutionStatus(current.status)) {
-    refreshIdleDeadline(ctx, current);
+    // F5: stream activity refreshes the idle deadline only if armed.
+    refreshIdleDeadlineIfArmed(ctx, current);
   }
 }
 
@@ -313,16 +361,13 @@ interface RunRow {
   item_number: number | null;
 }
 
-async function postRunComment(
+async function postCommentForRun(
   ctx: HubContext,
-  execution: ExecutionRecord,
+  run: RunRow,
   body: string,
+  executionId?: string,
 ): Promise<void> {
-  const run = ctx.sql.one<RunRow>(
-    "SELECT id, status, repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
-    execution.runId,
-  );
-  if (run === undefined || run.item_number === null) return;
+  if (run.item_number === null) return;
   try {
     await ctx.github.createComment(
       run.installation_id,
@@ -332,12 +377,30 @@ async function postRunComment(
     );
   } catch (error) {
     ctx.log("warn", "execution.comment_failed", {
-      executionId: execution.id,
-      runId: execution.runId,
+      ...(executionId !== undefined ? { executionId } : {}),
+      runId: run.id,
       error: error instanceof Error ? error.message : String(error),
     });
   }
 }
+
+async function postRunComment(
+  ctx: HubContext,
+  execution: ExecutionRecord,
+  body: string,
+): Promise<void> {
+  const run = ctx.sql.one<RunRow>(
+    "SELECT id, status, repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
+    execution.runId,
+  );
+  if (run === undefined) return;
+  await postCommentForRun(ctx, run, body, execution.id);
+}
+
+const RUN_TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "rejected"]);
+
+/** Delay before the scheduler retries a next-step dispatch (F3). */
+export const NEXT_STEP_RETRY_DELAY_MS = 60_000;
 
 async function finalizeExecution(
   ctx: HubContext,
@@ -363,7 +426,9 @@ async function finalizeExecution(
       now,
       executionId,
     );
-    if (updated.changes === 0) return { transitioned: false, nextStepExists: false };
+    if (updated.changes === 0) {
+      return { transitioned: false, nextStepExists: false, runAlreadyTerminal: false };
+    }
     ctx.sql.run(
       "UPDATE step_runs SET status = ?, updated_at = ? WHERE id = ?",
       terminalStatus,
@@ -371,8 +436,20 @@ async function finalizeExecution(
       existing.stepRunId,
     );
 
+    // The run-deadline sweep (F3) claims a run as timed_out BEFORE failing
+    // its live executions; a run that is already terminal must keep that
+    // status (and its single failure comment, posted by the sweep).
+    const runNow = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM trigger_runs WHERE id = ?",
+      existing.runId,
+    );
+    const runAlreadyTerminal =
+      runNow !== undefined && RUN_TERMINAL_STATUSES.has(runNow.status);
+
     let nextStepExists = false;
-    if (terminalStatus === "succeeded") {
+    if (runAlreadyTerminal) {
+      ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
+    } else if (terminalStatus === "succeeded") {
       const next = ctx.sql.one<{ id: string }>(
         "SELECT id FROM step_runs WHERE run_id = ? AND status = 'pending' ORDER BY ordinal ASC LIMIT 1",
         existing.runId,
@@ -401,7 +478,7 @@ async function finalizeExecution(
       );
       ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
     }
-    return { transitioned: true, nextStepExists };
+    return { transitioned: true, nextStepExists, runAlreadyTerminal };
   });
 
   const execution = getExecution(ctx, executionId) ?? existing;
@@ -411,7 +488,7 @@ async function finalizeExecution(
   // Release the GitHub token lease (revocation proceeds in runTimers).
   releaseLease(ctx, executionId);
 
-  if (runFinal) {
+  if (runFinal && !outcome.runAlreadyTerminal) {
     const body =
       terminalStatus === "succeeded"
         ? (summary !== null && summary.trim() !== "" ? summary : "Completed.")
@@ -420,20 +497,66 @@ async function finalizeExecution(
   }
 
   // Dispatch progression (plan §7: T5 owns everything after dispatch).
+  let nextDispatchOutcome: string | null = null;
+  let nextDispatchThrew = false;
   try {
     if (terminalStatus === "succeeded" && outcome.nextStepExists) {
-      await ctx.dispatcher.tryDispatch(ctx, execution.runId);
+      nextDispatchOutcome = await ctx.dispatcher.tryDispatch(ctx, execution.runId);
     } else if (runFinal) {
       const daemon = getDaemonRow(ctx, execution.daemonId);
       const generation = daemon?.generation ?? 0;
       await ctx.dispatcher.onConnected(ctx, execution.daemonId, generation);
     }
   } catch (dispatchError) {
+    nextDispatchThrew = true;
     ctx.log("warn", "execution.next_dispatch_failed", {
       executionId: execution.id,
       runId: execution.runId,
       error: dispatchError instanceof Error ? dispatchError.message : String(dispatchError),
     });
+  }
+
+  // F3: dispatching step N+1 returned anything other than "dispatched"
+  // (or threw): (re)create the run's wakeup so the scheduler retries in a
+  // minute instead of the multi-step run sticking in 'running' forever.
+  // Skipped when the dispatch already finalized the run (outcome
+  // "failed") or no step is pending anymore.
+  if (
+    terminalStatus === "succeeded" &&
+    outcome.nextStepExists &&
+    (nextDispatchThrew || nextDispatchOutcome !== "dispatched")
+  ) {
+    const runNow = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM trigger_runs WHERE id = ?",
+      execution.runId,
+    );
+    const pending = ctx.sql.one<{ id: string }>(
+      "SELECT id FROM step_runs WHERE run_id = ? AND status = 'pending' ORDER BY ordinal ASC LIMIT 1",
+      execution.runId,
+    );
+    if (
+      runNow !== undefined &&
+      !RUN_TERMINAL_STATUSES.has(runNow.status) &&
+      pending !== undefined
+    ) {
+      ctx.sql.transaction(() => {
+        ctx.sql.run(
+          "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES (?, ?, ?) " +
+            "ON CONFLICT(run_id) DO UPDATE SET available_at = excluded.available_at, " +
+            "waiting_for_daemon_id = excluded.waiting_for_daemon_id",
+          execution.runId,
+          ctx.now() + NEXT_STEP_RETRY_DELAY_MS,
+          execution.daemonId,
+        );
+        // The scheduler only retries wakeups for accepted/queued runs, so
+        // park the run as queued while its next step waits for dispatch.
+        ctx.sql.run(
+          "UPDATE trigger_runs SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'running'",
+          ctx.now(),
+          execution.runId,
+        );
+      });
+    }
   }
 
   return getExecution(ctx, executionId) ?? execution;
@@ -533,6 +656,53 @@ export function nextExecutionTimerAt(ctx: HubContext): number | null {
       "UNION ALL SELECT idle_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed') AND idle_deadline_at IS NOT NULL " +
       "UNION ALL SELECT hard_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed')" +
       ")",
+  );
+  if (row === undefined || row.earliest === null) return null;
+  return row.earliest;
+}
+
+export const RUN_TIMEOUT_REASON = "run_timeout";
+
+/**
+ * Run-deadline sweep (F3): any run in accepted/queued/running past its
+ * trigger_runs.deadline_at becomes timed_out, its live execution is
+ * failed (which releases the token lease), the wakeup is deleted, and a
+ * failure comment is posted exactly once — the conditional claim below
+ * is what makes the comment once-only across repeated timer passes.
+ */
+export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
+  const now = ctx.now();
+  const rows = ctx.sql.all<RunRow>(
+    "SELECT id, status, repo_full_name, installation_id, item_number FROM trigger_runs " +
+      "WHERE status IN ('accepted', 'queued', 'running') AND deadline_at <= ? ORDER BY deadline_at ASC, id ASC",
+    now,
+  );
+  for (const run of rows) {
+    const claimed = ctx.sql.run(
+      "UPDATE trigger_runs SET status = 'timed_out', error = ?, updated_at = ? WHERE id = ? " +
+        "AND status IN ('accepted', 'queued', 'running') AND deadline_at <= ?",
+      RUN_TIMEOUT_REASON,
+      now,
+      run.id,
+      now,
+    );
+    if (claimed.changes === 0) continue;
+    ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", run.id);
+    const live = ctx.sql.all<{ id: string }>(
+      "SELECT id FROM executions WHERE run_id = ? AND status NOT IN ('succeeded', 'failed') ORDER BY created_at ASC, id ASC",
+      run.id,
+    );
+    for (const entry of live) {
+      await failExecution(ctx, entry.id, RUN_TIMEOUT_REASON);
+    }
+    await postCommentForRun(ctx, run, `Execution failed: ${RUN_TIMEOUT_REASON}`);
+  }
+}
+
+/** Earliest deadline_at among non-terminal runs (alarm scheduling, F3). */
+export function nextRunDeadlineAt(ctx: HubContext): number | null {
+  const row = ctx.sql.one<{ earliest: number | null }>(
+    "SELECT MIN(deadline_at) AS earliest FROM trigger_runs WHERE status IN ('accepted', 'queued', 'running')",
   );
   if (row === undefined || row.earliest === null) return null;
   return row.earliest;

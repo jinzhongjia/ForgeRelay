@@ -15,7 +15,20 @@ import {
 // same tools through the MCP SDK; ForgeRelay implements the stateless
 // JSON-RPC subset directly, per plan §5).
 
-export const MCP_PROTOCOL_VERSION_FALLBACK = "2025-03-26";
+/** Supported MCP protocol versions, newest first (F6). */
+export const MCP_PROTOCOL_VERSIONS: readonly string[] = [
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+];
+
+export const MCP_PROTOCOL_VERSION_FALLBACK = MCP_PROTOCOL_VERSIONS[0] as string;
+
+export const MCP_SERVER_INFO = { name: "forge-relay", version: "1.0.0" } as const;
+
+/** F22: at most 5 reply calls per execution, 20,000 chars per reply body. */
+export const MCP_MAX_REPLIES_PER_EXECUTION = 5;
+export const MCP_MAX_REPLY_CHARS = 20_000;
 
 export const REPLY_TOOL = {
   name: "reply",
@@ -126,13 +139,15 @@ export async function handleMcp(
 
   switch (method) {
     case "initialize": {
+      // F6: echo the client's version when supported, else the newest.
+      const requested = params["protocolVersion"];
       const protocolVersion =
-        typeof params["protocolVersion"] === "string" && params["protocolVersion"] !== ""
-          ? params["protocolVersion"]
+        typeof requested === "string" && MCP_PROTOCOL_VERSIONS.includes(requested)
+          ? requested
           : MCP_PROTOCOL_VERSION_FALLBACK;
       return jsonRpcResult(id, {
         protocolVersion,
-        serverInfo: { name: "forge-relay" },
+        serverInfo: { name: MCP_SERVER_INFO.name, version: MCP_SERVER_INFO.version },
         capabilities: { tools: {} },
       });
     }
@@ -169,6 +184,19 @@ async function callTool(
     if (typeof replyBody !== "string" || replyBody === "") {
       return toolFailure("Invalid arguments for tool: reply requires a non-empty body");
     }
+    // F22: per-execution reply limits — over the limit is a tool error.
+    if (replyBody.length > MCP_MAX_REPLY_CHARS) {
+      return toolFailure(
+        `Invalid arguments for tool: reply body exceeds ${MCP_MAX_REPLY_CHARS} characters`,
+      );
+    }
+    const replyCount =
+      typeof execution.launchIntent._replyCount === "number" ? execution.launchIntent._replyCount : 0;
+    if (replyCount >= MCP_MAX_REPLIES_PER_EXECUTION) {
+      return toolFailure(
+        `Reply limit reached for this execution (max ${MCP_MAX_REPLIES_PER_EXECUTION} replies)`,
+      );
+    }
     const run = ctx.sql.one<RunTargetRow>(
       "SELECT repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
       execution.runId,
@@ -186,6 +214,13 @@ async function callTool(
     } catch {
       return toolFailure("Output delivery failed.");
     }
+    // Count only replies that were actually posted (F22).
+    const merged = { ...execution.launchIntent, _replyCount: replyCount + 1 };
+    ctx.sql.run(
+      "UPDATE executions SET launch_intent = ? WHERE id = ?",
+      JSON.stringify(merged),
+      executionId,
+    );
     return toolSuccess("Output sent");
   }
 
