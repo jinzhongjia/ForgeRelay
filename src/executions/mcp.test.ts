@@ -1,0 +1,251 @@
+import { describe, expect, it } from "vitest";
+import { makeTestContext, type TestContext } from "../../test/helpers";
+import { handleMcp } from "./mcp";
+import {
+  buildExecutionCapabilityMcpServer,
+  deriveCompletionToken,
+  hashCompletionToken,
+  verifyCompletionToken,
+} from "./completion";
+import { createDispatcher } from "../daemons/dispatcher";
+import type { Dispatcher } from "../daemons/types";
+
+describe("completion tokens", () => {
+  it("derives deterministically, hashes for storage, and verifies in constant time", async () => {
+    const token = await deriveCompletionToken("secret", "exec-1");
+    expect(token).toBe(await deriveCompletionToken("secret", "exec-1"));
+    expect(token).not.toBe(await deriveCompletionToken("secret", "exec-2"));
+    const hash = await hashCompletionToken(token);
+    expect(hash).not.toBe(token);
+    expect(await verifyCompletionToken(token, hash)).toBe(true);
+    expect(await verifyCompletionToken("wrong", hash)).toBe(false);
+    expect(await verifyCompletionToken("", hash)).toBe(false);
+  });
+
+  it("builds the hub MCP server config", async () => {
+    const token = await deriveCompletionToken("secret", "exec 1");
+    expect(
+      buildExecutionCapabilityMcpServer({
+        executionId: "exec 1",
+        completionToken: token,
+        publicBaseUrl: "https://hub.test/",
+      }),
+    ).toEqual({
+      type: "http",
+      url: "https://hub.test/agent-executions/exec%201/mcp",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  });
+});
+
+async function seedLiveExecution(ctx: TestContext): Promise<{ executionId: string; token: string }> {
+  const dispatcher = createDispatcher();
+  (ctx as unknown as { dispatcher: Dispatcher }).dispatcher = dispatcher;
+  const executionId = "exec-live-1";
+  const token = await deriveCompletionToken(ctx.secrets.completionSecret, executionId);
+  const hash = await hashCompletionToken(token);
+  const now = ctx.now();
+  ctx.sql.run(
+    "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, repo_full_name, installation_id, item_number, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+      "VALUES ('run-mcp', 'receipt-mcp', 'project-mcp', 1, 'fix', 'running', 'owner/repo', 42, 7, '{}', 'prompt', '{}', ?, ?, ?)",
+    now + 3_600_000,
+    now,
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) VALUES ('step-mcp', 'run-mcp', 0, 'fix', ?, 'running', ?, ?)",
+    executionId,
+    now,
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+      "VALUES (?, 'run-mcp', 'step-mcp', 'daemon-mcp', 'running', '{}', ?, ?, ?, ?)",
+    executionId,
+    hash,
+    now + 3_600_000,
+    now,
+    now,
+  );
+  return { executionId, token };
+}
+
+function rpcRequest(token: string | undefined, body: unknown): Request {
+  return new Request("https://hub.test/agent-executions/exec-live-1/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+describe("execution MCP endpoint", () => {
+  it("initialize echoes the protocol version and advertises the forge-relay server", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const response = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25" },
+      }),
+    );
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as Record<string, unknown>;
+    expect(json["jsonrpc"]).toBe("2.0");
+    expect(json["id"]).toBe(1);
+    expect(json["result"]).toEqual({
+      protocolVersion: "2025-11-25",
+      serverInfo: { name: "forge-relay" },
+      capabilities: { tools: {} },
+    });
+  });
+
+  it("notifications/initialized returns 202 with no body", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const response = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, { jsonrpc: "2.0", method: "notifications/initialized" }),
+    );
+    expect(response.status).toBe(202);
+    expect(await response.text()).toBe("");
+  });
+
+  it("tools/list exposes reply and finish_execution, and unknown methods are -32601", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const list = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, { jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    );
+    const listJson = (await list.json()) as { result: { tools: Array<{ name: string }> } };
+    expect(listJson.result.tools.map((tool) => tool.name)).toEqual([
+      "reply",
+      "finish_execution",
+    ]);
+
+    const unknown = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, { jsonrpc: "2.0", id: 3, method: "resources/list" }),
+    );
+    const unknownJson = (await unknown.json()) as { error: { code: number } };
+    expect(unknownJson.error.code).toBe(-32601);
+  });
+
+  it("requires the completion token: wrong or missing token is 401", async () => {
+    const ctx = makeTestContext();
+    const { executionId } = await seedLiveExecution(ctx);
+    const wrong = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest("wrong-token", { jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    );
+    expect(wrong.status).toBe(401);
+    const missing = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(undefined, { jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    );
+    expect(missing.status).toBe(401);
+  });
+
+  it("reply posts a marked comment; finish_execution finalizes the execution", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const reply = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "reply", arguments: { body: "working on it" } },
+      }),
+    );
+    const replyJson = (await reply.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    expect(replyJson.result.isError).toBeUndefined();
+    expect(ctx.fakes.github.calls).toContainEqual({
+      method: "createComment",
+      args: [42, "owner/repo", 7, "working on it\n\n<!-- forge:reply -->"],
+    });
+
+    const finish = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "finish_execution",
+          arguments: { status: "succeeded", summary: "done and dusted" },
+        },
+      }),
+    );
+    const finishJson = (await finish.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(finishJson.result.content[0]?.text).toBe("Execution finished");
+    const row = ctx.sql.one<{ status: string; summary: string | null }>(
+      "SELECT status, summary FROM executions WHERE id = ?",
+      executionId,
+    );
+    expect(row).toEqual({ status: "succeeded", summary: "done and dusted" });
+
+    // Terminal executions refuse further tool calls with a tool error.
+    const afterTerminal = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "reply", arguments: { body: "too late" } },
+      }),
+    );
+    const afterJson = (await afterTerminal.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(afterJson.result.isError).toBe(true);
+    expect(afterJson.result.content[0]?.text).toContain("not live");
+  });
+
+  it("finish_execution with status failed fails the run with the summary as reason", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const response = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "finish_execution",
+          arguments: { status: "failed", summary: "could not reproduce" },
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    const row = ctx.sql.one<{ status: string; error: string | null }>(
+      "SELECT status, error FROM executions WHERE id = ?",
+      executionId,
+    );
+    expect(row).toEqual({ status: "failed", error: "could not reproduce" });
+    const run = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM trigger_runs WHERE id = 'run-mcp'",
+    );
+    expect(run?.status).toBe("failed");
+  });
+});

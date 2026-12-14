@@ -1,0 +1,715 @@
+import { describe, expect, it } from "vitest";
+import { makeTestContext, type TestContext } from "../../test/helpers";
+import type { Dispatcher } from "./types";
+import { createDispatcher } from "./dispatcher";
+import {
+  createEnrollmentToken,
+  handleEnroll,
+} from "./enrollment";
+import { acceptSession, handleFrame } from "./session";
+import { saveConfig } from "../config/store";
+import { base64urlEncode, sha256Bytes } from "../security/crypto";
+import { deriveCompletionToken } from "../executions/completion";
+import { handleMcp } from "../executions/mcp";
+
+const CREDENTIAL = "daemon-secret-1";
+
+function installDispatcher(ctx: TestContext): Dispatcher {
+  const dispatcher = createDispatcher();
+  (ctx as unknown as { dispatcher: Dispatcher }).dispatcher = dispatcher;
+  return dispatcher;
+}
+
+async function enrollDaemon(ctx: TestContext): Promise<string> {
+  const { token } = await createEnrollmentToken(ctx);
+  const daemonId = ctx.uuid();
+  const response = await handleEnroll(
+    ctx,
+    new Request("https://hub.test/api/daemons/enroll", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        daemonId,
+        idempotencyKey: ctx.uuid(),
+        hostname: "linux-box",
+        serverId: ctx.uuid(),
+        credentialVerifier: base64urlEncode(await sha256Bytes(CREDENTIAL)),
+        permissions: ["hub.execute"],
+      }),
+    }),
+  );
+  expect(response.status).toBe(200);
+  return daemonId;
+}
+
+/** Enroll + accept a session (generation known, socket registered, no server_info yet). */
+async function openSession(ctx: TestContext): Promise<{ daemonId: string; generation: number }> {
+  const daemonId = await enrollDaemon(ctx);
+  const { generation } = acceptSession(ctx, daemonId);
+  ctx.fakes.sockets.setConnected(daemonId, generation);
+  return { daemonId, generation };
+}
+
+async function sendServerInfo(ctx: TestContext, daemonId: string, generation: number): Promise<void> {
+  await handleFrame(
+    ctx,
+    daemonId,
+    generation,
+    JSON.stringify({
+      type: "session",
+      message: {
+        type: "status",
+        payload: {
+          status: "server_info",
+          permissions: ["hub.execute"],
+          features: { hubAgentRpc: true, agentRequestReceipts: true },
+        },
+      },
+    }),
+  );
+}
+
+function configYaml(secondStep = false): string {
+  return [
+    "repo: owner/repo",
+    "environments:",
+    "  - name: linux",
+    "    kind: daemon",
+    "    daemon: linux-box",
+    "    cwd: /src/repo",
+    '    worktree: { mode: branch-off, newBranch: "forge/${{ event.number }}" }',
+    "triggers:",
+    "  - name: fix",
+    "    on: github.issue_comment_created",
+    "    max_runtime: 2h",
+    '    filters: { pattern: "@forge", from_users: [me] }',
+    "    routing: { input: device, candidates: [linux], default: linux, auto: { enabled: false } }",
+    "    steps:",
+    "      - id: fix",
+    '        environment: "${{ routing.environment }}"',
+    "        max_runtime: 1h",
+    "        idle_timeout: 5m",
+    "        startup_timeout: 30m",
+    "        agent: { provider: claude, model: m1 }",
+    '        title: "Fix #${{ event.number }}"',
+    "        prompt:",
+    '          - text: "Do it: ${{ paseo.prompt }} in ${{ event.repo }}"',
+    "        github: { permissions: { contents: write, issues: write } }",
+    ...(secondStep
+      ? [
+          "      - id: verify",
+          "        environment: linux",
+          "        max_runtime: 30m",
+          "        idle_timeout: 5m",
+          "        startup_timeout: 30m",
+          "        agent: { provider: claude }",
+          '        title: "Verify"',
+          '        prompt: [{ text: "Verify ${{ event.number }}" }]',
+        ]
+      : []),
+    "",
+  ].join("\n");
+}
+
+function seedProject(ctx: TestContext, secondStep = false): { projectId: string; version: number } {
+  const result = saveConfig(
+    { sql: ctx.sql, now: ctx.now, uuid: ctx.uuid },
+    { yaml: configYaml(secondStep), author: "test", baseVersion: null },
+  );
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error("seed config failed");
+  return { projectId: result.projectId, version: result.version };
+}
+
+interface SeedRunOptions {
+  runId?: string;
+  steps?: Array<{ stepId: string; executionId: string }>;
+  createdOffsetMs?: number;
+  waitingForDaemonId?: string | null;
+}
+
+function seedRun(
+  ctx: TestContext,
+  project: { projectId: string; version: number },
+  options: SeedRunOptions = {},
+): string {
+  const runId = options.runId ?? "run-1";
+  const steps = options.steps ?? [{ stepId: "fix", executionId: "exec-1" }];
+  const now = ctx.now() + (options.createdOffsetMs ?? 0);
+  ctx.sql.run(
+    "INSERT INTO receipts (id, delivery_id, event_name, payload, status, received_at) VALUES (?, ?, 'issue_comment', '{}', 'processed', ?)",
+    `receipt-${runId}`,
+    `delivery-${runId}`,
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, repo_full_name, " +
+      "installation_id, item_number, comment_id, inputs, prompt, context, queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, 'fix', 'accepted', 'owner/repo', 42, 7, 100, '{}', 'fix it please', ?, 0, ?, ?, ?, ?)",
+    runId,
+    `receipt-${runId}`,
+    project.projectId,
+    project.version,
+    JSON.stringify({
+      repo: "owner/repo",
+      number: 7,
+      title: "Path bug",
+      url: "https://github.test/issues/7",
+      actor: "me",
+      headSha: "abc123",
+      labels: [],
+      body: "it broke",
+      isPullRequest: false,
+      contextText: "issue context",
+    }),
+    now + 30 * 60_000,
+    now + 2 * 3_600_000,
+    now,
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO routing_decisions (run_id, source, environment, daemon_slug, created_at) VALUES (?, 'default', 'linux', 'linux-box', ?)",
+    runId,
+    now,
+  );
+  steps.forEach((step, ordinal) => {
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+      `${runId}/step-${ordinal}`,
+      runId,
+      ordinal,
+      step.stepId,
+      step.executionId,
+      now,
+      now,
+    );
+  });
+  ctx.sql.run(
+    "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES (?, ?, ?)",
+    runId,
+    now,
+    options.waitingForDaemonId === undefined ? null : options.waitingForDaemonId,
+  );
+  return runId;
+}
+
+function frames(ctx: TestContext, daemonId: string): Array<Record<string, unknown>> {
+  return ctx.fakes.sockets.framesFor(daemonId).map(
+    (frame) => JSON.parse(frame) as Record<string, unknown>,
+  );
+}
+
+function messageOf(frame: Record<string, unknown>): Record<string, unknown> {
+  return frame["message"] as Record<string, unknown>;
+}
+
+function pendingByKind(ctx: TestContext, executionId: string, kind: string, status = "sent"): string {
+  const row = ctx.sql.one<{ request_id: string }>(
+    "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = ? AND status = ? ORDER BY created_at DESC, request_id DESC LIMIT 1",
+    executionId,
+    kind,
+    status,
+  );
+  if (row === undefined) throw new Error(`no pending ${kind} rpc for ${executionId}`);
+  return row.request_id;
+}
+
+async function daemonSend(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+  message: unknown,
+): Promise<void> {
+  await handleFrame(ctx, daemonId, generation, JSON.stringify({ type: "session", message }));
+}
+
+async function respondCreateOk(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+  executionId: string,
+  agentId = "agent-1",
+): Promise<void> {
+  const requestId = pendingByKind(ctx, executionId, "create_agent");
+  await daemonSend(ctx, daemonId, generation, {
+    type: "status",
+    payload: {
+      requestId,
+      status: "agent_created",
+      accepted: true,
+      agent: { id: agentId, workspaceId: `ws-${agentId}`, status: "idle" },
+    },
+  });
+}
+
+async function respondPromptOk(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+  executionId: string,
+): Promise<void> {
+  const requestId = pendingByKind(ctx, executionId, "send_agent_message");
+  await daemonSend(ctx, daemonId, generation, {
+    type: "send_agent_message_response",
+    payload: { requestId, accepted: true },
+  });
+}
+
+async function agentUpdate(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+  agentId: string,
+  status: string,
+): Promise<void> {
+  await daemonSend(ctx, daemonId, generation, {
+    type: "agent_update",
+    payload: {
+      kind: "upsert",
+      agent: { id: agentId, workspaceId: `ws-${agentId}`, status },
+    },
+  });
+}
+
+interface ExecutionDbRow {
+  status: string;
+  agent_id: string | null;
+  workspace_id: string | null;
+  summary: string | null;
+  error: string | null;
+  launch_intent: string;
+}
+
+function executionRow(ctx: TestContext, executionId: string): ExecutionDbRow {
+  const row = ctx.sql.one<ExecutionDbRow>(
+    "SELECT status, agent_id, workspace_id, summary, error, launch_intent FROM executions WHERE id = ?",
+    executionId,
+  );
+  if (row === undefined) throw new Error(`execution ${executionId} missing`);
+  return row;
+}
+
+function runStatus(ctx: TestContext, runId: string): string {
+  const row = ctx.sql.one<{ status: string; error: string | null }>(
+    "SELECT status, error FROM trigger_runs WHERE id = ?",
+    runId,
+  );
+  if (row === undefined) throw new Error(`run ${runId} missing`);
+  return row.status;
+}
+
+function githubComments(ctx: TestContext): string[] {
+  return ctx.fakes.github.calls
+    .filter((call) => call.method === "createComment")
+    .map((call) => call.args[3] as string);
+}
+
+describe("dispatcher", () => {
+  it("tryDispatch returns offline and creates nothing when the daemon is not connected", async () => {
+    const ctx = makeTestContext();
+    installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    void generation;
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    const outcome = await ctx.dispatcher.tryDispatch(ctx, "run-1");
+    expect(outcome).toBe("offline");
+    expect(ctx.sql.one("SELECT id FROM executions")).toBeUndefined();
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "mintScopedToken")).toEqual([]);
+    expect(
+      ctx.sql.one<{ run_id: string }>("SELECT run_id FROM wakeups WHERE run_id = 'run-1'"),
+    ).toBeDefined();
+  });
+
+  it("dispatches a waiting run on server_info (onConnected) with the upstream create_agent shape", async () => {
+    const ctx = makeTestContext();
+    installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+
+    // Persist-before-send: at the moment the transport is asked to send,
+    // the pending_rpcs row must already exist with status 'sent'.
+    let rowSeenAtSend = false;
+    const fakeSend = ctx.fakes.sockets.send.bind(ctx.fakes.sockets);
+    ctx.sockets.send = (id: string, frame: string): boolean => {
+      const parsed = JSON.parse(frame) as { message?: { requestId?: string } };
+      const requestId = parsed.message?.requestId;
+      if (requestId !== undefined) {
+        const row = ctx.sql.one<{ status: string }>(
+          "SELECT status FROM pending_rpcs WHERE request_id = ?",
+          requestId,
+        );
+        rowSeenAtSend = row?.status === "sent";
+      }
+      return fakeSend(id, frame);
+    };
+
+    await sendServerInfo(ctx, daemonId, generation);
+
+    expect(rowSeenAtSend).toBe(true);
+    expect(runStatus(ctx, "run-1")).toBe("running");
+    expect(
+      ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = 'run-1'"),
+    ).toBeUndefined();
+
+    const sent = frames(ctx, daemonId);
+    expect(sent).toHaveLength(1);
+    const envelope = sent[0] as Record<string, unknown>;
+    expect(envelope["type"]).toBe("session");
+    const message = messageOf(envelope);
+    expect(message["type"]).toBe("create_agent_request");
+    expect(message["idempotencyKey"]).toBe("exec-1");
+    expect(typeof message["requestId"]).toBe("string");
+    const config = message["config"] as Record<string, unknown>;
+    expect(config["provider"]).toBe("claude");
+    expect(config["cwd"]).toBe("/src/repo");
+    expect(config["title"]).toBe("Fix #7");
+    const mcp = (config["mcpServers"] as Record<string, Record<string, unknown>>)["hub"] as Record<string, unknown>;
+    expect(mcp["type"]).toBe("http");
+    expect(mcp["url"]).toBe("https://hub.test/agent-executions/exec-1/mcp");
+    const completionToken = await deriveCompletionToken(ctx.secrets.completionSecret, "exec-1");
+    expect((mcp["headers"] as Record<string, string>)["Authorization"]).toBe(
+      `Bearer ${completionToken}`,
+    );
+    const toolPolicy = config["toolPolicy"] as { preapproved: Array<Record<string, unknown>> };
+    expect(toolPolicy.preapproved).toContainEqual({
+      kind: "mcp",
+      server: "hub",
+      tool: "reply",
+    });
+    expect(toolPolicy.preapproved).toContainEqual({
+      kind: "mcp",
+      server: "hub",
+      tool: "finish_execution",
+    });
+    const env = message["env"] as Record<string, string>;
+    expect(env["GH_TOKEN"]).toBe("test-installation-token");
+    expect(env["GITHUB_TOKEN"]).toBe("test-installation-token");
+    expect(message["worktree"]).toEqual({ mode: "branch-off", newBranch: "forge/7" });
+
+    // Persisted rows never contain the plaintext tokens.
+    const pendingRow = ctx.sql.one<{ payload: string }>(
+      "SELECT payload FROM pending_rpcs WHERE execution_id = 'exec-1'",
+    );
+    expect(pendingRow?.payload).not.toContain("test-installation-token");
+    expect(pendingRow?.payload).not.toContain(completionToken);
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("spawning");
+    expect(exec.launch_intent).not.toContain("test-installation-token");
+    expect(JSON.parse(exec.launch_intent)["prompt"]).toContain("fix it please");
+
+    const lease = ctx.sql.one<{ token_ciphertext: string; revoking: number }>(
+      "SELECT token_ciphertext, revoking FROM token_leases WHERE execution_id = 'exec-1'",
+    );
+    expect(lease).toBeDefined();
+    expect(lease?.token_ciphertext).not.toContain("test-installation-token");
+    expect(lease?.revoking).toBe(0);
+
+    const mint = ctx.fakes.github.calls.find((c) => c.method === "mintScopedToken");
+    expect(mint?.args).toEqual([
+      42,
+      ["owner/repo"],
+      { contents: "write", issues: "write" },
+    ]);
+  });
+
+  it("create_agent response sets agent_id and sends the prompt; prompt ack starts the execution", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-1");
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.agent_id).toBe("agent-1");
+    expect(exec.workspace_id).toBe("ws-agent-1");
+
+    const sent = frames(ctx, daemonId).map(messageOf);
+    const promptMessage = sent.find((m) => m["type"] === "send_agent_message_request");
+    expect(promptMessage).toMatchObject({
+      agentId: "agent-1",
+      messageId: "exec-1",
+      activeTurnBehavior: "steer",
+    });
+    expect(promptMessage?.["text"]).toContain("Do it: fix it please in owner/repo");
+
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    expect(executionRow(ctx, "exec-1").status).toBe("running");
+  });
+
+  it("resends create_agent with the same idempotencyKey after an RPC timeout", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    const firstMessage = messageOf(frames(ctx, daemonId)[0] as Record<string, unknown>);
+    const firstRequestId = firstMessage["requestId"];
+
+    ctx.clock.advance(30_001);
+    await dispatcher.runTimers(ctx);
+
+    const old = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM pending_rpcs WHERE request_id = ?",
+      firstRequestId as string,
+    );
+    expect(old?.status).toBe("timed_out");
+    const sent = frames(ctx, daemonId).map(messageOf);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.["type"]).toBe("create_agent_request");
+    expect(sent[1]?.["idempotencyKey"]).toBe("exec-1");
+    expect(sent[1]?.["requestId"]).not.toBe(firstRequestId);
+    expect(executionRow(ctx, "exec-1").status).toBe("spawning");
+  });
+
+  it("retries create_agent once without tool policy when the daemon rejects the policy", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const requestId = pendingByKind(ctx, "exec-1", "create_agent");
+    await daemonSend(ctx, daemonId, generation, {
+      type: "status",
+      payload: {
+        requestId,
+        status: "agent_create_failed",
+        errorCode: "unknown",
+        error:
+          "Provider 'claude' cannot preapprove exact MCP tools for unattended execution; pick another provider",
+      },
+    });
+
+    const sent = frames(ctx, daemonId).map(messageOf);
+    const retry = sent[sent.length - 1] as Record<string, unknown>;
+    expect(retry["type"]).toBe("create_agent_request");
+    expect(retry["idempotencyKey"]).toBe("exec-1:without-tool-policy");
+    expect((retry["config"] as Record<string, unknown>)["toolPolicy"]).toBeUndefined();
+    expect(executionRow(ctx, "exec-1").status).toBe("spawning");
+
+    await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-9");
+    expect(executionRow(ctx, "exec-1").agent_id).toBe("agent-9");
+  });
+
+  it("fails the execution when create_agent is rejected for another reason", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const requestId = pendingByKind(ctx, "exec-1", "create_agent");
+    await daemonSend(ctx, daemonId, generation, {
+      type: "status",
+      payload: { requestId, status: "agent_create_failed", errorCode: "unknown", error: "boom" },
+    });
+
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("failed");
+    expect(exec.error).toBe("boom");
+    expect(runStatus(ctx, "run-1")).toBe("failed");
+    expect(githubComments(ctx)[0]).toContain("boom");
+    expect(githubComments(ctx)[0]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
+  });
+
+  it("agent_update running then idle succeeds with the default summary, comments, and leases the token", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "idle");
+
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("succeeded");
+    expect(exec.summary).toBe("agent finished without calling finish_execution");
+    expect(runStatus(ctx, "run-1")).toBe("succeeded");
+    const comments = githubComments(ctx);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain("agent finished without calling finish_execution");
+    expect(comments[0]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
+
+    const lease = ctx.sql.one<{ revoking: number; next_attempt_at: number | null }>(
+      "SELECT revoking, next_attempt_at FROM token_leases WHERE execution_id = 'exec-1'",
+    );
+    expect(lease?.revoking).toBe(1);
+    expect(lease?.next_attempt_at).toBe(ctx.now());
+
+    await dispatcher.runTimers(ctx);
+    expect(
+      ctx.fakes.github.calls.filter((c) => c.method === "revokeToken"),
+    ).toEqual([{ method: "revokeToken", args: ["test-installation-token"] }]);
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
+    ).toBeUndefined();
+  });
+
+  it("max_concurrent=1 queues the second run and dispatches it when the first finishes", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, {
+      runId: "run-1",
+      steps: [{ stepId: "fix", executionId: "exec-1" }],
+      waitingForDaemonId: daemonId,
+    });
+    seedRun(ctx, project, {
+      runId: "run-2",
+      steps: [{ stepId: "fix", executionId: "exec-2" }],
+      createdOffsetMs: 1,
+      waitingForDaemonId: daemonId,
+    });
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    expect(await dispatcher.tryDispatch(ctx, "run-2")).toBe("queued");
+    expect(ctx.sql.one("SELECT id FROM executions WHERE id = 'exec-2'")).toBeUndefined();
+
+    await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "idle");
+
+    expect(runStatus(ctx, "run-1")).toBe("succeeded");
+    expect(runStatus(ctx, "run-2")).toBe("running");
+    expect(executionRow(ctx, "exec-2").status).toBe("spawning");
+    const createKeys = frames(ctx, daemonId)
+      .map(messageOf)
+      .filter((m) => m["type"] === "create_agent_request")
+      .map((m) => m["idempotencyKey"]);
+    expect(createKeys).toEqual(["exec-1", "exec-2"]);
+  });
+
+  it("hard deadline fails the execution and the run", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    ctx.sql.run(
+      "UPDATE executions SET hard_deadline_at = ? WHERE id = 'exec-1'",
+      ctx.now() + 1_000,
+    );
+    ctx.clock.advance(1_001);
+    await dispatcher.runTimers(ctx);
+
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("failed");
+    expect(exec.error).toBe("step_hard_timeout");
+    expect(runStatus(ctx, "run-1")).toBe("failed");
+    expect(githubComments(ctx)[0]).toContain("step_hard_timeout");
+    // The terminal execution released its lease and the same runTimers
+    // pass revoked it.
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
+    ).toBeUndefined();
+    expect(
+      ctx.fakes.github.calls.filter((c) => c.method === "revokeToken"),
+    ).toEqual([{ method: "revokeToken", args: ["test-installation-token"] }]);
+  });
+
+  it("progression: finishing step 1 via MCP dispatches step 2 on the same run", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx, true);
+    seedRun(ctx, project, {
+      waitingForDaemonId: daemonId,
+      steps: [
+        { stepId: "fix", executionId: "exec-1" },
+        { stepId: "verify", executionId: "exec-2" },
+      ],
+    });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const token1 = await deriveCompletionToken(ctx.secrets.completionSecret, "exec-1");
+    const finish1 = await handleMcp(
+      ctx,
+      "exec-1",
+      new Request("https://hub.test/agent-executions/exec-1/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token1}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "finish_execution",
+            arguments: { status: "succeeded", summary: "fixed" },
+          },
+        }),
+      }),
+    );
+    expect(finish1.status).toBe(200);
+    expect(executionRow(ctx, "exec-1").status).toBe("succeeded");
+    // No completion comment for an intermediate step; step 2 dispatched.
+    expect(githubComments(ctx)).toEqual([]);
+    expect(executionRow(ctx, "exec-2").status).toBe("spawning");
+    expect(runStatus(ctx, "run-1")).toBe("running");
+
+    const token2 = await deriveCompletionToken(ctx.secrets.completionSecret, "exec-2");
+    const reply = await handleMcp(
+      ctx,
+      "exec-2",
+      new Request("https://hub.test/agent-executions/exec-2/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token2}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "reply", arguments: { body: "verified locally" } },
+        }),
+      }),
+    );
+    expect(reply.status).toBe(200);
+    expect(githubComments(ctx)).toEqual(["verified locally\n\n<!-- forge:reply -->"]);
+
+    const finish2 = await handleMcp(
+      ctx,
+      "exec-2",
+      new Request("https://hub.test/agent-executions/exec-2/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token2}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "finish_execution",
+            arguments: { status: "succeeded", summary: "all verified" },
+          },
+        }),
+      }),
+    );
+    expect(finish2.status).toBe(200);
+    expect(runStatus(ctx, "run-1")).toBe("succeeded");
+    const comments = githubComments(ctx);
+    expect(comments[comments.length - 1]).toContain("all verified");
+    expect(
+      comments[comments.length - 1]?.trimEnd().endsWith("<!-- forge:reply -->"),
+    ).toBe(true);
+  });
+});

@@ -1,0 +1,539 @@
+import type { HubContext } from "../hub/context";
+import { releaseLease } from "./leases";
+import { getDaemonRow } from "../daemons/enrollment";
+
+// Execution lifecycle (plan §5/§7, design §2.3). Ported from upstream
+// `.reference/hub/src/daemons/lifecycle.ts` handleAgentStatus /
+// handleAgentStreamEvent / deadline expiry, with one deliberate ForgeRelay
+// deviation specified for this implementation:
+//   upstream arms an idle deadline when an agent goes idle and FAILS the
+//   execution with step_idle_timeout if finish_execution was never called;
+//   ForgeRelay instead treats "running agent goes idle" as a successful
+//   completion with summary DEFAULT_IDLE_SUMMARY (the agent evidently
+//   finished its turn). Idle deadlines still fail executions that stop
+//   producing any activity while running.
+
+export const HUB_REPLY_MARKER = "<!-- forge:reply -->";
+export const DEFAULT_IDLE_SUMMARY = "agent finished without calling finish_execution";
+export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+
+export type ExecutionStatus = "pending" | "spawning" | "running" | "succeeded" | "failed";
+
+export interface LaunchIntent {
+  runId?: string;
+  stepRunId?: string;
+  stepId?: string;
+  triggerName?: string;
+  daemonId?: string;
+  prompt?: string;
+  title?: string;
+  idleTimeoutMs?: number;
+  startupTimeoutMs?: number;
+  maxRuntimeMs?: number;
+  agent?: { provider?: string; [key: string]: unknown };
+  _agentStarted?: boolean;
+  _initialIdleSeen?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ExecutionRecord {
+  id: string;
+  runId: string;
+  stepRunId: string;
+  daemonId: string;
+  status: ExecutionStatus;
+  agentId: string | null;
+  workspaceId: string | null;
+  launchIntent: LaunchIntent;
+  launchIntentText: string;
+  completionTokenHash: string;
+  startupDeadlineAt: number | null;
+  idleDeadlineAt: number | null;
+  hardDeadlineAt: number;
+  summary: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface ExecutionRow {
+  id: string;
+  run_id: string;
+  step_run_id: string;
+  daemon_id: string;
+  status: string;
+  agent_id: string | null;
+  workspace_id: string | null;
+  launch_intent: string;
+  completion_token_hash: string;
+  startup_deadline_at: number | null;
+  idle_deadline_at: number | null;
+  hard_deadline_at: number;
+  summary: string | null;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+const EXECUTION_COLUMNS =
+  "id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, " +
+  "completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at";
+
+export function parseLaunchIntent(text: string): LaunchIntent {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as LaunchIntent;
+    }
+  } catch {
+    // fall through
+  }
+  return {};
+}
+
+export function rowToExecution(row: ExecutionRow): ExecutionRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    stepRunId: row.step_run_id,
+    daemonId: row.daemon_id,
+    status: row.status as ExecutionStatus,
+    agentId: row.agent_id,
+    workspaceId: row.workspace_id,
+    launchIntent: parseLaunchIntent(row.launch_intent),
+    launchIntentText: row.launch_intent,
+    completionTokenHash: row.completion_token_hash,
+    startupDeadlineAt: row.startup_deadline_at,
+    idleDeadlineAt: row.idle_deadline_at,
+    hardDeadlineAt: row.hard_deadline_at,
+    summary: row.summary,
+    error: row.error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function getExecution(ctx: HubContext, executionId: string): ExecutionRecord | undefined {
+  const row = ctx.sql.one<ExecutionRow>(
+    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE id = ?`,
+    executionId,
+  );
+  return row === undefined ? undefined : rowToExecution(row);
+}
+
+/** Alias. */
+export const getExecutionById = getExecution;
+
+export function getExecutionByAgentId(
+  ctx: HubContext,
+  daemonId: string,
+  agentId: string,
+): ExecutionRecord | undefined {
+  const scoped = ctx.sql.one<ExecutionRow>(
+    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE daemon_id = ? AND agent_id = ? ORDER BY updated_at DESC LIMIT 1`,
+    daemonId,
+    agentId,
+  );
+  if (scoped !== undefined) return rowToExecution(scoped);
+  const anywhere = ctx.sql.one<ExecutionRow>(
+    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE agent_id = ? ORDER BY updated_at DESC LIMIT 1`,
+    agentId,
+  );
+  return anywhere === undefined ? undefined : rowToExecution(anywhere);
+}
+
+export function isTerminalExecutionStatus(status: string): boolean {
+  return status === "succeeded" || status === "failed";
+}
+
+export function ensureReplyMarker(body: string): string {
+  if (body.trimEnd().endsWith(HUB_REPLY_MARKER)) return body.trimEnd();
+  return `${body}\n\n${HUB_REPLY_MARKER}`;
+}
+
+function updateIntentFlags(
+  ctx: HubContext,
+  execution: ExecutionRecord,
+  flags: Partial<LaunchIntent>,
+): LaunchIntent {
+  const changed = Object.entries(flags).some(
+    ([key, value]) => execution.launchIntent[key] !== value,
+  );
+  if (!changed) return execution.launchIntent;
+  const merged: LaunchIntent = { ...execution.launchIntent, ...flags };
+  ctx.sql.run("UPDATE executions SET launch_intent = ? WHERE id = ?", JSON.stringify(merged), execution.id);
+  return merged;
+}
+
+function attachAgent(
+  ctx: HubContext,
+  execution: ExecutionRecord,
+  agentId: string | null | undefined,
+  workspaceId: string | null | undefined,
+): void {
+  const nextAgent =
+    typeof agentId === "string" && agentId !== "" ? agentId : execution.agentId;
+  const nextWorkspace =
+    typeof workspaceId === "string" && workspaceId !== ""
+      ? workspaceId
+      : execution.workspaceId;
+  if (nextAgent === execution.agentId && nextWorkspace === execution.workspaceId) return;
+  ctx.sql.run(
+    "UPDATE executions SET agent_id = ?, workspace_id = ?, updated_at = ? WHERE id = ?",
+    nextAgent,
+    nextWorkspace,
+    ctx.now(),
+    execution.id,
+  );
+}
+
+function transitionToRunning(ctx: HubContext, execution: ExecutionRecord): void {
+  if (execution.status === "spawning" || execution.status === "pending") {
+    ctx.sql.run(
+      "UPDATE executions SET status = 'running', updated_at = ? WHERE id = ? AND status IN ('pending', 'spawning')",
+      ctx.now(),
+      execution.id,
+    );
+    ctx.sql.run(
+      "UPDATE step_runs SET status = 'running', updated_at = ? WHERE id = ?",
+      ctx.now(),
+      execution.stepRunId,
+    );
+  }
+}
+
+function refreshIdleDeadline(ctx: HubContext, execution: ExecutionRecord): void {
+  const idleTimeoutMs = execution.launchIntent.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const deadline = Math.min(ctx.now() + idleTimeoutMs, execution.hardDeadlineAt);
+  ctx.sql.run(
+    "UPDATE executions SET idle_deadline_at = ?, updated_at = ? WHERE id = ?",
+    deadline,
+    ctx.now(),
+    execution.id,
+  );
+}
+
+export interface AgentSnapshotLike {
+  id: string;
+  workspaceId?: string | null;
+  status: string;
+}
+
+/**
+ * Handle a daemon `agent_update` (payload.kind === "upsert") for one
+ * execution. Ported from upstream handleAgentStatus.
+ */
+export async function handleAgentUpdate(
+  ctx: HubContext,
+  executionId: string,
+  agent: AgentSnapshotLike,
+): Promise<void> {
+  let execution = getExecution(ctx, executionId);
+  if (execution === undefined || isTerminalExecutionStatus(execution.status)) return;
+  attachAgent(ctx, execution, agent.id, agent.workspaceId);
+  execution = getExecution(ctx, executionId) ?? execution;
+
+  if (agent.status === "error" || agent.status === "closed") {
+    await failExecution(ctx, executionId, "agent_interrupted");
+    return;
+  }
+  if (agent.status === "initializing") {
+    return;
+  }
+  if (agent.status === "running") {
+    updateIntentFlags(ctx, execution, { _agentStarted: true });
+    transitionToRunning(ctx, execution);
+    const current = getExecution(ctx, executionId) ?? execution;
+    refreshIdleDeadline(ctx, current);
+    return;
+  }
+  if (agent.status === "idle") {
+    if (execution.launchIntent._agentStarted === true) {
+      // ForgeRelay deviation (see header): a started agent going idle has
+      // finished its turn, even without calling finish_execution.
+      await succeedExecution(ctx, executionId, DEFAULT_IDLE_SUMMARY);
+      return;
+    }
+    // Initial idle of a freshly created agent (no turn has begun): start
+    // tracking it and arm the idle deadline instead of completing.
+    updateIntentFlags(ctx, execution, { _initialIdleSeen: true });
+    transitionToRunning(ctx, execution);
+    const current = getExecution(ctx, executionId) ?? execution;
+    refreshIdleDeadline(ctx, current);
+    return;
+  }
+  // Unknown agent status: ignore (upstream AgentStatusSchema rejects it).
+}
+
+/**
+ * Handle a daemon `agent_stream` event. Activity refreshes the idle
+ * deadline; thread/turn/timeline activity marks the agent started and
+ * moves a spawning execution to running (upstream handleAgentStreamEvent).
+ */
+export async function handleAgentStream(
+  ctx: HubContext,
+  executionId: string,
+  agentId: string,
+  event: { type?: unknown; [key: string]: unknown },
+): Promise<void> {
+  let execution = getExecution(ctx, executionId);
+  if (execution === undefined || isTerminalExecutionStatus(execution.status)) return;
+  attachAgent(ctx, execution, agentId, execution.workspaceId);
+  execution = getExecution(ctx, executionId) ?? execution;
+
+  const type = typeof event.type === "string" ? event.type : "";
+  const known = [
+    "thread_started",
+    "turn_started",
+    "timeline",
+    "turn_completed",
+    "turn_failed",
+    "turn_canceled",
+    "permission_requested",
+    "permission_resolved",
+    "attention_required",
+  ].includes(type);
+  if (!known) return;
+
+  updateIntentFlags(ctx, execution, { _agentStarted: true });
+  if (type === "thread_started" || type === "turn_started" || type === "timeline") {
+    transitionToRunning(ctx, execution);
+  }
+  const current = getExecution(ctx, executionId) ?? execution;
+  if (!isTerminalExecutionStatus(current.status)) {
+    refreshIdleDeadline(ctx, current);
+  }
+}
+
+interface RunRow {
+  id: string;
+  status: string;
+  repo_full_name: string;
+  installation_id: number;
+  item_number: number | null;
+}
+
+async function postRunComment(
+  ctx: HubContext,
+  execution: ExecutionRecord,
+  body: string,
+): Promise<void> {
+  const run = ctx.sql.one<RunRow>(
+    "SELECT id, status, repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
+    execution.runId,
+  );
+  if (run === undefined || run.item_number === null) return;
+  try {
+    await ctx.github.createComment(
+      run.installation_id,
+      run.repo_full_name,
+      run.item_number,
+      ensureReplyMarker(body),
+    );
+  } catch (error) {
+    ctx.log("warn", "execution.comment_failed", {
+      executionId: execution.id,
+      runId: execution.runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function finalizeExecution(
+  ctx: HubContext,
+  executionId: string,
+  terminalStatus: "succeeded" | "failed",
+  fields: { summary?: string | null; error?: string | null },
+): Promise<ExecutionRecord | undefined> {
+  const existing = getExecution(ctx, executionId);
+  if (existing === undefined) return undefined;
+  if (isTerminalExecutionStatus(existing.status)) return existing;
+
+  const now = ctx.now();
+  const summary = fields.summary ?? null;
+  const error = fields.error ?? null;
+
+  const outcome = ctx.sql.transaction(() => {
+    const updated = ctx.sql.run(
+      "UPDATE executions SET status = ?, summary = ?, error = ?, idle_deadline_at = NULL, updated_at = ? " +
+        "WHERE id = ? AND status NOT IN ('succeeded', 'failed')",
+      terminalStatus,
+      summary,
+      error,
+      now,
+      executionId,
+    );
+    if (updated.changes === 0) return { transitioned: false, nextStepExists: false };
+    ctx.sql.run(
+      "UPDATE step_runs SET status = ?, updated_at = ? WHERE id = ?",
+      terminalStatus,
+      now,
+      existing.stepRunId,
+    );
+
+    let nextStepExists = false;
+    if (terminalStatus === "succeeded") {
+      const next = ctx.sql.one<{ id: string }>(
+        "SELECT id FROM step_runs WHERE run_id = ? AND status = 'pending' ORDER BY ordinal ASC LIMIT 1",
+        existing.runId,
+      );
+      nextStepExists = next !== undefined;
+      if (nextStepExists) {
+        ctx.sql.run(
+          "UPDATE trigger_runs SET status = 'running', updated_at = ? WHERE id = ?",
+          now,
+          existing.runId,
+        );
+      } else {
+        ctx.sql.run(
+          "UPDATE trigger_runs SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?",
+          now,
+          existing.runId,
+        );
+        ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
+      }
+    } else {
+      ctx.sql.run(
+        "UPDATE trigger_runs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+        error ?? summary ?? "failed",
+        now,
+        existing.runId,
+      );
+      ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
+    }
+    return { transitioned: true, nextStepExists };
+  });
+
+  const execution = getExecution(ctx, executionId) ?? existing;
+  if (!outcome.transitioned) return execution;
+  const runFinal = !outcome.nextStepExists;
+
+  // Release the GitHub token lease (revocation proceeds in runTimers).
+  releaseLease(ctx, executionId);
+
+  if (runFinal) {
+    const body =
+      terminalStatus === "succeeded"
+        ? (summary !== null && summary.trim() !== "" ? summary : "Completed.")
+        : `Execution failed: ${summary !== null && summary.trim() !== "" ? summary : (error ?? "failed")}`;
+    await postRunComment(ctx, execution, body);
+  }
+
+  // Dispatch progression (plan §7: T5 owns everything after dispatch).
+  try {
+    if (terminalStatus === "succeeded" && outcome.nextStepExists) {
+      await ctx.dispatcher.tryDispatch(ctx, execution.runId);
+    } else if (runFinal) {
+      const daemon = getDaemonRow(ctx, execution.daemonId);
+      const generation = daemon?.generation ?? 0;
+      await ctx.dispatcher.onConnected(ctx, execution.daemonId, generation);
+    }
+  } catch (dispatchError) {
+    ctx.log("warn", "execution.next_dispatch_failed", {
+      executionId: execution.id,
+      runId: execution.runId,
+      error: dispatchError instanceof Error ? dispatchError.message : String(dispatchError),
+    });
+  }
+
+  return getExecution(ctx, executionId) ?? execution;
+}
+
+export async function succeedExecution(
+  ctx: HubContext,
+  executionId: string,
+  summary?: string | null,
+): Promise<ExecutionRecord | undefined> {
+  return finalizeExecution(ctx, executionId, "succeeded", {
+    summary: summary ?? null,
+    error: null,
+  });
+}
+
+/**
+ * Fail an execution. `reason` is stored as executions.error; the optional
+ * human-readable `summary` is stored as executions.summary.
+ */
+export async function failExecution(
+  ctx: HubContext,
+  executionId: string,
+  reason: string,
+  summary?: string | null,
+): Promise<ExecutionRecord | undefined> {
+  return finalizeExecution(ctx, executionId, "failed", {
+    summary: summary ?? null,
+    error: reason,
+  });
+}
+
+/** Aliases (upstream naming). */
+export const completeExecution = succeedExecution;
+export const failAgentExecution = failExecution;
+export const completeAgentExecution = succeedExecution;
+
+/**
+ * Finish an execution from the agent (MCP finish_execution tool):
+ * succeeded stores the summary; failed uses the summary as the reason.
+ */
+export async function finishExecution(
+  ctx: HubContext,
+  executionId: string,
+  status: "succeeded" | "failed",
+  summary: string,
+): Promise<ExecutionRecord | undefined> {
+  if (status === "succeeded") {
+    return succeedExecution(ctx, executionId, summary);
+  }
+  return failExecution(ctx, executionId, summary.trim() !== "" ? summary : "failed", summary);
+}
+
+export function deadlineReasonFor(
+  kind: "startup" | "hard" | "idle",
+): string {
+  if (kind === "startup") return "startup_timeout";
+  if (kind === "hard") return "step_hard_timeout";
+  return "step_idle_timeout";
+}
+
+/** Expire every non-terminal execution whose earliest deadline has passed. */
+export async function expireDueExecutions(ctx: HubContext): Promise<void> {
+  const now = ctx.now();
+  const rows = ctx.sql.all<ExecutionRow>(
+    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE status NOT IN ('succeeded', 'failed') ORDER BY hard_deadline_at ASC, id ASC`,
+  );
+  for (const row of rows) {
+    const execution = getExecution(ctx, row.id);
+    if (execution === undefined || isTerminalExecutionStatus(execution.status)) continue;
+    const candidates: Array<{ at: number; kind: "startup" | "hard" | "idle" }> = [];
+    if (
+      execution.status === "spawning" &&
+      execution.startupDeadlineAt !== null &&
+      execution.startupDeadlineAt <= now
+    ) {
+      candidates.push({ at: execution.startupDeadlineAt, kind: "startup" });
+    }
+    if (execution.hardDeadlineAt <= now) {
+      candidates.push({ at: execution.hardDeadlineAt, kind: "hard" });
+    }
+    if (execution.idleDeadlineAt !== null && execution.idleDeadlineAt <= now) {
+      candidates.push({ at: execution.idleDeadlineAt, kind: "idle" });
+    }
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => a.at - b.at);
+    const first = candidates[0] as { at: number; kind: "startup" | "hard" | "idle" };
+    await failExecution(ctx, execution.id, deadlineReasonFor(first.kind));
+  }
+}
+
+/** Earliest deadline among non-terminal executions (alarm scheduling). */
+export function nextExecutionTimerAt(ctx: HubContext): number | null {
+  const row = ctx.sql.one<{ earliest: number | null }>(
+    "SELECT MIN(d) AS earliest FROM (" +
+      "SELECT startup_deadline_at AS d FROM executions WHERE status = 'spawning' AND startup_deadline_at IS NOT NULL " +
+      "UNION ALL SELECT idle_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed') AND idle_deadline_at IS NOT NULL " +
+      "UNION ALL SELECT hard_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed')" +
+      ")",
+  );
+  if (row === undefined || row.earliest === null) return null;
+  return row.earliest;
+}
