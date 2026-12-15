@@ -250,9 +250,12 @@ export function assertMethod(request: Request, allowed: string): void {
 export const BODY_LIMIT_DEFAULT = 64 * 1024;
 export const BODY_LIMIT_CONFIG = 256 * 1024;
 export const BODY_LIMIT_SIMULATE = 1024 * 1024;
+/** Partial PUT bodies carry up to 1MB of content (plus JSON escaping). */
+export const BODY_LIMIT_PARTIAL = 8 * 1024 * 1024;
 
 export function bodyLimitFor(pathname: string): number {
   if (pathname === "/panel/api/simulate") return BODY_LIMIT_SIMULATE;
   if (pathname.startsWith("/panel/api/configs")) return BODY_LIMIT_CONFIG;
+  if (pathname.startsWith("/panel/api/partials")) return BODY_LIMIT_PARTIAL;
   return BODY_LIMIT_DEFAULT;
 }

@@ -1156,7 +1156,9 @@ describe("panel API: configs", () => {
     expect(await jsonBody(res)).toEqual({ ok: true, projectId, version: 3, sourceVersion: 1 });
     const active = getActiveConfig(ctx.sql, projectId);
     expect(active?.version).toBe(3);
-    expect(active?.config.triggers[0]?.steps[0]?.prompt).toEqual(["activated prompt"]);
+    expect(active?.config.triggers[0]?.steps[0]?.prompt).toEqual([
+      { kind: "text", value: "activated prompt" },
+    ]);
     expect(auditRows(ctx).some((row) => row.action === "config.activate" && row.actor === USERNAME)).toBe(true);
 
     const missing = await api(postJson(`/panel/api/configs/${projectId}/activate`, { version: 99 }), deps);
@@ -1814,5 +1816,159 @@ describe("panel API: run timeline anchors (S2)", () => {
     expect(rejectedDetail.run.dispatchedAt).toBeNull();
     expect(rejectedDetail.run.startedAt).toBeNull();
     expect(rejectedDetail.run.finishedAt).toBe(base + 3_000);
+  });
+});
+
+describe("panel prompt partials API", () => {
+  const enc = (path: string): string => encodeURIComponent(path);
+
+  function putPartial(path: string, body: unknown): Request {
+    return new Request(`${BASE}/panel/api/partials/${enc(path)}`, {
+      method: "PUT",
+      headers: validMutationHeaders(),
+      body: JSON.stringify(body),
+    });
+  }
+
+  function deletePartial(path: string, query = ""): Request {
+    return new Request(`${BASE}/panel/api/partials/${enc(path)}${query}`, {
+      method: "DELETE",
+      headers: validMutationHeaders(),
+      body: "{}",
+    });
+  }
+
+  it("session CRUD with CSRF gate, 409/422 shapes, in-use refusal, and audit actor", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+
+    // Unauthenticated read -> 401 JSON.
+    const anon = await api(noAuth(get("/panel/api/partials")), deps);
+    expect(anon.status).toBe(401);
+
+    // PUT without the CSRF header -> 403, nothing written.
+    const noCsrf = await api(
+      postRaw(
+        `/panel/api/partials/${enc("partials/shared.md")}`,
+        JSON.stringify({ content: "x", baseVersion: null }),
+        { "content-type": "application/json", Origin: BASE },
+        "PUT",
+      ),
+      deps,
+    );
+    expect(noCsrf.status).toBe(403);
+    expect(ctx.sql.one("SELECT path FROM prompt_partials")).toBeUndefined();
+
+    // Create via session + CSRF.
+    const created = await api(
+      putPartial("partials/shared.md", { content: "Shared ${{ event.title }}", baseVersion: null }),
+      deps,
+    );
+    expect(created.status).toBe(200);
+    expect(await jsonBody(created)).toMatchObject({ path: "partials/shared.md", version: 1 });
+
+    const putAudit = auditRows(ctx).filter((row) => row.action === "partial.put");
+    expect(putAudit).toHaveLength(1);
+    expect(putAudit[0]?.actor).toBe(USERNAME);
+    expect(putAudit[0]?.detail ?? "").not.toContain("Shared ${{");
+
+    // List + detail.
+    const list = await jsonBody(await api(get("/panel/api/partials"), deps));
+    expect(list.partials).toEqual([
+      expect.objectContaining({
+        path: "partials/shared.md",
+        version: 1,
+        updatedBy: USERNAME,
+        bytes: 25, // UTF-8 length of "Shared ${{ event.title }}"
+      }),
+    ]);
+    const detail = await jsonBody(
+      await api(get(`/panel/api/partials/${enc("partials/shared.md")}`), deps),
+    );
+    expect(detail).toMatchObject({
+      path: "partials/shared.md",
+      version: 1,
+      content: "Shared ${{ event.title }}",
+      updatedBy: USERNAME,
+    });
+
+    // Stale version -> 409 with currentVersion in details.
+    const conflict = await api(
+      putPartial("partials/shared.md", { content: "v2", baseVersion: 99 }),
+      deps,
+    );
+    expect(conflict.status).toBe(409);
+    expect(((await jsonBody(conflict)).error.details.currentVersion)).toBe(1);
+
+    // routing.* in content -> 422.
+    const invalid = await api(
+      putPartial("partials/shared.md", { content: "on ${{ routing.environment }}", baseVersion: 1 }),
+      deps,
+    );
+    expect(invalid.status).toBe(422);
+    expect(((await jsonBody(invalid)).error.details.errors[0].path)).toEqual(["content"]);
+
+    // A config including the partial blocks deletion (409 + usages).
+    const saved = saveConfig(ctx, {
+      yaml: yamlWithPrompt("plain"),
+      author: USERNAME,
+      baseVersion: null,
+    });
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) throw new Error("seed config failed");
+    const includeYaml = stringify({
+      repo: "owner/repo",
+      environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+      triggers: [
+        {
+          name: "fix",
+          on: "github.issue_comment_created",
+          max_runtime: "1h",
+          filters: { pattern: "@forge", from_users: ["me"] },
+          steps: [
+            {
+              id: "fix",
+              environment: "linux",
+              max_runtime: "30m",
+              idle_timeout: "5m",
+              agent: { provider: "claude", mode: "bypassPermissions" },
+              prompt: [{ include: "partials/shared.md" }],
+            },
+          ],
+        },
+      ],
+    });
+    const saved2 = saveConfig(ctx, {
+      yaml: includeYaml,
+      author: USERNAME,
+      baseVersion: 1,
+    });
+    expect(saved2.ok).toBe(true);
+
+    const refused = await api(deletePartial("partials/shared.md", "?baseVersion=1"), deps);
+    expect(refused.status).toBe(409);
+    const refusedBody = await jsonBody(refused);
+    expect(refusedBody.error.code).toBe("partial_in_use");
+    expect(refusedBody.error.details.usages).toEqual([
+      { projectId: saved.projectId, repo: "owner/repo", trigger: "fix", step: "fix" },
+    ]);
+
+    // Switch the active config to text-only, then delete succeeds.
+    const textSaved = saveConfig(ctx, {
+      yaml: yamlWithPrompt("plain again"),
+      author: USERNAME,
+      baseVersion: 2,
+    });
+    expect(textSaved.ok).toBe(true);
+    const deleted = await api(deletePartial("partials/shared.md", "?baseVersion=1"), deps);
+    expect(deleted.status).toBe(200);
+    expect(await jsonBody(deleted)).toEqual({ ok: true, path: "partials/shared.md", deleted: true });
+    const deleteAudit = auditRows(ctx).filter((row) => row.action === "partial.delete");
+    expect(deleteAudit).toHaveLength(1);
+    expect(deleteAudit[0]?.actor).toBe(USERNAME);
+
+    const missing = await api(get(`/panel/api/partials/${enc("partials/shared.md")}`), deps);
+    expect(missing.status).toBe(404);
   });
 });

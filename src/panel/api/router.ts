@@ -66,6 +66,12 @@ import {
   handleValidateConfig,
 } from "./configs";
 import { handleListInbox } from "./inbox";
+import {
+  handleDeletePartial,
+  handleGetPartial,
+  handleListPartials,
+  handlePutPartial,
+} from "./partials";
 import { handleOverview } from "./session";
 import { handleGetReceipt, handleListReceipts, handleSimulate } from "./simulator";
 import { handleGetSystem, handleListAudit } from "./system";
@@ -412,6 +418,22 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a !== undefined && rest.length === 4 && b === "revisions" && c !== undefined) {
         assertMethod(request, "GET");
         return handleGetRevision(ac, a, c);
+      }
+      throw notFound("api route not found");
+    }
+    case "partials": {
+      // The partial path travels as ONE URL segment (the client encodes
+      // "/" as %2F); the router already URL-decodes segments, so `a` is
+      // the full relative path (e.g. "partials/review.md").
+      if (rest.length === 1) {
+        assertMethod(request, "GET");
+        return handleListPartials(ac);
+      }
+      if (a !== undefined && rest.length === 2) {
+        if (request.method.toUpperCase() === "GET") return handleGetPartial(ac, a);
+        if (request.method.toUpperCase() === "PUT") return handlePutPartial(ac, a, await mutationBody());
+        if (request.method.toUpperCase() === "DELETE") return handleDeletePartial(ac, a, await mutationBody());
+        assertMethod(request, "PUT");
       }
       throw notFound("api route not found");
     }

@@ -24,6 +24,7 @@ import type {
   CreatePairingKeyResponse,
   DeviceProjectsResponse,
   DeviceQueueResponse,
+  DeletePartialResponse,
   DevicesResponse,
   GithubResponse,
   InboxResponse,
@@ -34,6 +35,10 @@ import type {
   MfaRequest,
   MfaResponse,
   OverviewResponse,
+  PartialDetailResponse,
+  PartialsResponse,
+  PutPartialRequest,
+  PutPartialResponse,
   ReceiptDetailResponse,
   ReceiptsResponse,
   RegenerateRecoveryCodesRequest,
@@ -435,6 +440,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return post(`/configs/${seg(projectId)}/activate`, body);
     },
     starter: (): Promise<ConfigStarterResponse> => get("/configs/starter"),
+
+    partials: (): Promise<PartialsResponse> => get("/partials"),
+    // The path travels as one segment (encodeURIComponent escapes "/").
+    partial: (path: string): Promise<PartialDetailResponse> => get(`/partials/${seg(path)}`),
+    putPartial: (path: string, body: PutPartialRequest): Promise<PutPartialResponse> =>
+      request<PutPartialResponse>("PUT", `/partials/${seg(path)}`, body),
+    deletePartial: (
+      path: string,
+      baseVersion?: number | null,
+    ): Promise<DeletePartialResponse> =>
+      request<DeletePartialResponse>("DELETE", `/partials/${seg(path)}`, {
+        baseVersion: baseVersion ?? null,
+      }),
 
     simulate: (body: SimulateRequest): Promise<SimulateResponse> => post("/simulate", body),
     receipts: (params: { cursor?: string; limit?: number } = {}): Promise<ReceiptsResponse> =>

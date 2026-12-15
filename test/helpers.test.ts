@@ -11,7 +11,7 @@ describe("makeTestContext", () => {
     const meta = ctx.sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("8");
+    expect(meta?.value).toBe("9");
   });
 
   it("clock advances and sets ctx.now()", () => {

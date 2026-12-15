@@ -24,6 +24,8 @@ const EXPECTED_TABLES = [
   "pending_totp",
   "pending_work",
   "projects",
+  "prompt_partial_revisions",
+  "prompt_partials",
   "rate_limits",
   "receipts",
   "recovery_codes",
@@ -45,7 +47,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 8 (v2..v8)", () => {
+  it("migrate() is idempotent and records schema_version = 9 (v2..v9)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -54,7 +56,7 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("8");
+    expect(meta?.value).toBe("9");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -125,6 +127,18 @@ describe("schema", () => {
     expect(columnsOf("trigger_runs")).toEqual(
       expect.arrayContaining(["comment_kind", "reaction_id", "reaction_content"]),
     );
+    // v9: global prompt-partial library + execution audit column.
+    expect(columnsOf("prompt_partials")).toEqual(
+      expect.arrayContaining([
+        "path", "content", "content_hash", "version", "updated_at", "updated_by",
+      ]),
+    );
+    expect(columnsOf("prompt_partial_revisions")).toEqual(
+      expect.arrayContaining([
+        "path", "version", "content", "content_hash", "created_at", "created_by", "deleted",
+      ]),
+    );
+    expect(columnsOf("executions")).toContain("prompt_partials");
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
     const pairingCols = sql

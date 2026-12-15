@@ -100,6 +100,14 @@ describe("config generator prompt", () => {
     expect(CONFIG_SCHEMA_REFERENCE).toContain("github.issue_comment_created");
   });
 
+  it("the shared schema reference documents prompt include partials as global hub storage", () => {
+    expect(CONFIG_SCHEMA_REFERENCE).toContain('{ include: "partials/x.md" }');
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("stored in the hub (a global library shared by all projects)");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("not in the repository");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("take effect immediately");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("static template variables minus routing.*");
+  });
+
   it("truncates an oversized current YAML and notes the truncation", () => {
     const messages = buildConfigGenerationMessages({
       description: "tweak",
@@ -226,6 +234,27 @@ describe("Workers AI config generator", () => {
       error: "config AI binding unavailable",
       attempts: 0,
     });
+  });
+
+  it("validates generated includes against the supplied partial library", async () => {
+    const includeYaml = VALID_YAML.replace(
+      '- text: "${{ paseo.prompt }}"',
+      '- include: "partials/shared.md"',
+    );
+    const handler = () => ({ yaml: includeYaml, explanation: "" });
+
+    const missing = generatorWith(handler, { partials: new Map() });
+    const missingResult = await missing.generator.generate({ description: "use shared partial" });
+    expect(missingResult.ok).toBe(false);
+    if (!missingResult.ok) {
+      expect(missingResult.issues?.some((i) => /prompt partial not found/.test(i.message))).toBe(true);
+    }
+
+    const present = generatorWith(handler, {
+      partials: new Map([["partials/shared.md", "shared body"]]),
+    });
+    const presentResult = await present.generator.generate({ description: "use shared partial" });
+    expect(presentResult.ok).toBe(true);
   });
 
   it("does not duplicate the fallback when it equals the primary model", async () => {

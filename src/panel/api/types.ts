@@ -613,6 +613,68 @@ export interface ConfigGenerateResponse {
   diff: DiffLine[];
 }
 
+// --- Prompt partials -------------------------------------------------------------
+
+export interface PartialSummary {
+  path: string;
+  version: number;
+  contentHash: string;
+  updatedAt: number;
+  updatedBy: string;
+  bytes: number;
+}
+
+export interface PartialsResponse {
+  partials: PartialSummary[];
+}
+
+export interface PartialDetail {
+  path: string;
+  version: number;
+  content: string;
+  contentHash: string;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface PartialDetailResponse {
+  path: string;
+  version: number;
+  content: string;
+  contentHash: string;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface PutPartialRequest {
+  content: string;
+  baseVersion: number | null;
+  note?: string | null;
+}
+
+export interface PutPartialResponse {
+  path: string;
+  version: number;
+  contentHash: string;
+}
+
+export interface DeletePartialRequest {
+  baseVersion?: number | null;
+}
+
+export interface DeletePartialResponse {
+  ok: true;
+  path: string;
+  deleted: true;
+}
+
+export interface PartialUsage {
+  projectId: string;
+  repo: string;
+  trigger: string;
+  step: string;
+}
+
 // --- Simulator -------------------------------------------------------------------
 
 export interface SimulateRequest {

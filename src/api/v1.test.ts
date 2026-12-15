@@ -10,6 +10,7 @@ import { handlePanelApi, type PanelApiDeps } from "../panel/api/router";
 import { makeStubServices } from "../../test/auth-panel";
 import type { PanelDeps } from "../panel/services";
 import { handleV1Request } from "./v1";
+import { promptPartialByteLength } from "../config/partials";
 
 // Agent config API (spec §4 + §5): Bearer-only auth (cookies ignored),
 // scope gates (debug:read refused everywhere, config:read cannot write),
@@ -227,8 +228,10 @@ describe("v1 config API", () => {
     const res = await handleV1Request(ctx, v1Request("/api/v1/reference", { token: token.key }));
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      schemaReference: string; events: string[]; starterYaml: string;
+      schemaReference: string; events: string[]; starterYaml: string; partials: string[];
     };
+    expect(body.partials).toEqual([]);
+    expect(body.schemaReference).toContain('{ include: "partials/x.md" }');
     expect(body.schemaReference).toContain("continuation");
     expect(body.schemaReference).toContain('"conversation"');
     expect(body.schemaReference).toContain("- title:");
@@ -424,5 +427,237 @@ describe("v1 config API", () => {
     );
     expect(res.status).toBe(400);
     await res.text();
+  });
+});
+
+describe("v1 prompt partials API", () => {
+  const INCLUDE_YAML = [
+    "repo: owner/repo",
+    "environments:",
+    "  - name: linux",
+    "    kind: daemon",
+    "    daemon: linux-box",
+    "    cwd: /src/repo",
+    "triggers:",
+    "  - name: ask",
+    "    on: github.issue_comment_created",
+    "    max_runtime: 1h",
+    '    filters: { pattern: "/ask", from_users: [me] }',
+    "    steps:",
+    "      - id: ask",
+    "        environment: linux",
+    "        max_runtime: 30m",
+    "        idle_timeout: 5m",
+    "        agent: { provider: claude, mode: acceptEdits }",
+    "        prompt:",
+    '          - include: "partials/shared.md"',
+    "",
+  ].join("\n");
+
+  it("CRUD with optimistic versioning, scopes, and audit actor token:<prefix>", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const writer = await mint(ctx, accountId, ["config:read", "config:write"]);
+    const reader = await mint(ctx, accountId, ["config:read"]);
+
+    // Read token cannot write.
+    const denied = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md", {
+        token: reader.key,
+        method: "PUT",
+        body: { content: "x", baseVersion: null },
+      }),
+    );
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as Record<string, unknown>).required).toBe("config:write");
+
+    // Create.
+    const created = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md", {
+        token: writer.key,
+        method: "PUT",
+        body: { content: "Shared ${{ event.title }}", baseVersion: null },
+      }),
+    );
+    expect(created.status).toBe(200);
+    expect(await created.json()).toEqual({ path: "partials/shared.md", version: 1 });
+
+    const auditPut = ctx.sql.one<{ actor: string; detail: string | null }>(
+      "SELECT actor, detail FROM audit_log WHERE action = 'partial.put' ORDER BY id DESC LIMIT 1",
+    );
+    expect(auditPut?.actor).toBe(`token:${writer.prefix}`);
+    expect(auditPut?.detail ?? "").not.toContain("Shared ${{");
+
+    // List + get shapes (reader token may read).
+    const list = await handleV1Request(ctx, v1Request("/api/v1/partials", { token: reader.key }));
+    const listBody = (await list.json()) as { partials: Array<Record<string, unknown>> };
+    expect(listBody.partials).toEqual([
+      {
+        path: "partials/shared.md",
+        version: 1,
+        contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        updatedAt: expect.any(Number),
+        bytes: promptPartialByteLength("Shared ${{ event.title }}"),
+      },
+    ]);
+
+    const got = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md", { token: reader.key }),
+    );
+    expect(got.status).toBe(200);
+    expect(await got.json()).toEqual({
+      path: "partials/shared.md",
+      version: 1,
+      content: "Shared ${{ event.title }}",
+      contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      updatedAt: expect.any(Number),
+    });
+
+    // Reference lists existing partial paths.
+    const reference = await handleV1Request(ctx, v1Request("/api/v1/reference", { token: reader.key }));
+    expect(((await reference.json()) as { partials: string[] }).partials).toEqual([
+      "partials/shared.md",
+    ]);
+
+    // Stale baseVersion -> 409 {currentVersion}.
+    const conflict = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md", {
+        token: writer.key,
+        method: "PUT",
+        body: { content: "v2", baseVersion: 99 },
+      }),
+    );
+    expect(conflict.status).toBe(409);
+    const conflictBody = (await conflict.json()) as Record<string, unknown>;
+    expect(conflictBody.error).toBe("conflict");
+    expect(conflictBody.currentVersion).toBe(1);
+
+    // Invalid content (inputs.*) -> 422.
+    const invalid = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md", {
+        token: writer.key,
+        method: "PUT",
+        body: { content: "on ${{ inputs.device }}", baseVersion: 1 },
+      }),
+    );
+    expect(invalid.status).toBe(422);
+    const invalidBody = (await invalid.json()) as { errors: Array<{ path: string[]; message: string }> };
+    expect(invalidBody.errors[0]?.path).toEqual(["content"]);
+
+    // Traversal path -> 422 (never a lookup). Double-encoded so the URL
+    // parser keeps the segment and the validator sees the decoded `..`.
+    const traversal = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/%252e%252e/secret.md", { token: reader.key }),
+    );
+    expect(traversal.status).toBe(422);
+    await traversal.text();
+  });
+
+  it("validate/save configs resolve includes against the live library; delete refused while in use, then succeeds", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const writer = await mint(ctx, accountId, ["config:read", "config:write"]);
+    const debug = await mint(ctx, accountId, ["debug:read"], "debug-pull");
+
+    // debug:read refused on partials too.
+    const debugList = await handleV1Request(ctx, v1Request("/api/v1/partials", { token: debug.key }));
+    expect(debugList.status).toBe(403);
+    await debugList.text();
+
+    // Config referencing a missing partial fails validation at the include path.
+    const missingValidate = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/config/validate", { token: writer.key, method: "POST", body: { yaml: INCLUDE_YAML } }),
+    );
+    const missingBody = (await missingValidate.json()) as {
+      ok: boolean; errors: Array<{ path: (string | number)[]; message: string }>;
+    };
+    expect(missingBody.ok).toBe(false);
+    expect(missingBody.errors).toContainEqual({
+      path: ["triggers", 0, "steps", 0, "prompt", 0, "include"],
+      message: "prompt partial not found: partials/shared.md",
+    });
+
+    const created = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md", {
+        token: writer.key,
+        method: "PUT",
+        body: { content: "shared body", baseVersion: null },
+      }),
+    );
+    expect(created.status).toBe(200);
+    await created.text();
+
+    const save = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/configs", {
+        token: writer.key,
+        method: "POST",
+        body: { yaml: INCLUDE_YAML, baseVersion: null },
+      }),
+    );
+    expect(save.status).toBe(200);
+    const saved = (await save.json()) as { projectId: string; version: number };
+    expect(saved.version).toBe(1);
+
+    // Delete refused while the active config includes it: 409 with usages.
+    const refused = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md?baseVersion=1", {
+        token: writer.key,
+        method: "DELETE",
+      }),
+    );
+    expect(refused.status).toBe(409);
+    const refusedBody = (await refused.json()) as { error: string; usages: unknown[] };
+    expect(refusedBody.error).toBe("partial_in_use");
+    expect(refusedBody.usages).toEqual([
+      { projectId: saved.projectId, repo: "owner/repo", trigger: "ask", step: "ask" },
+    ]);
+
+    // Remove the include (save a text-only config), then delete succeeds.
+    const textYaml = INCLUDE_YAML.replace(
+      '          - include: "partials/shared.md"',
+      '          - text: "plain"',
+    );
+    const save2 = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/configs", {
+        token: writer.key,
+        method: "POST",
+        body: { yaml: textYaml, baseVersion: 1 },
+      }),
+    );
+    expect(save2.status).toBe(200);
+    await save2.text();
+
+    const deleted = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md?baseVersion=1", {
+        token: writer.key,
+        method: "DELETE",
+      }),
+    );
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ path: "partials/shared.md", deleted: true });
+
+    const auditDelete = ctx.sql.one<{ actor: string }>(
+      "SELECT actor FROM audit_log WHERE action = 'partial.delete' ORDER BY id DESC LIMIT 1",
+    );
+    expect(auditDelete?.actor).toBe(`token:${writer.prefix}`);
+
+    const gone = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/shared.md", { token: writer.key }),
+    );
+    expect(gone.status).toBe(404);
+    await gone.text();
   });
 });

@@ -10,8 +10,10 @@ import { z } from "zod";
 //
 //  - only `daemon` environments (upstream fly/docker kinds are rejected in
 //    compile.ts with a clear message before this schema runs),
-//  - no trigger `values`, step `if` / `output` / `tools`, and no prompt
-//    `include` partials (rejected in compile.ts with a clear message),
+//  - no trigger `values` or step `if` / `output` / `tools` (rejected in
+//    compile.ts with a clear message); prompt `{ include }` blocks ARE
+//    supported, resolved against the hub-stored global partial library
+//    (src/config/partials-store.ts) instead of upstream's repo files,
 //  - step `github` carries permissions only (plan §4 example): ForgeRelay
 //    projects are single-repository and use one GitHub App installation, so
 //    upstream's connection/repositories/duration authority fields do not
@@ -310,9 +312,13 @@ export type AuthoredRouting = z.infer<typeof RoutingSchema>;
 
 // --- steps ------------------------------------------------------------------
 
-// Upstream also allows `{ include: ... }` prompt partials; ForgeRelay rejects
-// them in compile.ts with a clear message, so only `{ text }` is allowed here.
-export const PromptBlockSchema = z.object({ text: z.string() }).strict();
+// Prompt blocks: literal text, or an include of a hub-stored global partial
+// (upstream PromptBlockSchema; the partial content itself is resolved at
+// compile/dispatch time — see compile.ts and partials-store.ts).
+export const PromptBlockSchema = z.union([
+  z.object({ text: z.string() }).strict(),
+  z.object({ include: z.string().min(1) }).strict(),
+]);
 export type PromptBlock = z.infer<typeof PromptBlockSchema>;
 
 export const StepSchema = z

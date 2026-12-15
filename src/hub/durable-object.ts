@@ -11,6 +11,7 @@ import { simulate } from "./simulate";
 import { createGitHubClient } from "../github/client";
 import { createWorkersAiClassifier, type WorkersAiLike } from "../ai/classifier";
 import { generateConfigWithWorkersAi } from "../ai/config-generator";
+import { getPartialContentMap } from "../config/partials-store";
 import {
   authenticateDaemon,
   createEnrollmentToken,
@@ -617,6 +618,7 @@ export class HubDO extends DurableObject<Env> {
               : null,
           primaryModel: env.CONFIG_AI_MODEL,
           fallbackModel: env.AI_MODEL,
+          partials: getPartialContentMap(hub.sql),
           ...input,
         }),
     };

@@ -4,6 +4,14 @@ import { authenticateApiKey, parseScopes, type ApiKeyRow } from "../auth/apikeys
 import { checkRateLimit, clientIp } from "../auth/ratelimit";
 import { compileConfig, GITHUB_SEMANTIC_EVENTS } from "../config/compile";
 import {
+  deletePromptPartial,
+  getPartialContentMap,
+  getPromptPartial,
+  listPromptPartialPaths,
+  listPromptPartials,
+  putPromptPartial,
+} from "../config/partials-store";
+import {
   daemonSlugWarnings,
   getProject,
   githubPermissionWarnings,
@@ -12,7 +20,7 @@ import {
 } from "../config/store";
 import { CONFIG_SCHEMA_REFERENCE } from "../ai/config-generator";
 import { requestDaemonProjects } from "../daemons/projects";
-import { BODY_LIMIT_CONFIG } from "../panel/api/http";
+import { BODY_LIMIT_CONFIG, BODY_LIMIT_PARTIAL } from "../panel/api/http";
 import {
   STARTER_YAML,
   attemptConfigSave,
@@ -44,15 +52,18 @@ type RouteName =
   | "devices"
   | "deviceProjects"
   | "validate"
-  | "configs";
+  | "configs"
+  | "partials"
+  | "partial";
 
 interface Route {
   name: RouteName;
-  method: "GET" | "POST";
+  methods: readonly string[];
   /** Scope required ("config:read" | "config:write"); whoami: any config scope. */
   requiredScope: string;
   projectId?: string;
   slug?: string;
+  partialPath?: string;
 }
 
 interface BearerPrincipal {
@@ -105,31 +116,44 @@ function matchRoute(pathname: string): Route | undefined {
   const rest = segments.slice(2);
   const [a, b, c] = rest as [string?, string?, string?];
   if (rest.length === 1 && a === "whoami") {
-    return { name: "whoami", method: "GET", requiredScope: "config:read" };
+    return { name: "whoami", methods: ["GET"], requiredScope: "config:read" };
   }
   if (rest.length === 1 && a === "reference") {
-    return { name: "reference", method: "GET", requiredScope: "config:read" };
+    return { name: "reference", methods: ["GET"], requiredScope: "config:read" };
   }
   if (rest.length === 1 && a === "projects") {
-    return { name: "projects", method: "GET", requiredScope: "config:read" };
+    return { name: "projects", methods: ["GET"], requiredScope: "config:read" };
   }
   if (rest.length === 3 && a === "projects" && b !== undefined && c === "config") {
-    return { name: "projectConfig", method: "GET", requiredScope: "config:read", projectId: b };
+    return { name: "projectConfig", methods: ["GET"], requiredScope: "config:read", projectId: b };
   }
   if (rest.length === 3 && a === "projects" && b !== undefined && c === "revisions") {
-    return { name: "projectRevisions", method: "GET", requiredScope: "config:read", projectId: b };
+    return { name: "projectRevisions", methods: ["GET"], requiredScope: "config:read", projectId: b };
   }
   if (rest.length === 1 && a === "devices") {
-    return { name: "devices", method: "GET", requiredScope: "config:read" };
+    return { name: "devices", methods: ["GET"], requiredScope: "config:read" };
   }
   if (rest.length === 3 && a === "devices" && b !== undefined && c === "projects") {
-    return { name: "deviceProjects", method: "GET", requiredScope: "config:read", slug: b };
+    return { name: "deviceProjects", methods: ["GET"], requiredScope: "config:read", slug: b };
   }
   if (rest.length === 2 && a === "config" && b === "validate") {
-    return { name: "validate", method: "POST", requiredScope: "config:read" };
+    return { name: "validate", methods: ["POST"], requiredScope: "config:read" };
   }
   if (rest.length === 1 && a === "configs") {
-    return { name: "configs", method: "POST", requiredScope: "config:write" };
+    return { name: "configs", methods: ["POST"], requiredScope: "config:write" };
+  }
+  if (rest.length === 1 && a === "partials") {
+    return { name: "partials", methods: ["GET"], requiredScope: "config:read" };
+  }
+  if (rest.length >= 2 && a === "partials") {
+    // The partial path may contain "/": everything after /partials/ is
+    // the (already segment-decoded) relative path.
+    return {
+      name: "partial",
+      methods: ["GET", "PUT", "DELETE"],
+      requiredScope: "config:read",
+      partialPath: rest.slice(1).join("/"),
+    };
   }
   return undefined;
 }
@@ -145,10 +169,20 @@ const saveSchema = z.strictObject({
   projectId: z.string().min(1).max(200).optional(),
 });
 
+const putPartialSchema = z.strictObject({
+  content: z.string().max(BODY_LIMIT_PARTIAL),
+  baseVersion: z.number().int().min(0).nullable(),
+  note: z.string().max(500).nullable().optional(),
+});
+
 type BodyParse<T> = { ok: true; data: T } | { ok: false; response: Response };
 
-async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<BodyParse<T>> {
-  const read = await readBoundedJsonBody(request, BODY_LIMIT_CONFIG);
+async function readBody<T>(
+  request: Request,
+  schema: z.ZodType<T>,
+  limitBytes: number = BODY_LIMIT_CONFIG,
+): Promise<BodyParse<T>> {
+  const read = await readBoundedJsonBody(request, limitBytes);
   if (read.kind === "wrong_content_type") {
     return { ok: false, response: apiErrorResponse(400, "invalid_content_type", "request body must be JSON") };
   }
@@ -205,20 +239,29 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
   }
 
   // Scope gate. whoami accepts any config scope; every route refuses a
-  // debug:read-only key (it lacks both config scopes).
+  // debug:read-only key (it lacks both config scopes). The partial item
+  // route is read for GET and write for PUT/DELETE.
+  const requestMethod = request.method.toUpperCase();
+  const requiredScope =
+    route.name === "partial"
+      ? requestMethod === "GET" || requestMethod === "HEAD"
+        ? "config:read"
+        : "config:write"
+      : route.requiredScope;
   const hasScope =
     route.name === "whoami"
       ? principal.scopes.includes("config:read") || principal.scopes.includes("config:write")
-      : principal.scopes.includes(route.requiredScope);
+      : principal.scopes.includes(requiredScope);
   if (!hasScope) {
     return apiErrorResponse(403, "insufficient_scope", "this token lacks the required scope", {
-      required: route.requiredScope,
+      required: requiredScope,
     });
   }
 
-  const method = request.method.toUpperCase();
-  const effectiveMethod = method === "HEAD" && route.method === "GET" ? "GET" : method;
-  if (effectiveMethod !== route.method) {
+  const method = requestMethod;
+  const effectiveMethod =
+    method === "HEAD" && route.methods.includes("GET") ? "GET" : method;
+  if (!route.methods.includes(effectiveMethod)) {
     return apiErrorResponse(405, "method_not_allowed", "method not allowed");
   }
 
@@ -234,6 +277,7 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
         schemaReference: CONFIG_SCHEMA_REFERENCE,
         events: [...GITHUB_SEMANTIC_EVENTS],
         starterYaml: STARTER_YAML,
+        partials: listPromptPartialPaths(ctx.sql),
       });
     case "projects":
       return apiJsonResponse({
@@ -293,10 +337,111 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
       const projects = await requestDaemonProjects(ctx, daemon.id);
       return apiJsonResponse({ projects });
     }
+    case "partials":
+      return apiJsonResponse({
+        partials: listPromptPartials(ctx.sql).map((partial) => ({
+          path: partial.path,
+          version: partial.version,
+          contentHash: partial.contentHash,
+          updatedAt: partial.updatedAt,
+          bytes: partial.bytes,
+        })),
+      });
+    case "partial": {
+      const rawPath = route.partialPath as string;
+      if (effectiveMethod === "GET") {
+        let partial: ReturnType<typeof getPromptPartial>;
+        try {
+          partial = getPromptPartial(ctx.sql, rawPath);
+        } catch (error) {
+          return apiErrorResponse(422, "validation_failed", "invalid prompt partial path", {
+            errors: [
+              {
+                path: ["path"],
+                message: error instanceof Error ? error.message : "invalid prompt partial path",
+              },
+            ],
+          });
+        }
+        if (partial === undefined) {
+          return apiErrorResponse(404, "not_found", "prompt partial not found");
+        }
+        return apiJsonResponse({
+          path: partial.path,
+          version: partial.version,
+          content: partial.content,
+          contentHash: partial.contentHash,
+          updatedAt: partial.updatedAt,
+        });
+      }
+      if (effectiveMethod === "PUT") {
+        const body = await readBody(request, putPartialSchema, BODY_LIMIT_PARTIAL);
+        if (!body.ok) return body.response;
+        const result = await putPromptPartial(ctx, {
+          path: rawPath,
+          content: body.data.content,
+          baseVersion: body.data.baseVersion,
+          actor: principal.actor,
+          note: body.data.note ?? null,
+        });
+        if (!result.ok) {
+          if (result.kind === "conflict") {
+            return apiErrorResponse(409, "conflict", "prompt partial version conflict", {
+              currentVersion: result.currentVersion,
+            });
+          }
+          return apiErrorResponse(422, "validation_failed", "prompt partial validation failed", {
+            errors: result.errors,
+          });
+        }
+        return apiJsonResponse({ path: result.path, version: result.version });
+      }
+      // DELETE
+      const rawBaseVersion = new URL(request.url).searchParams.get("baseVersion");
+      let baseVersion: number | null = null;
+      if (rawBaseVersion !== null && rawBaseVersion !== "") {
+        const parsed = Number(rawBaseVersion);
+        if (!Number.isInteger(parsed) || parsed < 0) {
+          return apiErrorResponse(400, "validation_failed", "baseVersion must be a version number", {
+            errors: [{ path: ["baseVersion"], message: "must be a version number" }],
+          });
+        }
+        baseVersion = parsed;
+      }
+      const deleted = deletePromptPartial(ctx, {
+        path: rawPath,
+        actor: principal.actor,
+        baseVersion,
+      });
+      if (!deleted.ok) {
+        if (deleted.kind === "not_found") {
+          return apiErrorResponse(404, "not_found", "prompt partial not found");
+        }
+        if (deleted.kind === "conflict") {
+          return apiErrorResponse(409, "conflict", "prompt partial version conflict", {
+            currentVersion: deleted.currentVersion,
+          });
+        }
+        if (deleted.kind === "in_use") {
+          return apiErrorResponse(
+            409,
+            "partial_in_use",
+            "prompt partial is still included by an active config",
+            { usages: deleted.usages },
+          );
+        }
+        return apiErrorResponse(422, "validation_failed", "prompt partial validation failed", {
+          errors: deleted.errors,
+        });
+      }
+      return apiJsonResponse({ path: deleted.path, deleted: true });
+    }
     case "validate": {
       const body = await readBody(request, validateSchema);
       if (!body.ok) return body.response;
-      const compiled = compileConfig(body.data.yaml);
+      const compiled = compileConfig(body.data.yaml, {
+        partials: getPartialContentMap(ctx.sql),
+      });
       if (!compiled.ok) {
         return apiJsonResponse({ ok: false, errors: compiled.errors, warnings: compiled.warnings });
       }

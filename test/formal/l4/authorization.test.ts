@@ -99,6 +99,13 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/configs/:projectId/export": { access: "session", methods: ["GET"], allow: [404] },
   "/panel/api/configs/:projectId/diff": { access: "session", methods: ["GET"], allow: [400] },
   "/panel/api/configs/:projectId/revisions/:version": { access: "session", methods: ["GET"], allow: [404] },
+  "/panel/api/partials": { access: "session", methods: ["GET"], allow: [200] },
+  // GET missing -> 404; PUT {} -> 400 (schema); DELETE missing -> 404.
+  "/panel/api/partials/:partialPath": {
+    access: "session",
+    methods: ["DELETE", "GET", "PUT"],
+    allow: [400, 404],
+  },
   "/panel/api/simulate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/inbox": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/system": { access: "session", methods: ["GET"], allow: [200] },

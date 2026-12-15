@@ -58,7 +58,7 @@ describe("saveConfig / getActiveConfig", () => {
     expect(active?.version).toBe(1);
     expect(active?.config.repo).toBe("owner/repo");
     expect(active?.config.triggers[0]?.steps[0]?.prompt).toEqual([
-      "fix ${{ event.title }}",
+      { kind: "text", value: "fix ${{ event.title }}" },
     ]);
 
     const projects = listProjects(ctx.sql);
@@ -299,7 +299,7 @@ describe("activateRevision", () => {
     const active = getActiveConfig(ctx.sql, first.projectId);
     expect(active?.version).toBe(3);
     expect(active?.config.triggers[0]?.steps[0]?.prompt).toEqual([
-      "version one prompt",
+      { kind: "text", value: "version one prompt" },
     ]);
     const revision3 = getRevision(ctx.sql, first.projectId, 3);
     expect(revision3?.yaml).toBe(yamlV1);

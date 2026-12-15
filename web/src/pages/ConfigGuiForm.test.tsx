@@ -265,6 +265,53 @@ describe("ConfigGuiForm", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "删除触发器" })[1]!);
     expect((doc()["triggers"] as unknown[]).length).toBe(1);
   });
+
+  it("renders include prompt blocks as an editable path field without corrupting them", () => {
+    const includeYaml = YAML.replace(
+      '- text: "${{ paseo.context }}"',
+      '- text: "${{ paseo.context }}"\n          - include: "partials/shared.md"',
+    );
+    const parsed = parseGuiConfig(includeYaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+
+    render(() => (
+      <>
+        <ConfigGuiForm doc={doc()} onChange={apply} />
+        <pre data-testid="preview">{formatGuiConfig(doc())}</pre>
+      </>
+    ));
+
+    const includeInput = document.getElementById(
+      "gui-step-0-0-prompt-2-include",
+    ) as HTMLInputElement;
+    expect(includeInput).not.toBeNull();
+    expect(includeInput.value).toBe("partials/shared.md");
+    // The text textarea for block 2 must not exist (it is an include).
+    expect(document.getElementById("gui-step-0-0-prompt-2")).toBeNull();
+    expect(screen.getByTestId("preview").textContent ?? "").toContain(
+      "include: partials/shared.md",
+    );
+
+    fireEvent.input(includeInput, { target: { value: "partials/other.md" } });
+    const steps = (
+      (doc()["triggers"] as Array<Record<string, unknown>>)[0]!["steps"] as Array<
+        Record<string, unknown>
+      >
+    )[0]!;
+    const prompt = steps["prompt"] as Array<Record<string, unknown>>;
+    expect(prompt[2]).toEqual({ include: "partials/other.md" });
+    expect(screen.getByTestId("preview").textContent ?? "").toContain(
+      "include: partials/other.md",
+    );
+  });
 });
 
 function readTriggerUsers(doc: JsonRecord): unknown {
