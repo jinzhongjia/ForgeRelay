@@ -1,0 +1,249 @@
+import { z } from "zod";
+import { compileConfig } from "../../config/compile";
+import {
+  activateRevision,
+  daemonSlugWarnings,
+  diffLines,
+  getProject,
+  getRevision,
+  githubPermissionWarnings,
+  listProjects,
+  listRevisions,
+} from "../../config/store";
+import {
+  ApiError,
+  BODY_LIMIT_CONFIG,
+  jsonResponse,
+  notFound,
+  parseWith,
+  type PanelApiContext,
+} from "./http";
+import {
+  STARTER_YAML,
+  attemptConfigSave,
+  getActiveYaml,
+  knownActiveDaemonSlugs,
+  projectUpdatedAt,
+} from "./queries";
+import { panelSecurityHeaders } from "../security-headers";
+import type {
+  ConfigActivateRequest,
+  ConfigDetailResponse,
+  ConfigDiffResponse,
+  ConfigListResponse,
+  ConfigSaveConflictResponse,
+  ConfigValidateResponse,
+  RevisionDetailResponse,
+} from "./types";
+
+// Configs (§3): project list/detail, starter YAML, one revision, diff,
+// validate, save (with the 409 conflict shape), activate, and YAML export.
+// Save/activate audit rows are written inside config/store.ts, exactly as
+// the HTML handlers rely on — no second audit row here.
+
+const YAML_MAX = BODY_LIMIT_CONFIG;
+
+const validateSchema = z.strictObject({
+  yaml: z.string().max(YAML_MAX),
+});
+
+const saveSchema = z.strictObject({
+  yaml: z.string().max(YAML_MAX),
+  baseVersion: z.number().int().min(0).nullable(),
+  note: z.string().max(500).nullable().optional(),
+  projectId: z.string().min(1).max(200).optional(),
+});
+
+const activateSchema = z.strictObject({
+  version: z.number().int().min(0),
+});
+
+function parseVersionSegment(segment: string): number {
+  const parsed = Number(segment);
+  if (!Number.isInteger(parsed) || parsed < 0) throw notFound("config revision not found");
+  return parsed;
+}
+
+function parseOptionalVersionParam(raw: string | null, message: string): number | null {
+  if (raw === null || raw === "") return null;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new ApiError(400, "validation_failed", message);
+  }
+  return parsed;
+}
+
+export function handleListConfigs(ac: PanelApiContext): Response {
+  const projects = listProjects(ac.ctx.sql).map((project) => ({
+    id: project.id,
+    repo: project.repo,
+    activeVersion: project.activeVersion,
+    createdAt: project.createdAt,
+    updatedAt: projectUpdatedAt(ac.ctx.sql, project),
+  }));
+  const body: ConfigListResponse = { projects };
+  return jsonResponse(body);
+}
+
+export function handleStarterConfig(ac: PanelApiContext): Response {
+  void ac;
+  return jsonResponse({ yaml: STARTER_YAML });
+}
+
+export function handleGetConfig(ac: PanelApiContext, projectId: string): Response {
+  const project = getProject(ac.ctx.sql, projectId);
+  if (project === undefined) throw notFound("config project not found");
+  const active = getActiveYaml(ac.ctx.sql, project);
+  const body: ConfigDetailResponse = {
+    project: {
+      id: project.id,
+      repo: project.repo,
+      activeVersion: project.activeVersion,
+      createdAt: project.createdAt,
+      updatedAt: projectUpdatedAt(ac.ctx.sql, project),
+    },
+    activeVersion: project.activeVersion,
+    activeYaml: active?.yaml ?? null,
+    revisions: listRevisions(ac.ctx.sql, project.id).map((revision) => ({
+      version: revision.version,
+      author: revision.author,
+      note: revision.note,
+      baseVersion: revision.baseVersion,
+      createdAt: revision.createdAt,
+    })),
+  };
+  return jsonResponse(body);
+}
+
+export function handleGetRevision(ac: PanelApiContext, projectId: string, versionRaw: string): Response {
+  const version = parseVersionSegment(versionRaw);
+  const project = getProject(ac.ctx.sql, projectId);
+  if (project === undefined) throw notFound("config project not found");
+  const revision = getRevision(ac.ctx.sql, project.id, version);
+  if (revision === undefined) throw notFound("config revision not found");
+  const body: RevisionDetailResponse = {
+    projectId: project.id,
+    version: revision.version,
+    yaml: revision.yaml,
+    author: revision.author,
+    note: revision.note,
+    baseVersion: revision.baseVersion,
+    createdAt: revision.createdAt,
+  };
+  return jsonResponse(body);
+}
+
+export function handleConfigDiff(ac: PanelApiContext, projectId: string): Response {
+  const fromVersion = parseOptionalVersionParam(ac.url.searchParams.get("from"), "from must be a version number");
+  if (fromVersion === null) {
+    throw new ApiError(400, "validation_failed", "from query parameter is required", {
+      issues: [{ path: ["from"], message: "is required" }],
+    });
+  }
+  const toVersionParam = parseOptionalVersionParam(ac.url.searchParams.get("to"), "to must be a version number");
+  const project = getProject(ac.ctx.sql, projectId);
+  if (project === undefined) throw notFound("config project not found");
+  const fromRevision = getRevision(ac.ctx.sql, project.id, fromVersion);
+  const toVersion = toVersionParam ?? project.activeVersion;
+  const toRevision =
+    toVersion !== null && toVersion !== undefined ? getRevision(ac.ctx.sql, project.id, toVersion) : undefined;
+  if (fromRevision === undefined || toRevision === undefined) {
+    throw notFound("config revision not found");
+  }
+  const body: ConfigDiffResponse = {
+    projectId: project.id,
+    fromVersion: fromRevision.version,
+    toVersion: toRevision.version,
+    lines: diffLines(fromRevision.yaml, toRevision.yaml),
+  };
+  return jsonResponse(body);
+}
+
+export function handleValidateConfig(ac: PanelApiContext, rawBody: unknown): Response {
+  const input = parseWith(validateSchema, rawBody);
+  const compiled = compileConfig(input.yaml);
+  if (!compiled.ok) {
+    const body: ConfigValidateResponse = { ok: false, errors: compiled.errors, warnings: compiled.warnings };
+    return jsonResponse(body);
+  }
+  const warnings = [
+    ...compiled.warnings,
+    ...daemonSlugWarnings(compiled.config, knownActiveDaemonSlugs(ac.ctx.sql)),
+    ...githubPermissionWarnings(ac.ctx.sql, compiled.config),
+  ];
+  const body: ConfigValidateResponse = { ok: true, errors: [], warnings };
+  return jsonResponse(body);
+}
+
+export function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): Response {
+  const input = parseWith(saveSchema, rawBody);
+  const attempt = attemptConfigSave(ac.ctx, ac.email, {
+    yaml: input.yaml,
+    note: input.note ?? null,
+    baseVersion: input.baseVersion,
+    ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+  });
+  if (attempt.kind === "saved") {
+    return jsonResponse({ ok: true, projectId: attempt.projectId, version: attempt.version, warnings: attempt.warnings });
+  }
+  if (attempt.kind === "conflict") {
+    const conflict = {
+      currentVersion: attempt.currentVersion,
+      currentYaml: attempt.currentYaml,
+      diff: diffLines(attempt.currentYaml, input.yaml),
+    };
+    const body: ConfigSaveConflictResponse = {
+      error: {
+        code: "conflict",
+        message: "config version conflict: the active version has changed",
+        details: { conflict },
+      },
+      conflict,
+    };
+    return jsonResponse(body, 409);
+  }
+  throw new ApiError(400, "validation_failed", "config validation failed", {
+    errors: attempt.errors,
+    warnings: attempt.warnings,
+  });
+}
+
+export function handleActivateConfig(ac: PanelApiContext, projectId: string, rawBody: unknown): Response {
+  const input = parseWith(activateSchema, rawBody) as ConfigActivateRequest;
+  const project = getProject(ac.ctx.sql, projectId);
+  if (project === undefined) throw notFound("config project not found");
+  if (getRevision(ac.ctx.sql, project.id, input.version) === undefined) {
+    throw notFound("config revision not found");
+  }
+  const result = activateRevision(ac.ctx, project.id, input.version, ac.email);
+  if (!result.ok) {
+    throw new ApiError(400, "validation_failed", "config activation failed", {
+      errors: result.errors,
+      warnings: [],
+    });
+  }
+  return jsonResponse({ ok: true, projectId: result.projectId, version: result.version, sourceVersion: result.sourceVersion });
+}
+
+export function handleExportConfig(ac: PanelApiContext, projectId: string): Response {
+  const project = getProject(ac.ctx.sql, projectId);
+  if (project === undefined) throw notFound("config project not found");
+  const versionParam = parseOptionalVersionParam(ac.url.searchParams.get("version"), "version must be a version number");
+  let revision: ReturnType<typeof getRevision>;
+  if (versionParam !== null) {
+    revision = getRevision(ac.ctx.sql, project.id, versionParam);
+    if (revision === undefined) throw notFound("config revision not found");
+  } else if (project.activeVersion !== null) {
+    revision = getRevision(ac.ctx.sql, project.id, project.activeVersion);
+  }
+  if (revision === undefined) throw notFound("config revision not found");
+  const filename = `${project.repo.replace(/\//g, "-").replace(/["\r\n]/g, "_")}-v${revision.version}.yml`;
+  return new Response(revision.yaml, {
+    status: 200,
+    headers: {
+      "content-type": "text/yaml; charset=utf-8",
+      "content-disposition": `attachment; filename="${filename}"`,
+      ...panelSecurityHeaders(),
+    },
+  });
+}

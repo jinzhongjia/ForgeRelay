@@ -14,51 +14,25 @@ import {
   setText,
 } from "./shared";
 
+import {
+  listGithubInstallations,
+  listGithubRepositories,
+  listRecentReceipts,
+  webhookUrlFor,
+} from "../api/queries";
+
 // GitHub `/panel/github` (design §8): webhook URL, which secrets are set
 // (booleans only), installations/repositories from SQL, and the last 20
-// receipts with replay.
-
-interface InstallationRow {
-  installation_id: number;
-  account_login: string;
-  suspended: number;
-  updated_at: number;
-}
-
-interface RepositoryRow {
-  installation_id: number;
-  repository_id: number;
-  full_name: string;
-  enabled: number;
-}
-
-interface ReceiptRow {
-  id: string;
-  delivery_id: string;
-  event_name: string;
-  action: string | null;
-  repository_full_name: string | null;
-  sender_login: string | null;
-  status: string;
-  drop_reason: string | null;
-  received_at: number;
-}
+// receipts with replay. Queries live in src/panel/api/queries.ts.
 
 export function handleGithub(pc: PanelPageContext): PanelHandlerResult {
   const { ctx } = pc;
-  const webhookUrl = `${ctx.publicUrl.replace(/\/+$/, "")}/webhook`;
+  const webhookUrl = webhookUrlFor(ctx.publicUrl);
   const flags = pc.secretFlags;
 
-  const installations = ctx.sql.all<InstallationRow>(
-    "SELECT installation_id, account_login, suspended, updated_at FROM github_installations ORDER BY installation_id ASC",
-  );
-  const repositories = ctx.sql.all<RepositoryRow>(
-    "SELECT installation_id, repository_id, full_name, enabled FROM github_repositories ORDER BY full_name ASC",
-  );
-  const receipts = ctx.sql.all<ReceiptRow>(
-    "SELECT id, delivery_id, event_name, action, repository_full_name, sender_login, status, drop_reason, received_at " +
-      "FROM receipts ORDER BY received_at DESC LIMIT 20",
-  );
+  const installations = listGithubInstallations(ctx.sql);
+  const repositories = listGithubRepositories(ctx.sql);
+  const receipts = listRecentReceipts(ctx.sql, 20);
 
   const installationRows = installations.map((row) =>
     html`<tr><td>${formatInt(row.installation_id)}</td><td>${row.account_login}</td><td>${row.suspended === 1 ? "已挂起" : "正常"}</td><td>${formatTime(row.updated_at)}</td></tr>`,

@@ -1,6 +1,10 @@
 import { checkCsrf, verifyAccessJwtDetailed } from "./auth";
 import { layout } from "./html";
-import type { PanelDeps, PanelHandlerResult, PanelPageContext, PanelSecretFlags } from "./services";
+import { handlePanelApi, resolveSecretFlags } from "./api/router";
+import { errorBody, jsonResponse } from "./api/http";
+import type { PanelDeps, PanelHandlerResult, PanelPageContext } from "./services";
+
+export { handlePanelApi };
 import { handleHome } from "./pages/home";
 import {
   handleActivateRevision,
@@ -48,40 +52,8 @@ export type { PanelDeps } from "./services";
 // handlers are HTML forms; successful writes redirect 303 with a flash
 // message in the query string.
 
-function resolveSecretFlags(deps: PanelDeps): PanelSecretFlags {
-  const { ctx, env } = deps;
-  const fromEnv = (key: string): boolean | undefined => {
-    const value = env[key];
-    if (value === undefined) return undefined;
-    if (typeof value === "boolean") return value;
-    return value !== "";
-  };
-  const secretIsSet = (value: string | undefined): boolean =>
-    value !== undefined && value !== "";
-  return {
-    webhookSecretSet:
-      deps.secrets?.webhookSecretSet ??
-      deps.webhookSecretSet ??
-      fromEnv("WEBHOOK_SECRET_SET") ??
-      fromEnv("WEBHOOK_SECRET") ??
-      secretIsSet(ctx.secrets.webhookSecret),
-    pepperSet:
-      deps.secrets?.pepperSet ??
-      deps.pepperSet ??
-      fromEnv("PEPPER_SET") ??
-      fromEnv("PEPPER") ??
-      secretIsSet(ctx.secrets.pepper),
-    completionSecretSet:
-      deps.secrets?.completionSecretSet ??
-      deps.completionSecretSet ??
-      fromEnv("COMPLETION_SECRET_SET") ??
-      fromEnv("COMPLETION_SECRET") ??
-      secretIsSet(ctx.secrets.completionSecret),
-    appIdSet: deps.secrets?.appIdSet ?? secretIsSet(ctx.secrets.appId),
-    appPrivateKeySet:
-      deps.secrets?.appPrivateKeySet ?? secretIsSet(ctx.secrets.appPrivateKeyPem),
-  };
-}
+// resolveSecretFlags lives in src/panel/api/router.ts (shared by the
+// HTML panel and the JSON API, which resolve flags identically).
 
 function simplePage(title: string, heading: string, message: string, status: number): Response {
   const body = `<h1>${heading}</h1><p>${message}</p>`;
@@ -355,10 +327,15 @@ export async function handlePanel(request: Request, deps: PanelDeps): Promise<Re
     env: { DEV_ALLOW_UNAUTHENTICATED: env.DEV_ALLOW_UNAUTHENTICATED },
   });
   const user = auth.user;
+  const isApi = path === "/panel/api" || path.startsWith("/panel/api/");
   if (user === null) {
     // Fix 8: log only the sanitized failure category, and hint the two
     // configuration values that most commonly mismatch.
     ctx.log("warn", "panel.access_auth_failed", { reason: auth.reason, path });
+    if (isApi) {
+      // §2: API auth failures are 401 JSON, never a redirect or HTML page.
+      return jsonResponse(errorBody("unauthorized", "authentication required"), 401);
+    }
     return simplePage(
       "未登录",
       "401 未登录",
@@ -366,6 +343,13 @@ export async function handlePanel(request: Request, deps: PanelDeps): Promise<Re
         "<p>提示：登录失败时请检查 Access 团队域名（ACCESS_TEAM_DOMAIN）与应用 AUD（ACCESS_AUD）是否与 Access 应用的配置一致。</p>",
       401,
     );
+  }
+
+  // 1b. JSON API: runs AFTER the Access check above (with the verified
+  // email), before the HTML form CSRF check and form parsing — the API
+  // applies its own stricter §2 CSRF/body gate and always answers JSON.
+  if (isApi) {
+    return handlePanelApi(request, { ...deps, email: user.email });
   }
 
   // 2. CSRF for state-changing requests.

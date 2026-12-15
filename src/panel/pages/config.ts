@@ -9,10 +9,18 @@ import {
   githubPermissionWarnings,
   listProjects,
   listRevisions,
-  saveConfig,
   type Project,
   type Revision,
 } from "../../config/store";
+import {
+  STARTER_YAML,
+  attemptConfigSave,
+  getActiveYaml,
+  knownActiveDaemonSlugs,
+  projectUpdatedAt,
+} from "../api/queries";
+
+export { knownActiveDaemonSlugs };
 import { html, raw } from "../html";
 import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
@@ -37,31 +45,8 @@ import {
 // YAML and keeps the user's text. History only grows: activate copies an
 // old revision into a new version.
 
-const STARTER_YAML = `repo: owner/repo
-environments:
-  - name: linux
-    kind: daemon
-    # 配对后从「设备」页复制的设备 slug;仓库必须已在该设备上克隆到 cwd 的绝对路径
-    daemon: linux-box
-    cwd: /src/repo
-triggers:
-  - name: fix
-    on: github.issue_comment_created
-    max_runtime: 2h
-    filters: { pattern: "@forge", from_users: [me] }
-    steps:
-      - id: fix
-        environment: linux
-        max_runtime: 1h
-        idle_timeout: 10m
-        # 无人值守运行需要显式 mode,否则 agent 可能卡在权限确认上;
-        # bypassPermissions 风险较高(工具调用不再逐个确认),仅自用环境使用
-        agent: { provider: claude, mode: bypassPermissions }
-        prompt:
-          - text: "\${{ paseo.prompt }}"
-          - text: "\${{ paseo.context }}"
-        github: { permissions: { contents: write, issues: write, pull_requests: write } }
-`;
+// STARTER_YAML lives in src/panel/api/queries.ts, shared with the API's
+// GET /panel/api/configs/starter.
 
 function parseBaseVersion(rawValue: string): number | null | undefined {
   const trimmed = rawValue.trim();
@@ -69,13 +54,6 @@ function parseBaseVersion(rawValue: string): number | null | undefined {
   const parsed = Number(trimmed);
   if (!Number.isInteger(parsed) || parsed < 0) return undefined;
   return parsed;
-}
-
-function activeYaml(pc: PanelPageContext, project: Project): { version: number; yaml: string } | undefined {
-  if (project.activeVersion === null) return undefined;
-  const revision = getRevision(pc.ctx.sql, project.id, project.activeVersion);
-  if (revision === undefined) return undefined;
-  return { version: revision.version, yaml: revision.yaml };
 }
 
 interface EditorState {
@@ -184,18 +162,10 @@ function historyHtml(pc: PanelPageContext, project: Project): string {
     </table>`;
 }
 
-function projectUpdatedAt(pc: PanelPageContext, project: Project): number | null {
-  const row = pc.ctx.sql.one<{ updated_at: number | null }>(
-    "SELECT MAX(created_at) AS updated_at FROM config_revisions WHERE project_id = ?",
-    project.id,
-  );
-  return row?.updated_at ?? null;
-}
-
 export function handleConfigList(pc: PanelPageContext): PanelHandlerResult {
   const projects = listProjects(pc.ctx.sql);
   const rows = projects.map((project) => {
-    const updated = projectUpdatedAt(pc, project);
+    const updated = projectUpdatedAt(pc.ctx.sql, project);
     return html`<tr>
       <td><a href="/panel/config/${seg(project.id)}">${project.repo}</a></td>
       <td>${project.activeVersion === null ? "（无）" : `v${formatInt(project.activeVersion)}`}</td>
@@ -249,7 +219,7 @@ export function handleConfigProject(
     const body = html`<h1>配置</h1><p class="bad-text">未找到项目：${projectId}</p><p><a href="/panel/config">返回配置列表</a></p>`;
     return panelResult(htmlResponse(pc, "配置", "config", body, 404));
   }
-  const active = activeYaml(pc, project);
+  const active = getActiveYaml(pc.ctx.sql, project);
   // ?version=N views that revision's YAML in the editor (base stays active).
   const viewParam = pc.url.searchParams.get("version");
   let yamlText = active?.yaml ?? "";
@@ -291,7 +261,7 @@ export function handleConfigRevision(
     const body = html`<h1>配置版本</h1><p class="bad-text">未找到该版本</p><p><a href="/panel/config">返回配置列表</a></p>`;
     return panelResult(htmlResponse(pc, "配置版本", "config", body, 404));
   }
-  const active = activeYaml(pc, project);
+  const active = getActiveYaml(pc.ctx.sql, project);
   const state: EditorState = {
     projectId: project.id,
     yaml: revision.yaml,
@@ -357,64 +327,8 @@ async function readImportYaml(pc: PanelPageContext): Promise<string> {
   return formField(pc, "yaml", "config_yaml", "content");
 }
 
-interface SaveOutcome {
-  kind: "saved";
-  projectId: string;
-  version: number;
-  warnings: ConfigIssue[];
-}
-type SaveAttempt =
-  | SaveOutcome
-  | { kind: "errors"; errors: ConfigIssue[]; warnings: ConfigIssue[] }
-  | { kind: "conflict"; currentVersion: number | null; currentYaml: string };
-
-/** Slugs of enrolled active daemons, for the Fix 6 save/validate warnings. */
-export function knownActiveDaemonSlugs(pc: PanelPageContext): string[] {
-  try {
-    return pc.ctx.sql
-      .all<{ slug: string }>("SELECT slug FROM daemons WHERE status = 'active'")
-      .map((row) => row.slug);
-  } catch {
-    return [];
-  }
-}
-
-function attemptSave(
-  pc: PanelPageContext,
-  input: { yaml: string; note: string | null; baseVersion: number | null; projectId?: string },
-): SaveAttempt {
-  const result = saveConfig(pc.ctx, {
-    yaml: input.yaml,
-    author: pc.email,
-    note: input.note,
-    baseVersion: input.baseVersion,
-    knownDaemonSlugs: knownActiveDaemonSlugs(pc),
-    ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
-  });
-  if (result.ok) {
-    return { kind: "saved", projectId: result.projectId, version: result.version, warnings: result.warnings };
-  }
-  if ("conflict" in result) {
-    let currentYaml = "";
-    if (input.projectId !== undefined) {
-      const project = getProject(pc.ctx.sql, input.projectId);
-      const active = project !== undefined ? activeYaml(pc, project) : undefined;
-      currentYaml = active?.yaml ?? "";
-    } else if (result.conflict.currentVersion !== null) {
-      // New-project import whose repo already exists: find it by repo.
-      const probe = compileConfig(input.yaml);
-      if (probe.ok) {
-        const project = listProjects(pc.ctx.sql).find((entry) => entry.repo === probe.config.repo);
-        if (project !== undefined) {
-          const active = activeYaml(pc, project);
-          currentYaml = active?.yaml ?? "";
-        }
-      }
-    }
-    return { kind: "conflict", currentVersion: result.conflict.currentVersion, currentYaml };
-  }
-  return { kind: "errors", errors: result.errors, warnings: result.warnings };
-}
+// The shared save path (compile + optimistic check + conflict YAML
+// resolution) is attemptConfigSave in src/panel/api/queries.ts.
 
 export function handleConfigPost(
   pc: PanelPageContext,
@@ -456,7 +370,7 @@ export function handleConfigPost(
     if (compiled.ok) {
       const warnings = [
         ...compiled.warnings,
-        ...daemonSlugWarnings(compiled.config, knownActiveDaemonSlugs(pc)),
+        ...daemonSlugWarnings(compiled.config, knownActiveDaemonSlugs(pc.ctx.sql)),
         ...githubPermissionWarnings(pc.ctx.sql, compiled.config),
       ];
       return renderEditor([], warnings, undefined, undefined, "校验通过，尚未保存。");
@@ -471,7 +385,7 @@ export function handleConfigPost(
     );
   }
 
-  const attempt = attemptSave(pc, {
+  const attempt = attemptConfigSave(pc.ctx, pc.email, {
     yaml: yamlText,
     note: note === "" ? null : note,
     baseVersion,
@@ -522,7 +436,7 @@ export async function handleConfigImport(
     return panelResult(redirect303(project !== undefined ? `/panel/config/${seg(project.id)}` : "/panel/config", "base_version 无效", "error"));
   }
 
-  const attempt = attemptSave(pc, {
+  const attempt = attemptConfigSave(pc.ctx, pc.email, {
     yaml: yamlText,
     note: note === "" ? null : note,
     baseVersion,

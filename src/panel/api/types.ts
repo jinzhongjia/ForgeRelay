@@ -1,0 +1,494 @@
+/**
+ * Shared request/response types for the panel JSON API (`/panel/api/*`,
+ * docs/panel-spa-plan.md §3). This module is type-only by design: it has no
+ * runtime imports, so the browser app (`web/`, P2) can import these types
+ * without pulling any Worker code into the bundle.
+ *
+ * Times are integer epoch milliseconds; the SPA formats them for display.
+ *
+ * Secrets and data exposure (§2) — deliberately excluded from every type
+ * below, after reviewing each response against the storage schema:
+ * - daemon credential material: `daemons.credential_verifier` (and the
+ *   daemon `machine_id`, which the UI never needs);
+ * - one-time credential verifiers: `enrollment_tokens.verifier` and
+ *   `pairing_keys.verifier` (only hashes are ever stored);
+ * - GitHub App installation tokens: `token_leases.token_ciphertext` and
+ *   `installation_token_cache.token_ciphertext`;
+ * - execution secrets: `executions.launch_intent` (its env values can
+ *   carry credentials) and `executions.completion_token_hash`;
+ * - review dedup material: `trigger_runs.review_key`;
+ * - webhook verification material: `receipts.signature_hash`
+ *   (receipt `delivery_id` is shown only as a plain identifier);
+ * - every secret *value* (webhook secret, pepper, completion secret,
+ *   GitHub App private key, Access JWTs): the GitHub/system responses
+ *   carry only boolean "configured" flags, deliberately named without
+ *   the word for the secret itself (`webhookConfigured`, …), and the
+ *   system row counts use UI-safe aliases (`enrollments`, `leases`,
+ *   `installationsCache`, `pairings`) instead of raw table names.
+ *
+ * The single exception is `CreatePairingKeyResponse`: the freshly minted
+ * pairing key (and the `paseo hub connect --api-key …` command embedding
+ * it) is returned exactly once, in that create response only. It is never
+ * stored by the API, never audited, and the SPA must keep it only in the
+ * dialog's local state (panel-spa-plan §2).
+ */
+
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    details?: unknown;
+  };
+}
+
+/** One validation/config issue: a structural path plus a short message. */
+export interface ConfigIssue {
+  path: (string | number)[];
+  message: string;
+}
+
+/** Empty JSON body for mutations that take no input fields. */
+export type EmptyRequest = Record<string, never>;
+
+/** Optional pagination inputs accepted by the list endpoints. */
+export interface PageQuery {
+  cursor?: string;
+  limit?: number;
+}
+
+// --- Session -----------------------------------------------------------------
+
+export interface MeResponse {
+  email: string;
+  publicUrl: string;
+}
+
+// --- Home / overview -----------------------------------------------------------
+
+export interface RunSummary {
+  id: string;
+  status: string;
+  triggerName: string;
+  repoFullName: string;
+  itemNumber: number | null;
+  createdAt: number;
+  daemonSlug: string | null;
+  environment: string | null;
+  routingSource: string | null;
+}
+
+export interface OverviewResponse {
+  devicesOnline: number;
+  devicesTotal: number;
+  runningToday: number;
+  queuedToday: number;
+  unmatched7d: number;
+  recentRuns: RunSummary[];
+}
+
+// --- Devices -------------------------------------------------------------------
+
+export interface DeviceSummary {
+  id: string;
+  slug: string;
+  name: string;
+  hostname: string | null;
+  platform: string | null;
+  version: string | null;
+  permissions: string[];
+  canExecute: boolean;
+  status: string;
+  generation: number;
+  maxConcurrent: number;
+  connected: boolean;
+  lastSeenAt: number | null;
+  createdAt: number;
+  runningCount: number;
+  queuedCount: number;
+}
+
+export interface DevicesResponse {
+  devices: DeviceSummary[];
+}
+
+export interface CreatePairingKeyRequest {
+  execute: boolean;
+}
+
+/** One-time only: the sole response allowed to carry a pairing credential. */
+export interface CreatePairingKeyResponse {
+  key: string;
+  expiresAt: number;
+  command: string;
+}
+
+export interface SetDeviceExecuteRequest {
+  enabled: boolean;
+}
+
+export interface SetDeviceExecuteResponse {
+  ok: true;
+  deviceId: string;
+  enabled: boolean;
+}
+
+export interface SetDeviceMaxConcurrentRequest {
+  value: number;
+}
+
+export interface SetDeviceMaxConcurrentResponse {
+  ok: true;
+  deviceId: string;
+  value: number;
+}
+
+export interface RenameDeviceRequest {
+  slug: string;
+}
+
+export interface RenameDeviceResponse {
+  ok: true;
+  deviceId: string;
+  slug: string;
+}
+
+export interface RevokeDeviceRequest {
+  confirmSlug: string;
+}
+
+export interface RevokeDeviceResponse {
+  ok: true;
+  deviceId: string;
+  slug: string;
+}
+
+export interface DeviceQueueResponse {
+  deviceId: string;
+  slug: string;
+  queuedRuns: RunSummary[];
+}
+
+export interface CancelRunResponse {
+  ok: true;
+  runId: string;
+}
+
+// --- GitHub --------------------------------------------------------------------
+
+export interface GithubInstallation {
+  installationId: number;
+  accountLogin: string;
+  suspended: boolean;
+  updatedAt: number;
+}
+
+export interface GithubRepository {
+  installationId: number;
+  repositoryId: number;
+  fullName: string;
+  enabled: boolean;
+}
+
+export interface GithubLastSync {
+  ok: boolean;
+  installations: number;
+  repositories: number;
+  at: number;
+  error?: string;
+}
+
+export interface ReceiptSummary {
+  id: string;
+  deliveryId: string;
+  eventName: string;
+  action: string | null;
+  repositoryFullName: string | null;
+  senderLogin: string | null;
+  status: string;
+  dropReason: string | null;
+  receivedAt: number;
+}
+
+export interface GithubResponse {
+  webhookUrl: string;
+  webhookConfigured: boolean;
+  pepperConfigured: boolean;
+  completionConfigured: boolean;
+  installations: GithubInstallation[];
+  repositories: GithubRepository[];
+  lastSync: GithubLastSync | null;
+  recentReceipts: ReceiptSummary[];
+}
+
+export interface SyncGithubResponse {
+  ok: boolean;
+  installations: number;
+  repositories: number;
+  error?: string;
+}
+
+export interface SetRepositoryEnabledRequest {
+  enabled: boolean;
+}
+
+export interface SetRepositoryEnabledResponse {
+  ok: true;
+  installationId: number;
+  repositoryId: number;
+  enabled: boolean;
+}
+
+export interface ReplayReceiptResponse {
+  ok: true;
+  receiptId: string;
+}
+
+// --- Configs -------------------------------------------------------------------
+
+export interface ConfigProjectSummary {
+  id: string;
+  repo: string;
+  activeVersion: number | null;
+  createdAt: number;
+  updatedAt: number | null;
+}
+
+export interface ConfigListResponse {
+  projects: ConfigProjectSummary[];
+}
+
+export interface RevisionSummary {
+  version: number;
+  author: string;
+  note: string | null;
+  baseVersion: number | null;
+  createdAt: number;
+}
+
+export interface ConfigDetailResponse {
+  project: ConfigProjectSummary;
+  activeVersion: number | null;
+  activeYaml: string | null;
+  revisions: RevisionSummary[];
+}
+
+export interface RevisionDetailResponse {
+  projectId: string;
+  version: number;
+  yaml: string;
+  author: string;
+  note: string | null;
+  baseVersion: number | null;
+  createdAt: number;
+}
+
+export interface DiffLine {
+  op: " " | "+" | "-";
+  line: string;
+}
+
+export interface ConfigDiffResponse {
+  projectId: string;
+  fromVersion: number;
+  toVersion: number;
+  lines: DiffLine[];
+}
+
+export interface ConfigValidateRequest {
+  yaml: string;
+}
+
+export interface ConfigValidateResponse {
+  ok: boolean;
+  errors: ConfigIssue[];
+  warnings: ConfigIssue[];
+}
+
+export interface ConfigSaveRequest {
+  yaml: string;
+  baseVersion: number | null;
+  note?: string | null;
+  projectId?: string;
+}
+
+export interface ConfigSaveResponse {
+  ok: true;
+  projectId: string;
+  version: number;
+  warnings: ConfigIssue[];
+}
+
+export interface ConfigConflict {
+  currentVersion: number | null;
+  currentYaml: string;
+  diff: DiffLine[];
+}
+
+/**
+ * 409 body for a stale `baseVersion` save (§3): the standard error envelope
+ * plus a top-level `conflict` object, mirrored under `error.details`.
+ */
+export interface ConfigSaveConflictResponse {
+  error: {
+    code: string;
+    message: string;
+    details: { conflict: ConfigConflict };
+  };
+  conflict: ConfigConflict;
+}
+
+export interface ConfigActivateRequest {
+  version: number;
+}
+
+export interface ConfigActivateResponse {
+  ok: true;
+  projectId: string;
+  version: number;
+  sourceVersion: number;
+}
+
+export interface ConfigStarterResponse {
+  yaml: string;
+}
+
+// --- Simulator -------------------------------------------------------------------
+
+export interface SimulateRequest {
+  eventName: string;
+  payload: unknown;
+  yaml?: string;
+  callAi: boolean;
+}
+
+export interface SimulateResponse {
+  result: unknown;
+}
+
+export interface ReceiptDetailResponse {
+  id: string;
+  eventName: string;
+  action: string | null;
+  repositoryFullName: string | null;
+  senderLogin: string | null;
+  status: string;
+  receivedAt: number;
+  payload: unknown;
+}
+
+// --- Activity --------------------------------------------------------------------
+
+export interface RunsResponse {
+  runs: RunSummary[];
+  nextCursor: string | null;
+}
+
+export interface RunDetail {
+  id: string;
+  receiptId: string;
+  projectId: string;
+  configVersion: number;
+  triggerName: string;
+  status: string;
+  repoFullName: string;
+  installationId: number;
+  itemNumber: number | null;
+  commentId: number | null;
+  inputs: unknown;
+  prompt: string;
+  context: string;
+  error: string | null;
+  queuedNoticeSent: boolean;
+  startupDeadlineAt: number | null;
+  deadlineAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RoutingDecisionResponse {
+  source: string;
+  environment: string;
+  daemonSlug: string;
+  confidence: number | null;
+  reason: string | null;
+  model: string | null;
+  createdAt: number;
+}
+
+export interface StepRunSummary {
+  id: string;
+  ordinal: number;
+  stepId: string;
+  executionId: string;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExecutionSummary {
+  id: string;
+  status: string;
+  daemonId: string;
+  agentId: string | null;
+  workspaceId: string | null;
+  startupDeadlineAt: number | null;
+  idleDeadlineAt: number | null;
+  hardDeadlineAt: number;
+  summary: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RunDetailResponse {
+  run: RunDetail;
+  routing: RoutingDecisionResponse | null;
+  stepRuns: StepRunSummary[];
+  executions: ExecutionSummary[];
+}
+
+// --- Inbox -------------------------------------------------------------------------
+
+export interface InboxItem {
+  id: string;
+  eventName: string;
+  action: string | null;
+  repositoryFullName: string | null;
+  senderLogin: string | null;
+  dropReason: string | null;
+  receivedAt: number;
+  processedAt: number | null;
+}
+
+export interface InboxResponse {
+  receipts: InboxItem[];
+  nextCursor: string | null;
+}
+
+// --- System --------------------------------------------------------------------------
+
+export interface ChecklistItem {
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface SystemResponse {
+  checklist: ChecklistItem[];
+  lastSync: GithubLastSync | null;
+  counts: Record<string, number>;
+}
+
+export interface AuditItem {
+  id: number;
+  at: number;
+  actor: string;
+  action: string;
+  target: string | null;
+  detail: unknown;
+}
+
+export interface AuditResponse {
+  audit: AuditItem[];
+  nextCursor: string | null;
+}

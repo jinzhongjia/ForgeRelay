@@ -2,52 +2,31 @@ import { html, raw } from "../html";
 import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
 import { formatInt, formatTime, htmlResponse, parseJsonSafe, seg } from "./shared";
+import {
+  RUN_STATUSES,
+  getRoutingDecision,
+  getRunDetailRow,
+  listExecutions,
+  listRunRows,
+  listStepRuns,
+} from "../api/queries";
 
 // 活动 `/panel/activity` + run detail (design §8): run list with status/repo
 // filters; detail shows run fields, the routing decision, step_runs and
-// executions.
-
-interface RunRow {
-  id: string;
-  receipt_id: string;
-  project_id: string;
-  config_version: number;
-  trigger_name: string;
-  status: string;
-  repo_full_name: string;
-  item_number: number | null;
-  comment_id: number | null;
-  error: string | null;
-  created_at: number;
-  updated_at: number;
-  daemon_slug: string | null;
-  routing_source: string | null;
-}
-
-const RUN_STATUSES = ["accepted", "queued", "running", "succeeded", "failed", "timed_out", "rejected"] as const;
+// executions. Queries live in src/panel/api/queries.ts, shared with the API.
 
 export function handleActivity(pc: PanelPageContext): PanelHandlerResult {
   const statusFilter = pc.url.searchParams.get("status") ?? "";
   const repoFilter = pc.url.searchParams.get("repo") ?? "";
 
-  const conditions: string[] = [];
-  const bindings: (string | number)[] = [];
-  if (statusFilter !== "") {
-    conditions.push("r.status = ?");
-    bindings.push(statusFilter);
-  }
-  if (repoFilter !== "") {
-    conditions.push("r.repo_full_name LIKE ?");
-    bindings.push(`%${repoFilter}%`);
-  }
-  const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")} ` : "";
-  const runs = pc.ctx.sql.all<RunRow>(
-    "SELECT r.id, r.receipt_id, r.project_id, r.config_version, r.trigger_name, r.status, " +
-      "r.repo_full_name, r.item_number, r.comment_id, r.error, r.created_at, r.updated_at, " +
-      "d.daemon_slug AS daemon_slug, d.source AS routing_source " +
-      "FROM trigger_runs r LEFT JOIN routing_decisions d ON d.run_id = r.id " +
-      `${where}ORDER BY r.created_at DESC LIMIT 100`,
-    ...bindings,
+  const runs = listRunRows(
+    pc.ctx.sql,
+    {
+      ...(statusFilter !== "" ? { status: statusFilter } : {}),
+      ...(repoFilter !== "" ? { repo: repoFilter } : {}),
+    },
+    100,
+    null,
   );
 
   const statusOptions = RUN_STATUSES.map((status) =>
@@ -85,95 +64,21 @@ export function handleActivity(pc: PanelPageContext): PanelHandlerResult {
   return panelResult(htmlResponse(pc, "活动", "activity", body));
 }
 
-interface RunDetailRow {
-  id: string;
-  receipt_id: string;
-  project_id: string;
-  config_version: number;
-  trigger_name: string;
-  status: string;
-  review_key: string | null;
-  repo_full_name: string;
-  installation_id: number;
-  item_number: number | null;
-  comment_id: number | null;
-  inputs: string;
-  prompt: string;
-  context: string;
-  error: string | null;
-  queued_notice_sent: number;
-  startup_deadline_at: number | null;
-  deadline_at: number;
-  created_at: number;
-  updated_at: number;
-}
-
-interface RoutingRow {
-  source: string;
-  environment: string;
-  daemon_slug: string;
-  confidence: number | null;
-  reason: string | null;
-  model: string | null;
-  created_at: number;
-}
-
-interface StepRunRow {
-  id: string;
-  ordinal: number;
-  step_id: string;
-  execution_id: string;
-  status: string;
-  created_at: number;
-  updated_at: number;
-}
-
-interface ExecutionRow {
-  id: string;
-  status: string;
-  daemon_id: string;
-  agent_id: string | null;
-  workspace_id: string | null;
-  startup_deadline_at: number | null;
-  idle_deadline_at: number | null;
-  hard_deadline_at: number;
-  summary: string | null;
-  error: string | null;
-  created_at: number;
-  updated_at: number;
-}
-
 function kvRow(term: string, value: unknown): string {
   const text = value === null || value === undefined || value === "" ? "—" : String(value);
   return html`<dt>${term}</dt><dd>${text}</dd>`;
 }
 
 export function handleActivityDetail(pc: PanelPageContext, runId: string): PanelHandlerResult {
-  const run = pc.ctx.sql.one<RunDetailRow>(
-    "SELECT id, receipt_id, project_id, config_version, trigger_name, status, review_key, " +
-      "repo_full_name, installation_id, item_number, comment_id, inputs, prompt, context, error, " +
-      "queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at " +
-      "FROM trigger_runs WHERE id = ?",
-    runId,
-  );
+  const run = getRunDetailRow(pc.ctx.sql, runId);
   if (run === undefined) {
     const body = html`<h1>运行详情</h1><p class="bad-text">未找到运行：${runId}</p><p><a href="/panel/activity">返回活动列表</a></p>`;
     return panelResult(htmlResponse(pc, "运行详情", "activity", body, 404));
   }
 
-  const routing = pc.ctx.sql.one<RoutingRow>(
-    "SELECT source, environment, daemon_slug, confidence, reason, model, created_at FROM routing_decisions WHERE run_id = ?",
-    runId,
-  );
-  const steps = pc.ctx.sql.all<StepRunRow>(
-    "SELECT id, ordinal, step_id, execution_id, status, created_at, updated_at FROM step_runs WHERE run_id = ? ORDER BY ordinal ASC",
-    runId,
-  );
-  const executions = pc.ctx.sql.all<ExecutionRow>(
-    "SELECT id, status, daemon_id, agent_id, workspace_id, startup_deadline_at, idle_deadline_at, " +
-      "hard_deadline_at, summary, error, created_at, updated_at FROM executions WHERE run_id = ? ORDER BY created_at ASC",
-    runId,
-  );
+  const routing = getRoutingDecision(pc.ctx.sql, runId);
+  const steps = listStepRuns(pc.ctx.sql, runId);
+  const executions = listExecutions(pc.ctx.sql, runId);
 
   const repoRef = run.item_number !== null ? `${run.repo_full_name}#${run.item_number}` : run.repo_full_name;
   const inputsPretty = JSON.stringify(parseJsonSafe(run.inputs, run.inputs), null, 2);

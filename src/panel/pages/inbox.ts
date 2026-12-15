@@ -2,26 +2,14 @@ import { html, raw } from "../html";
 import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
 import { formatTime, htmlResponse, seg } from "./shared";
+import { listDroppedReceipts } from "../api/queries";
 
 // 未匹配 `/panel/inbox` (design §8): dropped receipts with their drop reason,
-// each linking into the simulator prefilled with that receipt.
-
-interface DroppedReceiptRow {
-  id: string;
-  event_name: string;
-  action: string | null;
-  repository_full_name: string | null;
-  sender_login: string | null;
-  drop_reason: string | null;
-  received_at: number;
-  processed_at: number | null;
-}
+// each linking into the simulator prefilled with that receipt. The query
+// lives in src/panel/api/queries.ts, shared with the paginated API.
 
 export function handleInbox(pc: PanelPageContext): PanelHandlerResult {
-  const rows = pc.ctx.sql.all<DroppedReceiptRow>(
-    "SELECT id, event_name, action, repository_full_name, sender_login, drop_reason, received_at, processed_at " +
-      "FROM receipts WHERE status = 'dropped' ORDER BY received_at DESC LIMIT 100",
-  );
+  const rows = listDroppedReceipts(pc.ctx.sql, 100, null);
   const bodyRows = rows.map((row) =>
     html`<tr>
       <td>${row.event_name}${row.action !== null ? ` (${row.action})` : ""}</td>

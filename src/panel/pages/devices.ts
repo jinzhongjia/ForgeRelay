@@ -12,104 +12,29 @@ import {
   redirect303,
   seg,
 } from "./shared";
+import {
+  getDaemonById,
+  isDaemonConnected as isDaemonConnectedQuery,
+  isValidDaemonSlug,
+  listDaemonRows,
+  pairingCommand,
+  runsForDaemon,
+  type DaemonRow,
+  type EnrollmentNotice,
+} from "../api/queries";
+
+export { DAEMON_SLUG_PATTERN, isValidDaemonSlug, pairingCommand } from "../api/queries";
+export type { EnrollmentNotice } from "../api/queries";
 
 // 设备 `/panel/devices` (design §8): device table with connection state via
 // PanelServices.isConnected, per-device run/queue counts, execute toggle,
 // max_concurrent edit, revoke (type-the-slug confirmation), one-time
 // enrollment token display, and per-device queue cancellation.
 
-interface DaemonRow {
-  id: string;
-  slug: string;
-  name: string;
-  hostname: string | null;
-  platform: string | null;
-  version: string | null;
-  permissions: string;
-  status: string;
-  generation: number;
-  max_concurrent: number;
-  connected: number;
-  last_seen_at: number | null;
-  created_at: number;
-}
-
-interface DeviceRunRow {
-  run_id: string;
-  status: string;
-  trigger_name: string;
-  repo_full_name: string;
-  item_number: number | null;
-  created_at: number;
-  daemon_slug: string | null;
-  daemon_id: string | null;
-  via: string;
-}
-
+// Daemon rows, per-device run attribution, the pairing command and slug
+// validation live in src/panel/api/queries.ts, shared with the JSON API.
 export function isDaemonConnected(pc: PanelPageContext, daemon: Pick<DaemonRow, "id" | "connected">): boolean {
-  let connected = false;
-  try {
-    connected = pc.services.isConnected(daemon.id);
-  } catch {
-    connected = false;
-  }
-  return connected || daemon.connected === 1;
-}
-
-function getDaemon(pc: PanelPageContext, daemonId: string): DaemonRow | undefined {
-  return pc.ctx.sql.one<DaemonRow>(
-    "SELECT id, slug, name, hostname, platform, version, permissions, status, generation, " +
-      "max_concurrent, connected, last_seen_at, created_at FROM daemons WHERE id = ?",
-    daemonId,
-  );
-}
-
-/** Runs attributed to a device via routing decision (slug), execution (daemon id) or wakeup (daemon id). */
-function runsForDaemon(pc: PanelPageContext, daemon: DaemonRow): DeviceRunRow[] {
-  const byId = new Map<string, DeviceRunRow>();
-  const rows = pc.ctx.sql.all<DeviceRunRow>(
-    "SELECT r.id AS run_id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "d.daemon_slug AS daemon_slug, NULL AS daemon_id, 'routing' AS via " +
-      "FROM trigger_runs r JOIN routing_decisions d ON d.run_id = r.id WHERE d.daemon_slug = ? " +
-      "UNION ALL " +
-      "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "NULL, e.daemon_id, 'execution' " +
-      "FROM trigger_runs r JOIN executions e ON e.run_id = r.id WHERE e.daemon_id = ? " +
-      "UNION ALL " +
-      "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "NULL, w.waiting_for_daemon_id, 'wakeup' " +
-      "FROM trigger_runs r JOIN wakeups w ON w.run_id = r.id WHERE w.waiting_for_daemon_id = ?",
-    daemon.slug,
-    daemon.id,
-    daemon.id,
-  );
-  for (const row of rows) {
-    const existing = byId.get(row.run_id);
-    if (existing === undefined) byId.set(row.run_id, row);
-  }
-  return [...byId.values()].sort((a, b) => b.created_at - a.created_at);
-}
-
-interface EnrollmentNotice {
-  token: string;
-  expiresAt: number;
-  permissions: string[];
-}
-
-/** Exact real-CLI command for a pairing key (Fix 1; there is no --enroll). */
-export function pairingCommand(publicUrl: string, notice: EnrollmentNotice): string {
-  const base = publicUrl.replace(/\/+$/, "");
-  const permissionArgs = notice.permissions.includes("hub.execute")
-    ? " --permission hub.execute"
-    : "";
-  return `paseo hub connect ${base} --api-key ${notice.token}${permissionArgs}`;
-}
-
-/** Daemon slug format accepted by the rename form (Fix 6). */
-export const DAEMON_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u;
-
-export function isValidDaemonSlug(slug: string): boolean {
-  return slug.length >= 1 && slug.length <= 72 && DAEMON_SLUG_PATTERN.test(slug);
+  return isDaemonConnectedQuery(pc.services, daemon);
 }
 
 export function handleDevices(
@@ -117,10 +42,7 @@ export function handleDevices(
   enrollment?: EnrollmentNotice,
 ): PanelHandlerResult {
   const { ctx } = pc;
-  const daemons = ctx.sql.all<DaemonRow>(
-    "SELECT id, slug, name, hostname, platform, version, permissions, status, generation, " +
-      "max_concurrent, connected, last_seen_at, created_at FROM daemons ORDER BY slug ASC",
-  );
+  const daemons = listDaemonRows(ctx.sql);
 
   const enrollmentHtml =
     enrollment !== undefined
@@ -138,7 +60,7 @@ export function handleDevices(
   for (const daemon of daemons) {
     const canExecute = hasExecutePermission(daemon.permissions);
     const connected = isDaemonConnected(pc, daemon);
-    const deviceRuns = runsForDaemon(pc, daemon);
+    const deviceRuns = runsForDaemon(pc.ctx.sql, daemon);
     const runningCount = deviceRuns.filter((run) => run.status === "running").length;
     const queuedRuns = deviceRuns.filter((run) => run.status === "queued" || run.status === "accepted");
     const queuedCount = queuedRuns.length;
@@ -264,7 +186,7 @@ export async function handleRenameDaemon(
   pc: PanelPageContext,
   daemonId: string,
 ): Promise<PanelHandlerResult> {
-  const daemon = getDaemon(pc, daemonId);
+  const daemon = getDaemonById(pc.ctx.sql, daemonId);
   if (daemon === undefined) {
     return panelResult(redirect303("/panel/devices", `未找到设备：${daemonId}`, "error"));
   }
@@ -301,7 +223,7 @@ export async function handleToggleExecute(
   pc: PanelPageContext,
   daemonId: string,
 ): Promise<PanelHandlerResult> {
-  const daemon = getDaemon(pc, daemonId);
+  const daemon = getDaemonById(pc.ctx.sql, daemonId);
   if (daemon === undefined) {
     return panelResult(redirect303("/panel/devices", `未找到设备：${daemonId}`, "error"));
   }
@@ -328,7 +250,7 @@ export async function handleSetMaxConcurrent(
   pc: PanelPageContext,
   daemonId: string,
 ): Promise<PanelHandlerResult> {
-  const daemon = getDaemon(pc, daemonId);
+  const daemon = getDaemonById(pc.ctx.sql, daemonId);
   if (daemon === undefined) {
     return panelResult(redirect303("/panel/devices", `未找到设备：${daemonId}`, "error"));
   }
@@ -357,7 +279,7 @@ export async function handleRevokeDaemon(
   pc: PanelPageContext,
   daemonId: string,
 ): Promise<PanelHandlerResult> {
-  const daemon = getDaemon(pc, daemonId);
+  const daemon = getDaemonById(pc.ctx.sql, daemonId);
   if (daemon === undefined) {
     return panelResult(redirect303("/panel/devices", `未找到设备：${daemonId}`, "error"));
   }

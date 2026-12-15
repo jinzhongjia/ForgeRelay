@@ -2,31 +2,17 @@ import { html, raw } from "../html";
 import type { PanelPageContext, PanelHandlerResult } from "../services";
 import { panelResult } from "../services";
 import { escapePreText, formField, formFieldTrimmed, htmlResponse, seg } from "./shared";
+import { getReceiptPayload, listRecentReceipts, type ReceiptPayloadRow } from "../api/queries";
 
 // 模拟器 `/panel/simulator` (design §8): paste an event name + JSON payload
 // (or load a recent receipt), optionally supply draft YAML, optionally call
 // AI; the result is shown as pretty JSON plus a per-trigger table when the
 // service returns one.
 
-interface ReceiptSummaryRow {
-  id: string;
-  event_name: string;
-  repository_full_name: string | null;
-  received_at: number;
-}
-
-interface ReceiptRow {
-  id: string;
-  event_name: string;
-  payload: string;
-}
+type ReceiptRow = ReceiptPayloadRow;
 
 function loadReceipt(pc: PanelPageContext, receiptId: string): ReceiptRow | undefined {
-  if (receiptId === "") return undefined;
-  return pc.ctx.sql.one<ReceiptRow>(
-    "SELECT id, event_name, payload FROM receipts WHERE id = ?",
-    receiptId,
-  );
+  return getReceiptPayload(pc.ctx.sql, receiptId);
 }
 
 function prefillFromQuery(pc: PanelPageContext): { eventName: string; payloadText: string } {
@@ -51,9 +37,7 @@ function simulatorFormHtml(
   pc: PanelPageContext,
   state: { eventName: string; payloadText: string; yamlText: string; callAi: boolean },
 ): string {
-  const recent = pc.ctx.sql.all<ReceiptSummaryRow>(
-    "SELECT id, event_name, repository_full_name, received_at FROM receipts ORDER BY received_at DESC LIMIT 20",
-  );
+  const recent = listRecentReceipts(pc.ctx.sql, 20);
   const options = recent.map((row) =>
     html`<option value="${row.id}">${row.event_name} · ${row.repository_full_name ?? "—"} · ${row.id}</option>`,
   ).join("");
