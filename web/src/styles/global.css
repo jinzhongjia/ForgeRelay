@@ -1220,24 +1220,69 @@ a:hover {
   white-space: pre;
 }
 
+/* Highlight overlay: the token <pre> sits behind a transparent-text
+   textarea. Both layers use .yaml-code-text (defined last below so it wins
+   over the generic .textarea metrics) for identical typography. */
+.yaml-overlay-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.yaml-highlight {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  overflow: hidden;
+  /* Reserve the same gutter the textarea's scrollbar takes. */
+  scrollbar-gutter: stable;
+  pointer-events: none;
+  color: #24292e;
+  z-index: 0;
+}
+
 .yaml-textarea {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
   border: none;
   border-radius: 0;
-  padding: 8px 12px;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-sm);
-  line-height: 20px;
   resize: vertical;
   min-height: 320px;
-  white-space: pre;
   overflow: auto;
+  background: #fff;
 }
 
 .yaml-textarea:focus {
   outline: none;
   box-shadow: var(--focus-ring);
-  position: relative;
-  z-index: 1;
+}
+
+/* Shared editor metrics — must stay identical on <pre> and <textarea>. */
+.yaml-code-text {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  line-height: 20px;
+  padding: 8px 12px;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+/* Overlay mode: textarea text invisible (highlight layer shows through),
+   caret and selection remain visible. */
+.yaml-textarea-overlay {
+  background: transparent;
+  color: transparent;
+  caret-color: var(--color-gray-800);
+}
+
+.yaml-textarea-overlay::selection {
+  background: rgb(26 86 219 / 0.28);
+  color: transparent;
 }
 
 /* --- Diff --- */

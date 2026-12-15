@@ -17,8 +17,11 @@
     "e2e:real": "node test/e2e/real-daemon.mjs"
   },
   "dependencies": {
+    "@shikijs/langs": "4.6.1",
+    "@shikijs/themes": "4.6.1",
     "@solidjs/router": "1.0.3",
     "lucide-solid": "1.91.0",
+    "shiki": "4.6.1",
     "solid-js": "1.9.21",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"

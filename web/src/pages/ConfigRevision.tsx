@@ -131,7 +131,7 @@ export function ConfigRevisionPage() {
                     },
                   ]}
                 />
-                <CodeBlock code={revision().yaml} title={`v${revision().version} YAML`} />
+                <CodeBlock code={revision().yaml} title={`v${revision().version} YAML`} lang="yaml" />
 
                 <section class="stack" aria-label="与当前生效版本比较">
                   <h2 class="section-title">与当前生效版本比较</h2>

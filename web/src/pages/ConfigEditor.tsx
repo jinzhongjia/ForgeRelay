@@ -31,11 +31,11 @@ import {
   Table,
   Textarea,
   useToast,
+  YamlEditor,
+  YAML_LINE_HEIGHT_PX,
 } from "../ui";
 import { buttonClass } from "../ui/Button";
 import { errorMessage, issuePathText, seg, usePageTitle } from "./format";
-
-const LINE_HEIGHT_PX = 20;
 
 function DiffLines(props: { lines: readonly { op: " " | "+" | "-"; line: string }[] }) {
   return (
@@ -106,21 +106,14 @@ function EditorForm(props: EditorFormProps) {
   const [importText, setImportText] = createSignal("");
   const [importNote, setImportNote] = createSignal("");
   const [importFile, setImportFile] = createSignal<File | null>(null);
+  const [importFileText, setImportFileText] = createSignal("");
   const [importingSave, setImportingSave] = createSignal(false);
-
-  let textareaEl: HTMLTextAreaElement | undefined;
-  let gutterEl: HTMLPreElement | undefined;
-
-  const lineCount = createMemo(() => Math.max(1, yaml().split("\n").length));
-  const gutterText = createMemo(() =>
-    Array.from({ length: lineCount() }, (_, i) => String(i + 1)).join("\n"),
+  /** Read-only preview text for the import dialog (paste wins unless a file is chosen). */
+  const importPreview = createMemo(() =>
+    importFile() !== null ? importFileText() : importText(),
   );
 
-  const syncGutter = () => {
-    if (textareaEl !== undefined && gutterEl !== undefined) {
-      gutterEl.scrollTop = textareaEl.scrollTop;
-    }
-  };
+  let textareaEl: HTMLTextAreaElement | undefined;
 
   /** Best-effort jump: find the issue path's last segment in the text and select it. */
   const focusIssue = (issue: ConfigIssue) => {
@@ -139,8 +132,9 @@ function EditorForm(props: EditorFormProps) {
         if (at >= 0) {
           const start = offset + at;
           ta.setSelectionRange(start, start + needle.length);
-          ta.scrollTop = Math.max(0, i * LINE_HEIGHT_PX - LINE_HEIGHT_PX * 3);
-          syncGutter();
+          ta.scrollTop = Math.max(0, i * YAML_LINE_HEIGHT_PX - YAML_LINE_HEIGHT_PX * 3);
+          // YamlEditor mirrors textarea scroll onto highlight layer + gutter.
+          ta.dispatchEvent(new Event("scroll"));
           return;
         }
         offset += line.length + 1;
@@ -297,7 +291,7 @@ function EditorForm(props: EditorFormProps) {
               <DiffLines lines={active().diff} />
               <details class="raw-json">
                 <summary>查看当前生效 YAML 原文</summary>
-                <CodeBlock code={active().currentYaml.replace(/\s+$/, "")} title="当前生效 YAML" wrap />
+                <CodeBlock code={active().currentYaml.replace(/\s+$/, "")} title="当前生效 YAML" lang="yaml" wrap />
               </details>
               <p class="inline-flex">
                 <Button onClick={saveOnLatestBase}>基于最新版本保存我的文本</Button>
@@ -319,35 +313,15 @@ function EditorForm(props: EditorFormProps) {
       </p>
 
       <Field label="配置 YAML" id="config-yaml" help="Tab 键插入两个空格。校验错误/警告可点击定位到大致行。">
-        <div class="yaml-editor">
-          <pre ref={gutterEl} class="yaml-gutter" aria-hidden="true">
-            {gutterText()}
-          </pre>
-          <textarea
-            ref={textareaEl}
-            id="config-yaml"
-            class="textarea yaml-textarea"
-            rows={18}
-            spellcheck={false}
-            value={yaml()}
-            aria-label="配置 YAML"
-            onInput={(event) => {
-              setYaml(event.currentTarget.value);
-              syncGutter();
-            }}
-            onScroll={syncGutter}
-            onKeyDown={(event) => {
-              if (event.key === "Tab") {
-                event.preventDefault();
-                const ta = event.currentTarget;
-                const start = ta.selectionStart;
-                const end = ta.selectionEnd;
-                ta.setRangeText("  ", start, end, "end");
-                setYaml(ta.value);
-              }
-            }}
-          />
-        </div>
+        <YamlEditor
+          id="config-yaml"
+          value={yaml()}
+          ariaLabel="配置 YAML"
+          onInput={setYaml}
+          textareaRef={(el) => {
+            textareaEl = el;
+          }}
+        />
       </Field>
 
       <Field label="备注（可选）" id="config-note">
@@ -403,6 +377,11 @@ function EditorForm(props: EditorFormProps) {
             onInput={(event) => setImportText(event.currentTarget.value)}
           />
         </Field>
+        <Show when={importPreview().trim() !== ""}>
+          <Field label="预览（只读）">
+            <CodeBlock code={importPreview()} title="导入 YAML 预览" lang="yaml" wrap />
+          </Field>
+        </Show>
         <Field label="或上传文件" id="editor-import-file">
           <input
             id="editor-import-file"
@@ -410,7 +389,16 @@ function EditorForm(props: EditorFormProps) {
             accept=".yml,.yaml,text/yaml,text/plain"
             onChange={(event) => {
               const files = event.currentTarget.files;
-              setImportFile(files !== null && files.length > 0 ? files[0]! : null);
+              const file = files !== null && files.length > 0 ? files[0]! : null;
+              setImportFile(file);
+              if (file !== null) {
+                void file
+                  .text()
+                  .then((text) => setImportFileText(text))
+                  .catch(() => setImportFileText(""));
+              } else {
+                setImportFileText("");
+              }
             }}
           />
         </Field>

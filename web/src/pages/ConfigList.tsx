@@ -1,10 +1,11 @@
-import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { A, useNavigate } from "@solidjs/router";
 import { Download, Pencil, Plus, Upload } from "lucide-solid";
 import { api, configExportUrl } from "../api/client";
 import { ApiError } from "../api/client";
 import {
   Button,
+  CodeBlock,
   Dialog,
   ErrorState,
   Field,
@@ -54,8 +55,13 @@ export function ConfigListPage() {
   const [importText, setImportText] = createSignal("");
   const [importNote, setImportNote] = createSignal("");
   const [importFile, setImportFile] = createSignal<File | null>(null);
+  const [importFileText, setImportFileText] = createSignal("");
   const [importing, setImporting] = createSignal(false);
   const [importError, setImportError] = createSignal<string | null>(null);
+  /** Read-only preview text for the import dialog (paste wins unless a file is chosen). */
+  const importPreview = createMemo(() =>
+    importFile() !== null ? importFileText() : importText(),
+  );
 
   const doImport = async () => {
     setImportError(null);
@@ -232,6 +238,11 @@ export function ConfigListPage() {
             onInput={(event) => setImportText(event.currentTarget.value)}
           />
         </Field>
+        <Show when={importPreview().trim() !== ""}>
+          <Field label="预览（只读）">
+            <CodeBlock code={importPreview()} title="导入 YAML 预览" lang="yaml" wrap />
+          </Field>
+        </Show>
         <Field label="或上传文件" id="list-import-file">
           <input
             id="list-import-file"
@@ -239,7 +250,16 @@ export function ConfigListPage() {
             accept=".yml,.yaml,text/yaml,text/plain"
             onChange={(event) => {
               const files = event.currentTarget.files;
-              setImportFile(files !== null && files.length > 0 ? files[0]! : null);
+              const file = files !== null && files.length > 0 ? files[0]! : null;
+              setImportFile(file);
+              if (file !== null) {
+                void file
+                  .text()
+                  .then((text) => setImportFileText(text))
+                  .catch(() => setImportFileText(""));
+              } else {
+                setImportFileText("");
+              }
             }}
           />
         </Field>

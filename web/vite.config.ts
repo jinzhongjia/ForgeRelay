@@ -43,6 +43,18 @@ export default defineConfig({
           ) {
             return "vendor";
           }
+          // Shiki (only reached via dynamic import from the lazy highlighter
+          // loader) gets its own async chunk so config pages load it on
+          // demand and the initial bundle stays small; check-dist treats
+          // the "shiki" chunk like vendor code.
+          if (
+            id.includes("@shikijs") ||
+            id.includes("node_modules/shiki") ||
+            id.includes("oniguruma-to-es") ||
+            id.includes("oniguruma-parser")
+          ) {
+            return "shiki";
+          }
           return undefined;
         },
       },

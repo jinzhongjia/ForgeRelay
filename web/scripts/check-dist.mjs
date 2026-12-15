@@ -4,7 +4,10 @@
 // - index.html has no inline <script> body and no style= attributes
 // - authored app JS chunks contain none of the banned HTML-injection APIs
 // Vendor chunks (framework code split out by the Vite manualChunks rule)
-// are reported but do not fail the check.
+// and the lazily loaded Shiki chunk ("shiki") are reported but do not fail
+// the check — app chunks stay strict. The Shiki chunk must still be
+// inspected: `new Function`/`eval(` there would mean the JS regex engine
+// needs code generation the CSP forbids (report, never loosen the CSP).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,11 +63,15 @@ const jsFiles = files.filter((f) => f.endsWith(".js") || f.endsWith(".mjs"));
 for (const file of jsFiles) {
   const name = relative(distDir, file);
   const text = readFileSync(file, "utf8");
-  const isVendor = /(^|[\\/])vendor[^\\/]*\.js$/.test(name) || name.includes("vendor");
+  const isVendor = /(^|[\\/])vendor[^\\/]*\.js$/m.test(name) || name.includes("vendor");
+  const isShiki = /(^|[\\/])shiki[^\\/]*\.js$/m.test(name);
   for (const needle of banned) {
     if (!text.includes(needle)) continue;
-    if (isVendor) {
-      vendorReports.push(`${name}: contains ${JSON.stringify(needle)}`);
+    const count = text.split(needle).length - 1;
+    if (isShiki) {
+      vendorReports.push(`${name} [shiki]: contains ${JSON.stringify(needle)} (x${count})`);
+    } else if (isVendor) {
+      vendorReports.push(`${name} [vendor]: contains ${JSON.stringify(needle)} (x${count})`);
     } else {
       failures.push(`${name}: authored chunk contains banned string ${JSON.stringify(needle)}`);
     }
@@ -72,10 +79,10 @@ for (const file of jsFiles) {
 }
 
 if (vendorReports.length > 0) {
-  console.warn("check-dist: vendor chunk notes (not failures):");
+  console.warn("check-dist: vendor/shiki chunk notes (not failures):");
   for (const line of vendorReports) console.warn(`  ${line}`);
 } else {
-  console.log("check-dist: vendor chunks contain no banned strings");
+  console.log("check-dist: vendor/shiki chunks contain no banned strings");
 }
 
 if (failures.length > 0) {

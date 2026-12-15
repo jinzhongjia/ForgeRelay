@@ -23,6 +23,10 @@ export type {
 } from "./Form";
 export { CodeBlock } from "./CodeBlock";
 export type { CodeBlockProps } from "./CodeBlock";
+export { HighlightedCode, TokenLines } from "./HighlightedCode";
+export type { HighlightedCodeProps } from "./HighlightedCode";
+export { YamlEditor, YAML_LINE_HEIGHT_PX } from "./YamlEditor";
+export type { YamlEditorProps } from "./YamlEditor";
 export { CopyButton } from "./CopyButton";
 export type { CopyButtonProps } from "./CopyButton";
 export { RelativeTime } from "./RelativeTime";

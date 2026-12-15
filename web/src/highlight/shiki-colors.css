@@ -1,0 +1,51 @@
+/* Generated from @shikijs/themes/github-light by web/scripts/gen-shiki-css.mjs — do not edit by hand.
+   One class per color the theme can produce (editor foreground + token rules),
+   plus font-style classes. Colors are lowercase 6-hex; see tokenClasses.ts. */
+.shk-c-005cc5 {
+  color: #005cc5;
+}
+.shk-c-032f62 {
+  color: #032f62;
+}
+.shk-c-22863a {
+  color: #22863a;
+}
+.shk-c-24292e {
+  color: #24292e;
+}
+.shk-c-586069 {
+  color: #586069;
+}
+.shk-c-6a737d {
+  color: #6a737d;
+}
+.shk-c-6f42c1 {
+  color: #6f42c1;
+}
+.shk-c-b31d28 {
+  color: #b31d28;
+}
+.shk-c-d73a49 {
+  color: #d73a49;
+}
+.shk-c-e36209 {
+  color: #e36209;
+}
+.shk-c-f6f8fa {
+  color: #f6f8fa;
+}
+.shk-c-fafbfc {
+  color: #fafbfc;
+}
+.shk-it {
+  font-style: italic;
+}
+.shk-bd {
+  font-weight: 700;
+}
+.shk-ul {
+  text-decoration: underline;
+}
+.shk-st {
+  text-decoration: line-through;
+}
