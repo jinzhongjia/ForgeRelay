@@ -1,16 +1,22 @@
+import { getRevision } from "../../config/store";
 import { parseJsonSafe } from "./shared";
 import { ApiError, jsonResponse, notFound, type PanelApiContext } from "./http";
 import { encodeCursor, parsePagination } from "./pagination";
 import {
   RUN_STATUSES,
+  getExecutionAgentSelections,
   getRoutingDecision,
   getRunDetailRow,
+  getRunReceiptInfo,
   listExecutions,
   listRunRows,
   listStepRuns,
+  parseAgentSelection,
   toRunSummary,
+  type RunDetailRow,
+  type RunReceiptInfoRow,
 } from "./queries";
-import type { RunDetailResponse, RunsResponse } from "./types";
+import type { AgentSelection, RunDetailResponse, RunTriggerInfo, RunsResponse } from "./types";
 
 // Activity (§3): cursor-paginated run list (50/page, cap 100) with
 // status/repo filters, and one run's detail — run fields, routing
@@ -100,13 +106,85 @@ function runTimelineAnchors(
   return { dispatchedAt, startedAt, finishedAt };
 }
 
+function parseContextRecord(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // fall through
+  }
+  return {};
+}
+
+function nonEmptyString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === "string" && value !== "") return value;
+  }
+  return null;
+}
+
+function buildTriggerInfo(
+  run: RunDetailRow,
+  receipt: RunReceiptInfoRow | undefined,
+): RunTriggerInfo {
+  const context = parseContextRecord(run.context);
+  const rawLabels = context["labels"];
+  const labels = Array.isArray(rawLabels)
+    ? rawLabels.filter((label): label is string => typeof label === "string")
+    : [];
+  const rawNumber = context["number"];
+  const itemNumber =
+    typeof rawNumber === "number" && Number.isFinite(rawNumber)
+      ? rawNumber
+      : run.item_number;
+  const isPullRequest = context["isPullRequest"] === true;
+  const itemType =
+    typeof context["isPullRequest"] === "boolean"
+      ? isPullRequest
+        ? "pull_request"
+        : "issue"
+      : null;
+  return {
+    eventName: receipt?.event_name ?? null,
+    action: receipt?.action ?? null,
+    senderLogin: receipt?.sender_login ?? null,
+    receivedAt: receipt?.received_at ?? null,
+    itemType,
+    itemNumber,
+    title: nonEmptyString(context["title"]),
+    url: nonEmptyString(context["url"]),
+    actor: nonEmptyString(context["actor"], receipt?.sender_login),
+    labels,
+    headSha: nonEmptyString(context["headSha"], context["head_sha"]),
+    isPullRequest,
+  };
+}
+
 export function handleGetRun(ac: PanelApiContext, runId: string): Response {
   const run = getRunDetailRow(ac.ctx.sql, runId);
   if (run === undefined) throw notFound("run not found");
+  const receipt = getRunReceiptInfo(ac.ctx.sql, run.receipt_id);
   const routing = getRoutingDecision(ac.ctx.sql, runId);
   const stepRunRows = listStepRuns(ac.ctx.sql, runId);
   const executionRows = listExecutions(ac.ctx.sql, runId);
   const anchors = runTimelineAnchors(run.status, run.updated_at, stepRunRows, executionRows);
+
+  // Agent/model context: the step's configured agent comes from the config
+  // revision the run was accepted with (§8.1); the execution's dispatched
+  // agent is read from launch_intent.agent through a strict whitelist, with
+  // the step config as fallback when no execution has been dispatched yet.
+  const revision = getRevision(ac.ctx.sql, run.project_id, run.config_version);
+  const triggerDef = revision?.config.triggers.find((candidate) => candidate.name === run.trigger_name);
+  const stepAgentById = new Map<string, AgentSelection>();
+  for (const step of triggerDef?.steps ?? []) {
+    const agent = parseAgentSelection(step.agent);
+    if (agent !== null) stepAgentById.set(step.id, agent);
+  }
+  const stepIdByExecutionId = new Map(stepRunRows.map((step) => [step.execution_id, step.step_id]));
+  const executionAgents = getExecutionAgentSelections(ac.ctx.sql, runId);
+
   const body: RunDetailResponse = {
     run: {
       id: run.id,
@@ -132,6 +210,7 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       createdAt: run.created_at,
       updatedAt: run.updated_at,
     },
+    trigger: buildTriggerInfo(run, receipt),
     routing:
       routing === undefined
         ? null
@@ -150,23 +229,34 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       stepId: step.step_id,
       executionId: step.execution_id,
       status: step.status,
+      agent:
+        stepAgentById.get(step.step_id) ??
+        executionAgents.get(step.execution_id) ??
+        null,
       createdAt: step.created_at,
       updatedAt: step.updated_at,
     })),
-    executions: executionRows.map((execution) => ({
-      id: execution.id,
-      status: execution.status,
-      daemonId: execution.daemon_id,
-      agentId: execution.agent_id,
-      workspaceId: execution.workspace_id,
-      startupDeadlineAt: execution.startup_deadline_at,
-      idleDeadlineAt: execution.idle_deadline_at,
-      hardDeadlineAt: execution.hard_deadline_at,
-      summary: execution.summary,
-      error: execution.error,
-      createdAt: execution.created_at,
-      updatedAt: execution.updated_at,
-    })),
+    executions: executionRows.map((execution) => {
+      const stepId = stepIdByExecutionId.get(execution.id);
+      return {
+        id: execution.id,
+        status: execution.status,
+        daemonId: execution.daemon_id,
+        agentId: execution.agent_id,
+        workspaceId: execution.workspace_id,
+        agent:
+          executionAgents.get(execution.id) ??
+          (stepId !== undefined ? stepAgentById.get(stepId) : undefined) ??
+          null,
+        startupDeadlineAt: execution.startup_deadline_at,
+        idleDeadlineAt: execution.idle_deadline_at,
+        hardDeadlineAt: execution.hard_deadline_at,
+        summary: execution.summary,
+        error: execution.error,
+        createdAt: execution.created_at,
+        updatedAt: execution.updated_at,
+      };
+    }),
   };
   return jsonResponse(body);
 }

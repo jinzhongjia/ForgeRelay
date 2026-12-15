@@ -1,6 +1,6 @@
 import type { RunDetailResponse } from "../../../src/panel/api/types";
 import { describe, expect, it } from "vitest";
-import { buildTimeline } from "./ActivityDetail";
+import { agentLabel, buildTimeline, triggerItemText, uniqueAgentLabels } from "./ActivityDetail";
 
 // S2 (web side): the timeline must not mark stages done before they
 // happened, and the final step shows the real terminal status only.
@@ -37,6 +37,20 @@ function detailWith(overrides: {
       createdAt: t,
       updatedAt: t,
     },
+    trigger: {
+      eventName: "issue_comment",
+      action: "created",
+      senderLogin: "alice",
+      receivedAt: t,
+      itemType: "issue",
+      itemNumber: 7,
+      title: "Fix the widget",
+      url: "https://github.com/owner/repo/issues/7",
+      actor: "alice",
+      labels: ["bug"],
+      headSha: null,
+      isPullRequest: false,
+    },
     routing:
       overrides.routed === false
         ? null
@@ -53,6 +67,38 @@ function detailWith(overrides: {
     executions: [],
   };
 }
+
+describe("activity detail enrichment", () => {
+  it("formats the agent provider/model/mode and thinking selection", () => {
+    expect(agentLabel(null)).toBe("—");
+    expect(agentLabel({ provider: "claude", model: null, mode: null, thinkingOptionId: null })).toBe(
+      "claude · 默认模型",
+    );
+    expect(
+      agentLabel({
+        provider: "claude",
+        model: "sonnet",
+        mode: "bypassPermissions",
+        thinkingOptionId: "high",
+      }),
+    ).toBe("claude · sonnet · bypassPermissions · 思考:high");
+  });
+
+  it("deduplicates agent labels across steps in step order", () => {
+    const agent = { provider: "claude", model: "sonnet", mode: null, thinkingOptionId: null };
+    expect(
+      uniqueAgentLabels([{ agent }, { agent: null }, { agent }, { agent: { ...agent, model: "opus" } }]),
+    ).toEqual(["claude · sonnet", "claude · opus"]);
+  });
+
+  it("labels the triggering item as an issue or PR with repo#number", () => {
+    const base = detailWith({ status: "running", dispatchedAt: null, startedAt: null, finishedAt: null });
+    expect(triggerItemText(base.trigger, "owner/repo")).toBe("Issue · owner/repo#7");
+    expect(
+      triggerItemText({ ...base.trigger, itemType: "pull_request", isPullRequest: true }, "owner/repo"),
+    ).toBe("PR · owner/repo#7");
+  });
+});
 
 describe("buildTimeline (S2)", () => {
   it("queued run with no execution: 已派发/运行中 are todo, final step carries no status pill", () => {

@@ -1287,6 +1287,121 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("run detail exposes trigger source metadata and the configured/dispatched agent model", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const saved = saveConfig(ctx, {
+      yaml: stringify({
+        repo: "owner/repo",
+        environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+        triggers: [
+          {
+            name: "fix",
+            on: "github.issue_comment_created",
+            max_runtime: "2h",
+            filters: { pattern: "@forge", from_users: ["me"] },
+            steps: [
+              {
+                id: "fix",
+                environment: "linux",
+                max_runtime: "1h",
+                idle_timeout: "10m",
+                agent: { provider: "claude", model: "sonnet", mode: "bypassPermissions" },
+                prompt: [{ text: "fix it" }],
+              },
+            ],
+          },
+        ],
+      }),
+      author: USERNAME,
+      baseVersion: null,
+    });
+    if (!saved.ok) throw new Error("seed project failed");
+    const receiptId = seedReceipt(ctx, {
+      id: "receipt-source",
+      event_name: "issue_comment",
+      sender_login: "alice",
+    });
+    const runId = seedRun(ctx, {
+      id: "run-source",
+      receipt_id: receiptId,
+      project_id: saved.projectId,
+      item_number: 42,
+      comment_id: 12345,
+    });
+    ctx.sql.run(
+      "UPDATE trigger_runs SET context = ? WHERE id = ?",
+      JSON.stringify({
+        repo: "owner/repo",
+        number: 42,
+        title: "Widget breaks on Windows",
+        url: "https://github.com/owner/repo/issues/42",
+        actor: "alice",
+        headSha: null,
+        labels: ["bug", "windows"],
+        isPullRequest: false,
+        contextText: "Title: Widget breaks on Windows",
+      }),
+      runId,
+    );
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('step-source', ?, 0, 'fix', 'exec-source', 'running', ?, ?)",
+      runId,
+      ctx.now(),
+      ctx.now(),
+    );
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('exec-source', ?, 'step-source', 'daemon-1', 'running', 'agent-9', 'ws-9', ?, 'hash', ?, ?, ?)",
+      runId,
+      JSON.stringify({
+        agent: {
+          provider: "codex",
+          model: "gpt-5",
+          mode: "auto",
+          thinkingOptionId: "high",
+          options: { secret: "agent-options-secret" },
+        },
+        env: { TOKEN: "launch-env-secret" },
+      }),
+      ctx.now() + 3_600_000,
+      ctx.now(),
+      ctx.now(),
+    );
+
+    const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    expect(detail.trigger).toEqual({
+      eventName: "issue_comment",
+      action: "created",
+      senderLogin: "alice",
+      receivedAt: ctx.now(),
+      itemType: "issue",
+      itemNumber: 42,
+      title: "Widget breaks on Windows",
+      url: "https://github.com/owner/repo/issues/42",
+      actor: "alice",
+      labels: ["bug", "windows"],
+      headSha: null,
+      isPullRequest: false,
+    });
+    expect(detail.stepRuns[0].agent).toEqual({
+      provider: "claude",
+      model: "sonnet",
+      mode: "bypassPermissions",
+      thinkingOptionId: null,
+    });
+    expect(detail.executions[0].agent).toEqual({
+      provider: "codex",
+      model: "gpt-5",
+      mode: "auto",
+      thinkingOptionId: "high",
+    });
+    expect(JSON.stringify(detail)).not.toContain("agent-options-secret");
+    expect(JSON.stringify(detail)).not.toContain("launch-env-secret");
+  });
+
   it("inbox lists dropped receipts; system returns checklist, last sync and counts", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
