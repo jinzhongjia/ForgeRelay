@@ -10,13 +10,64 @@ export class GitHubApiError extends Error {
   readonly status: number;
   /** Alias for `status` (some callers use the statusCode name). */
   readonly statusCode: number;
+  /**
+   * Raw rate-limit response headers (Retry-After, x-ratelimit-remaining,
+   * x-ratelimit-reset) when GitHub sent them; see `githubRetryDelayMs`.
+   */
+  readonly rateLimit: GitHubRateLimitHeaders;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, rateLimit: GitHubRateLimitHeaders = {}) {
     super(message);
     this.name = "GitHubApiError";
     this.status = status;
     this.statusCode = status;
+    this.rateLimit = rateLimit;
   }
+}
+
+export interface GitHubRateLimitHeaders {
+  retryAfter?: string | null;
+  remaining?: string | null;
+  reset?: string | null;
+}
+
+/**
+ * Whether a GitHub API failure is transient and worth retrying later:
+ * 429, 403 secondary/primary rate limits (Retry-After present or
+ * x-ratelimit-remaining = 0), 5xx, and non-HTTP failures (network errors,
+ * fetch timeouts). 404/422/other 4xx are permanent.
+ */
+export function isRetryableGitHubError(error: unknown): boolean {
+  if (!(error instanceof GitHubApiError)) {
+    const status = (error as { status?: unknown } | null)?.status;
+    return typeof status !== "number";
+  }
+  if (error.status === 429 || error.status >= 500) return true;
+  if (error.status === 403) {
+    const { retryAfter, remaining } = error.rateLimit;
+    return (retryAfter ?? null) !== null || remaining === "0";
+  }
+  return false;
+}
+
+/**
+ * Delay GitHub asked for before retrying, in ms, from Retry-After (delta
+ * seconds or HTTP date) or, when the primary limit is exhausted,
+ * x-ratelimit-reset (epoch seconds). Null when the response carried none.
+ */
+export function githubRetryDelayMs(error: unknown, now: number): number | null {
+  if (!(error instanceof GitHubApiError)) return null;
+  const { retryAfter, remaining, reset } = error.rateLimit;
+  if (retryAfter !== undefined && retryAfter !== null && retryAfter.trim() !== "") {
+    const trimmed = retryAfter.trim();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+    const at = Date.parse(trimmed);
+    if (!Number.isNaN(at)) return Math.max(0, at - now);
+  }
+  if (remaining === "0" && reset !== undefined && reset !== null && /^\d+$/.test(reset.trim())) {
+    return Math.max(0, Number(reset.trim()) * 1000 - now);
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +312,11 @@ export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitH
   const data = await readResponseBody(response);
   const ok = status >= 200 && status < 300;
   if (!ok) {
-    throw new GitHubApiError(status, messageFromBody(data, status));
+    throw new GitHubApiError(status, messageFromBody(data, status), {
+      retryAfter: getResponseHeader(response.headers, "retry-after"),
+      remaining: getResponseHeader(response.headers, "x-ratelimit-remaining"),
+      reset: getResponseHeader(response.headers, "x-ratelimit-reset"),
+    });
   }
   return { data, status, headers: response.headers };
 }

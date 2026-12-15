@@ -64,14 +64,14 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: ["project_id", "version", "yaml", "compiled", "author", "note", "base_version", "created_at"],
   },
   trigger_runs: {
-    // v8 reaction-lifecycle columns (comment_kind, reaction_id,
-    // reaction_content) are internal hub state: neither panel-API nor
+    // v8/v10 reaction-lifecycle columns (comment_kind, reaction_id,
+    // reaction_content, reaction_attempts, reaction_retry_at) are internal hub state: neither panel-API nor
     // debug-exported (absent from both allowlists below).
     columns: [
       "id", "receipt_id", "project_id", "config_version", "trigger_name", "status", "review_key",
       "repo_full_name", "installation_id", "item_number", "comment_id", "inputs", "prompt",
       "context", "error", "queued_notice_sent", "startup_deadline_at", "deadline_at", "created_at", "updated_at",
-      "comment_kind", "reaction_id", "reaction_content",
+      "comment_kind", "reaction_id", "reaction_content", "reaction_attempts", "reaction_retry_at",
     ],
     api: [
       "id", "receipt_id", "project_id", "config_version", "trigger_name", "status",
@@ -448,6 +448,8 @@ async function seedCanaries(ctx: TestContext): Promise<{
     created_at: N("trigger_runs", "created_at"), updated_at: N("trigger_runs", "updated_at"),
     comment_kind: C("trigger_runs", "comment_kind"), reaction_id: N("trigger_runs", "reaction_id"),
     reaction_content: C("trigger_runs", "reaction_content"),
+    reaction_attempts: N("trigger_runs", "reaction_attempts"),
+    reaction_retry_at: N("trigger_runs", "reaction_retry_at"),
   });
   ins(ctx, "routing_decisions", {
     run_id: C("trigger_runs", "id"), source: "ai", environment: C("routing_decisions", "environment"),

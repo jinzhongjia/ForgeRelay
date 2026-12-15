@@ -1,5 +1,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { createAppJwt, GitHubApiError, InstallationTokens } from "./app-auth";
+import {
+  createAppJwt,
+  GitHubApiError,
+  githubFetchJson,
+  githubRetryDelayMs,
+  InstallationTokens,
+  isRetryableGitHubError,
+} from "./app-auth";
 import type { FetchLike } from "./app-auth";
 import { base64urlDecode, decryptToken } from "../security/crypto";
 import { migrate } from "../db/schema";
@@ -292,5 +299,47 @@ describe("InstallationTokens", () => {
     expect(failure).toBeInstanceOf(GitHubApiError);
     expect((failure as GitHubApiError).status).toBe(500);
     expect((failure as GitHubApiError).message).toContain("boom from github");
+  });
+});
+
+describe("GitHub retry classification", () => {
+  const now = 1_700_000_000_000;
+
+  it("captures rate-limit headers on GitHubApiError", async () => {
+    const fetchFn = (async () =>
+      new Response(JSON.stringify({ message: "slow down" }), {
+        status: 429,
+        headers: { "retry-after": "7", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1700000100" },
+      })) as unknown as FetchLike;
+    const error = await githubFetchJson({ fetchFn, url: "https://api.test/x", token: "t" }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(GitHubApiError);
+    expect((error as GitHubApiError).rateLimit).toEqual({
+      retryAfter: "7",
+      remaining: "0",
+      reset: "1700000100",
+    });
+    expect(githubRetryDelayMs(error, now)).toBe(7_000);
+  });
+
+  it("parses Retry-After dates and x-ratelimit-reset", () => {
+    const dated = new GitHubApiError(429, "x", { retryAfter: new Date(now + 5_000).toUTCString() });
+    expect(githubRetryDelayMs(dated, now)).toBe(5_000);
+    const reset = new GitHubApiError(403, "x", { remaining: "0", reset: String(now / 1000 + 60) });
+    expect(githubRetryDelayMs(reset, now)).toBe(60_000);
+    expect(githubRetryDelayMs(new GitHubApiError(429, "x"), now)).toBeNull();
+    expect(githubRetryDelayMs(new Error("x"), now)).toBeNull();
+  });
+
+  it("classifies retryable vs permanent failures", () => {
+    expect(isRetryableGitHubError(new GitHubApiError(429, "x"))).toBe(true);
+    expect(isRetryableGitHubError(new GitHubApiError(502, "x"))).toBe(true);
+    expect(isRetryableGitHubError(new GitHubApiError(403, "x", { remaining: "0" }))).toBe(true);
+    expect(isRetryableGitHubError(new GitHubApiError(403, "x", { retryAfter: "60" }))).toBe(true);
+    expect(isRetryableGitHubError(new GitHubApiError(403, "forbidden"))).toBe(false);
+    expect(isRetryableGitHubError(new GitHubApiError(404, "x"))).toBe(false);
+    expect(isRetryableGitHubError(new GitHubApiError(422, "x"))).toBe(false);
+    expect(isRetryableGitHubError(new TypeError("fetch failed"))).toBe(true);
   });
 });

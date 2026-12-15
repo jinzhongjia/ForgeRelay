@@ -1,5 +1,6 @@
 import type { HubContext } from "./context";
 import type { ReactionTarget } from "../github/types";
+import { githubRetryDelayMs, isRetryableGitHubError } from "../github/app-auth";
 import type { RoutingDecision } from "./routing";
 import {
   formatInvocationRejection,
@@ -126,6 +127,25 @@ interface RunReactionRow {
   comment_kind: string | null;
   reaction_id: number | null;
   reaction_content: string | null;
+  reaction_attempts: number | null;
+  reaction_retry_at: number | null;
+}
+
+/** Total terminal-reaction attempts before giving up on transient errors. */
+export const MAX_REACTION_ATTEMPTS = 4;
+/** Backoff base when GitHub sent no Retry-After (doubles per attempt). */
+const REACTION_BACKOFF_BASE_MS = 30_000;
+/** Upper bound for any single retry delay (also caps a huge Retry-After). */
+const REACTION_MAX_DELAY_MS = 3_600_000;
+/** Lease held while an attempt is in flight (crash -> retried after it). */
+const REACTION_ATTEMPT_LEASE_MS = 5 * 60_000;
+/** Due retries processed per scheduler pass. */
+const MAX_REACTION_RETRIES_PER_CALL = 20;
+
+function reactionRetryDelayMs(error: unknown, attempts: number, now: number): number {
+  const asked = githubRetryDelayMs(error, now);
+  const delay = asked ?? REACTION_BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1);
+  return Math.min(REACTION_MAX_DELAY_MS, Math.max(1_000, delay));
 }
 
 /**
@@ -142,11 +162,14 @@ interface RunReactionRow {
  * terminal (succeeded / failed / timed_out / rejected), not per step.
  *
  * Idempotent: the terminal content is claimed atomically on the run row
- * (`reaction_content` NULL/'eyes' -> '+1'/'-1') before any GitHub call, so a
- * run that already carries 👍/👎 never gets duplicate reactions even if a
- * terminal path runs twice (or concurrently). Reaction failures are logged
- * at warn and swallowed (same as `acknowledge`); they never change or block
- * the run outcome. Only the run's own repo/installation/target are used.
+ * (`reaction_content` NULL/'eyes' -> '+1'/'-1', `reaction_retry_at` = now)
+ * before any GitHub call, so a run that already carries 👍/👎 never gets
+ * duplicate reactions even if a terminal path runs twice (or concurrently).
+ * The first attempt runs inline; transient failures (429 / rate-limited
+ * 403 / 5xx / network) are retried by the scheduler honouring Retry-After
+ * (upstream PR #252), up to MAX_REACTION_ATTEMPTS, then given up with a
+ * warn log. A 404 target settles silently. Failures never change or block
+ * the run outcome or its reply comment.
  */
 export async function reactToRunOutcome(
   ctx: HubContext,
@@ -154,33 +177,119 @@ export async function reactToRunOutcome(
   content: "+1" | "-1",
 ): Promise<void> {
   try {
-    const run = ctx.sql.one<RunReactionRow>(
-      "SELECT id, repo_full_name, installation_id, item_number, comment_id, " +
-        "comment_kind, reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
+    const run = ctx.sql.one<{ reaction_content: string | null }>(
+      "SELECT reaction_content FROM trigger_runs WHERE id = ?",
       runId,
     );
     if (run === undefined) return;
     if (run.reaction_content === "+1" || run.reaction_content === "-1") return;
-    const target = reactionTargetFor({
-      installationId: run.installation_id,
-      repo: run.repo_full_name,
-      issueNumber: run.item_number,
-      commentId: run.comment_id,
-      commentKind: run.comment_kind === "review_comment" ? "review_comment" : "comment",
-    });
-    if (target === null) return;
 
     const claimed = ctx.sql.run(
-      "UPDATE trigger_runs SET reaction_content = ?, reaction_id = NULL, updated_at = ? " +
+      "UPDATE trigger_runs SET reaction_content = ?, reaction_attempts = 0, " +
+        "reaction_retry_at = ?, updated_at = ? " +
         "WHERE id = ? AND (reaction_content IS NULL OR reaction_content = 'eyes')",
       content,
+      ctx.now(),
       ctx.now(),
       runId,
     );
     if (claimed.changes === 0) return;
+    await attemptTerminalReaction(ctx, runId);
+  } catch (error) {
+    logFailure(ctx, "reply_reaction_failed", error);
+  }
+}
 
-    const previousReactionId = reactionIdOrNull(run.reaction_id);
-    if (previousReactionId !== null && typeof ctx.github.deleteReaction === "function") {
+/**
+ * Scheduler pass: re-attempt terminal reactions whose retry time is due.
+ * Never throws.
+ */
+export async function retryDueReactions(ctx: HubContext): Promise<void> {
+  let rows: { id: string }[];
+  try {
+    rows = ctx.sql.all<{ id: string }>(
+      "SELECT id FROM trigger_runs WHERE reaction_retry_at IS NOT NULL AND reaction_retry_at <= ? " +
+        "ORDER BY reaction_retry_at ASC LIMIT ?",
+      ctx.now(),
+      MAX_REACTION_RETRIES_PER_CALL,
+    );
+  } catch (error) {
+    logFailure(ctx, "reply_reaction_retry_scan_failed", error);
+    return;
+  }
+  for (const row of rows) {
+    try {
+      await attemptTerminalReaction(ctx, row.id);
+    } catch (error) {
+      logFailure(ctx, "reply_reaction_failed", error);
+    }
+  }
+}
+
+/** Earliest pending terminal-reaction retry (for the alarm), or null. */
+export function nextReactionRetryAt(ctx: HubContext): number | null {
+  const row = ctx.sql.one<{ at: number | null }>(
+    "SELECT MIN(reaction_retry_at) AS at FROM trigger_runs WHERE reaction_retry_at IS NOT NULL",
+  );
+  return row?.at ?? null;
+}
+
+function settleReaction(ctx: HubContext, runId: string, reactionId: number | null): void {
+  ctx.sql.run(
+    "UPDATE trigger_runs SET reaction_id = ?, reaction_retry_at = NULL, updated_at = ? WHERE id = ?",
+    reactionId,
+    ctx.now(),
+    runId,
+  );
+}
+
+/**
+ * One attempt at the claimed terminal reaction. While `reaction_retry_at`
+ * is set, `reaction_id` still holds the 👀 id (if any) to delete; it is
+ * cleared after the first delete attempt (a failed delete never blocks the
+ * terminal reaction) and replaced by the 👍/👎 id once that is created.
+ */
+async function attemptTerminalReaction(ctx: HubContext, runId: string): Promise<void> {
+  const run = ctx.sql.one<RunReactionRow>(
+    "SELECT id, repo_full_name, installation_id, item_number, comment_id, comment_kind, " +
+      "reaction_id, reaction_content, reaction_attempts, reaction_retry_at " +
+      "FROM trigger_runs WHERE id = ?",
+    runId,
+  );
+  if (run === undefined || run.reaction_retry_at === null) return;
+  const content = run.reaction_content;
+  if (content !== "+1" && content !== "-1") return;
+  const now = ctx.now();
+  if (run.reaction_retry_at > now) return;
+
+  // Lease this attempt (and count it up front so crash loops stay bounded).
+  const attempts = (run.reaction_attempts ?? 0) + 1;
+  const leased = ctx.sql.run(
+    "UPDATE trigger_runs SET reaction_attempts = ?, reaction_retry_at = ?, updated_at = ? " +
+      "WHERE id = ? AND reaction_retry_at = ?",
+    attempts,
+    now + REACTION_ATTEMPT_LEASE_MS,
+    now,
+    runId,
+    run.reaction_retry_at,
+  );
+  if (leased.changes === 0) return;
+
+  const target = reactionTargetFor({
+    installationId: run.installation_id,
+    repo: run.repo_full_name,
+    issueNumber: run.item_number,
+    commentId: run.comment_id,
+    commentKind: run.comment_kind === "review_comment" ? "review_comment" : "comment",
+  });
+  if (target === null) {
+    settleReaction(ctx, runId, null);
+    return;
+  }
+
+  const previousReactionId = reactionIdOrNull(run.reaction_id);
+  if (previousReactionId !== null) {
+    if (typeof ctx.github.deleteReaction === "function") {
       try {
         await ctx.github.deleteReaction(
           run.installation_id,
@@ -192,32 +301,45 @@ export async function reactToRunOutcome(
         logFailure(ctx, "reply_delete_reaction_failed", error);
       }
     }
+    ctx.sql.run(
+      "UPDATE trigger_runs SET reaction_id = NULL, updated_at = ? WHERE id = ?",
+      ctx.now(),
+      runId,
+    );
+  }
 
-    let newReactionId: number | null = null;
-    try {
-      newReactionId = reactionIdOrNull(
-        await ctx.github.addReaction(run.installation_id, run.repo_full_name, target, content),
+  let created: number | null;
+  try {
+    created = reactionIdOrNull(
+      await ctx.github.addReaction(run.installation_id, run.repo_full_name, target, content),
+    );
+  } catch (error) {
+    if (isRetryableGitHubError(error) && attempts < MAX_REACTION_ATTEMPTS) {
+      const delayMs = reactionRetryDelayMs(error, attempts, ctx.now());
+      ctx.sql.run(
+        "UPDATE trigger_runs SET reaction_retry_at = ?, updated_at = ? WHERE id = ?",
+        ctx.now() + delayMs,
+        ctx.now(),
+        runId,
       );
-    } catch (error) {
-      logFailure(ctx, "reply_reaction_failed", error);
+      ctx.log("warn", "reply_reaction_retry_scheduled", {
+        runId,
+        attempts,
+        delayMs,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return;
     }
-    if (newReactionId !== null) {
-      try {
-        ctx.sql.run(
-          "UPDATE trigger_runs SET reaction_id = ?, updated_at = ? WHERE id = ? AND reaction_content = ?",
-          newReactionId,
-          ctx.now(),
-          runId,
-          content,
-        );
-      } catch (error) {
-        logFailure(ctx, "reply_reaction_persist_failed", error);
-      }
-    }
-  } catch (error) {
-    logFailure(ctx, "reply_reaction_failed", error);
+    settleReaction(ctx, runId, null);
+    ctx.log("warn", "reply_reaction_gave_up", {
+      runId,
+      attempts,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
   }
+  // created === null: target gone / inaccessible (404) — settle, no retry.
+  settleReaction(ctx, runId, created);
 }
 
 export interface RoutingNoticeInput extends ReplyTarget {

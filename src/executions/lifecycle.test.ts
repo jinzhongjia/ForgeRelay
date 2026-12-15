@@ -283,9 +283,11 @@ describe("reaction lifecycle on run terminal states", () => {
     expect(
       ctx.fakes.logs.some((entry) => entry.event === "reply_delete_reaction_failed"),
     ).toBe(true);
-    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_failed")).toBe(
-      true,
-    );
+    // A non-HTTP add failure is treated as transient: scheduled for a
+    // bounded retry instead of failing or blocking the run.
+    expect(
+      ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_retry_scheduled"),
+    ).toBe(true);
   });
 
   it("a run without a stored 👀 still gets the terminal reaction (no delete)", async () => {

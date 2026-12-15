@@ -3,7 +3,13 @@ import { processReceipt } from "./process";
 import { reconcileDeliveries } from "./reconcile";
 import { runRetention } from "./retention";
 import { syncGitHub } from "./github-sync";
-import { queuedNotice, reactToRunOutcome, startupTimeoutNotice } from "./replies";
+import {
+  nextReactionRetryAt,
+  queuedNotice,
+  reactToRunOutcome,
+  retryDueReactions,
+  startupTimeoutNotice,
+} from "./replies";
 
 // Alarm driver (design §6, plan §7): the single HubDO alarm always targets
 // the earliest of pending work, wakeups, startup deadlines, reconciliation,
@@ -200,6 +206,8 @@ export async function runDue(ctx: HubContext): Promise<void> {
   }
   await processDuePendingWork(ctx);
   await processWakeups(ctx);
+  // Terminal 👍/👎 reactions deferred by GitHub rate limits / 5xx.
+  await retryDueReactions(ctx);
   if (isDue(ctx, "next_reconcile_at")) {
     try {
       await reconcileDeliveries(ctx);
@@ -263,6 +271,9 @@ export function nextAlarmAt(ctx: HubContext): number | null {
     const parsed = Number(retentionAt);
     if (Number.isFinite(parsed)) candidates.push(parsed);
   }
+
+  const reactionRetry = nextReactionRetryAt(ctx);
+  if (reactionRetry !== null) candidates.push(reactionRetry);
 
   const timer = ctx.dispatcher.nextTimerAt(ctx);
   if (timer !== null && timer !== undefined) candidates.push(timer);
