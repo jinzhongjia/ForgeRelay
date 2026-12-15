@@ -1,0 +1,74 @@
+/* Design tokens (docs/panel-spa-plan.md §4): primary #1a56db light theme,
+   4px spacing base, 6/8/12 radii, subtle shadows, system font stacks. */
+:root {
+  color-scheme: light;
+
+  --color-primary-50: #eef3fe;
+  --color-primary-100: #d9e4fd;
+  --color-primary-200: #b3c9fa;
+  --color-primary-300: #84a7f7;
+  --color-primary-400: #5590f2;
+  --color-primary-500: #2f6fe8;
+  --color-primary-600: #1a56db;
+  --color-primary-700: #1643ac;
+  --color-primary-800: #12347f;
+  --color-primary-900: #0d265e;
+  --color-primary: #1a56db;
+  --color-primary-hover: #1643ac;
+  --color-primary-active: #12347f;
+  --color-primary-soft: #eef3fe;
+
+  --color-gray-50: #f8f9fb;
+  --color-gray-100: #f1f3f6;
+  --color-gray-200: #e2e5ec;
+  --color-gray-300: #c9cedb;
+  --color-gray-400: #9aa3b2;
+  --color-gray-500: #6b7280;
+  --color-gray-600: #4b5563;
+  --color-gray-700: #374151;
+  --color-gray-800: #1f2430;
+  --color-gray-900: #111827;
+
+  --color-success: #067647;
+  --color-success-bg: #ecfdf3;
+  --color-success-border: #a6f4c5;
+  --color-warning: #93370d;
+  --color-warning-main: #b54708;
+  --color-warning-bg: #fffaeb;
+  --color-warning-border: #fedf89;
+  --color-danger: #b42318;
+  --color-danger-bg: #fef3f2;
+  --color-danger-border: #fecdca;
+  --color-info: #175cd3;
+  --color-info-bg: #eff8ff;
+  --color-info-border: #b2ddff;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
+  --shadow-md: 0 4px 16px rgb(16 24 40 / 0.08);
+  --shadow-lg: 0 12px 32px rgb(16 24 40 / 0.18);
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --font-size-xs: 12px;
+  --font-size-sm: 13px;
+  --font-size-base: 14px;
+  --font-size-lg: 16px;
+  --font-size-xl: 20px;
+  --font-size-2xl: 24px;
+
+  --focus-ring: 0 0 0 3px rgb(26 86 219 / 0.28);
+  --sidebar-width: 232px;
+  --content-max: 1180px;
+}

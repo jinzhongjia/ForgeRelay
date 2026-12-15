@@ -1,0 +1,198 @@
+import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { A, useSearchParams } from "@solidjs/router";
+import { api } from "../api/client";
+import type { RunSummary } from "../../../src/panel/api/types";
+import {
+  Button,
+  ErrorState,
+  Field,
+  Input,
+  PageHeader,
+  RelativeTime,
+  Select,
+  StatusPill,
+  Table,
+  useToast,
+} from "../ui";
+import { RUN_STATUSES, statusLabelFor } from "../ui/status";
+import { errorMessage, paramText, repoRef, seg, shortId, usePageTitle } from "./format";
+import { CopyButton } from "../ui/CopyButton";
+
+function RunIdCell(props: { run: RunSummary }) {
+  return (
+    <span class="id-cell">
+      <A href={`/activity/${seg(props.run.id)}`} title={props.run.id} class="mono">
+        {shortId(props.run.id)}
+      </A>
+      <CopyButton text={props.run.id} iconOnly ariaLabel="复制完整 ID" />
+    </span>
+  );
+}
+
+export function ActivityPage() {
+  usePageTitle("活动");
+  const toast = useToast();
+  const [searchParams] = useSearchParams();
+
+  const [statusFilter, setStatusFilter] = createSignal(paramText(searchParams.status));
+  const [repoFilter, setRepoFilter] = createSignal(paramText(searchParams.repo));
+
+  const [items, setItems] = createSignal<RunSummary[]>([]);
+  const [nextCursor, setNextCursor] = createSignal<string | null>(null);
+  const [loading, setLoading] = createSignal(true);
+  const [loadingMore, setLoadingMore] = createSignal(false);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
+
+  const load = async (cursor: string | null, append: boolean) => {
+    if (append) setLoadingMore(true);
+    else setLoading(true);
+    setLoadError(null);
+    try {
+      const params: { status?: string; repo?: string; cursor?: string } = {};
+      if (statusFilter() !== "") params.status = statusFilter();
+      if (repoFilter().trim() !== "") params.repo = repoFilter().trim();
+      if (cursor !== null) params.cursor = cursor;
+      const page = await api.runs(params);
+      setItems((current) => (append ? [...current, ...page.runs] : page.runs));
+      setNextCursor(page.nextCursor);
+    } catch (error) {
+      const message = errorMessage(error, "运行列表加载失败");
+      setLoadError(message);
+      if (append) toast.error(message);
+    } finally {
+      setLoading(false);
+      setLoadingMore(false);
+    }
+  };
+
+  onMount(() => void load(null, false));
+
+  const applyFilters = () => void load(null, false);
+  const clearFilters = () => {
+    setStatusFilter("");
+    setRepoFilter("");
+    void load(null, false);
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="活动"
+        description="全部触发运行（trigger_runs），可按状态与仓库筛选，游标分页加载更多。"
+      />
+      <form
+        class="field-row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          applyFilters();
+        }}
+      >
+        <Field label="状态" id="activity-status">
+          <Select
+            id="activity-status"
+            value={statusFilter()}
+            onChange={(event) => setStatusFilter(event.currentTarget.value)}
+          >
+            <option value="">全部</option>
+            <For each={RUN_STATUSES}>
+              {(status) => (
+                <option value={status}>
+                  {statusLabelFor(status)}（{status}）
+                </option>
+              )}
+            </For>
+          </Select>
+        </Field>
+        <Field label="仓库" id="activity-repo">
+          <Input
+            id="activity-repo"
+            value={repoFilter()}
+            placeholder="owner/repo"
+            onInput={(event) => setRepoFilter(event.currentTarget.value)}
+          />
+        </Field>
+        <div class="field field-auto">
+          <Button type="submit" variant="secondary">
+            筛选
+          </Button>
+        </div>
+        <div class="field field-auto">
+          <Button variant="ghost" onClick={clearFilters}>
+            清除筛选
+          </Button>
+        </div>
+      </form>
+
+      <Show when={loadError() !== null}>
+        <ErrorState message={loadError()!} onRetry={() => void load(null, false)} />
+      </Show>
+
+      <Switch>
+        <Match when={loading()}>
+          <Table
+            loading
+            caption="运行列表"
+            columns={[
+              { label: "运行 ID" },
+              { label: "状态" },
+              { label: "触发器" },
+              { label: "仓库 #编号" },
+              { label: "设备" },
+              { label: "路由来源" },
+              { label: "创建时间" },
+            ]}
+          />
+        </Match>
+        <Match when={loading() === false && loadError() === null}>
+          <Table
+            caption="运行列表"
+            empty={items().length === 0}
+            emptyTitle="暂无运行记录"
+            emptyDescription="调整筛选条件，或等待第一条触发运行产生。"
+            columns={[
+              { label: "运行 ID" },
+              { label: "状态" },
+              { label: "触发器" },
+              { label: "仓库 #编号" },
+              { label: "设备" },
+              { label: "路由来源" },
+              { label: "创建时间" },
+            ]}
+          >
+            <For each={items()}>
+              {(run) => (
+                <tr>
+                  <td>
+                    <RunIdCell run={run} />
+                  </td>
+                  <td>
+                    <StatusPill value={run.status} />
+                  </td>
+                  <td>{run.triggerName}</td>
+                  <td>{repoRef(run.repoFullName, run.itemNumber)}</td>
+                  <td>{run.daemonSlug ?? run.environment ?? "—"}</td>
+                  <td>{run.routingSource ?? "—"}</td>
+                  <td>
+                    <RelativeTime time={run.createdAt} />
+                  </td>
+                </tr>
+              )}
+            </For>
+          </Table>
+          <Show when={nextCursor() !== null}>
+            <p>
+              <Button
+                variant="secondary"
+                loading={loadingMore()}
+                disabled={loadingMore()}
+                onClick={() => void load(nextCursor(), true)}
+              >
+                加载更多
+              </Button>
+            </p>
+          </Show>
+        </Match>
+      </Switch>
+    </>
+  );
+}
