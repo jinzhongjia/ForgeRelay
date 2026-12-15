@@ -1,4 +1,5 @@
 import type { HubContext } from "./context";
+import type { ReactionTarget } from "../github/types";
 import type { RoutingDecision } from "./routing";
 import {
   formatInvocationRejection,
@@ -54,30 +55,166 @@ async function postComment(
   }
 }
 
-/** 👀 on the triggering comment when there is one, else on the issue/PR. */
-export async function acknowledge(ctx: HubContext, target: ReplyTarget): Promise<void> {
+/** Reaction endpoint target for a reply target (comment when present, else item). */
+function reactionTargetFor(target: ReplyTarget): ReactionTarget | null {
+  if (target.commentId !== null && target.commentId !== undefined) {
+    return target.commentKind === "review_comment"
+      ? { kind: "review_comment", id: target.commentId }
+      : { kind: "comment", id: target.commentId };
+  }
+  if (target.issueNumber === null || target.issueNumber === undefined) return null;
+  return { kind: "issue", number: target.issueNumber };
+}
+
+/** Normalize a client/fake reaction result (legacy fakes may return undefined). */
+function reactionIdOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * 👀 on the triggering comment when there is one, else on the issue/PR.
+ * When `runId` is given, the created reaction id (and content) is stored on
+ * the run row so the terminal-state lifecycle (`reactToRunOutcome`) can
+ * delete the 👀 and replace it with 👍/👎. Failures are logged and swallowed:
+ * a failed reaction must never fail run processing.
+ */
+export async function acknowledge(
+  ctx: HubContext,
+  target: ReplyTarget,
+  runId?: string,
+): Promise<number | null> {
   try {
-    if (target.commentId !== null && target.commentId !== undefined) {
+    const reactionTarget = reactionTargetFor(target);
+    if (reactionTarget === null) {
+      ctx.log("warn", "reply_skipped_no_issue_number", { repo: target.repo });
+      return null;
+    }
+    const reactionId = reactionIdOrNull(
       await ctx.github.addReaction(
         target.installationId,
         target.repo,
-        target.commentKind === "review_comment"
-          ? { kind: "review_comment", id: target.commentId }
-          : { kind: "comment", id: target.commentId },
+        reactionTarget,
         "eyes",
-      );
-      return;
-    }
-    if (target.issueNumber === null || target.issueNumber === undefined) {
-      ctx.log("warn", "reply_skipped_no_issue_number", { repo: target.repo });
-      return;
-    }
-    await ctx.github.addReaction(
-      target.installationId,
-      target.repo,
-      { kind: "issue", number: target.issueNumber },
-      "eyes",
+      ),
     );
+    if (runId !== undefined) {
+      try {
+        ctx.sql.run(
+          "UPDATE trigger_runs SET reaction_id = ?, reaction_content = 'eyes', updated_at = ? " +
+            "WHERE id = ? AND (reaction_content IS NULL OR reaction_content = 'eyes')",
+          reactionId,
+          ctx.now(),
+          runId,
+        );
+      } catch (error) {
+        logFailure(ctx, "reply_reaction_persist_failed", error);
+      }
+    }
+    return reactionId;
+  } catch (error) {
+    logFailure(ctx, "reply_reaction_failed", error);
+    return null;
+  }
+}
+
+interface RunReactionRow {
+  id: string;
+  repo_full_name: string;
+  installation_id: number;
+  item_number: number | null;
+  comment_id: number | null;
+  comment_kind: string | null;
+  reaction_id: number | null;
+  reaction_content: string | null;
+}
+
+/**
+ * Terminal-state reaction for a run (upstream provider.ts
+ * `reactToLifecycle` / `deletePreviousReaction`, ported): delete the stored
+ * 👀 (when there is one) and post `content` ("+1" on success, "-1" on every
+ * non-success terminal outcome), storing the new reaction id.
+ *
+ * Deviation from upstream (intentional): upstream reacts per agent
+ * execution (completed / failed / machine terminated); ForgeRelay reacts
+ * once, on the run's terminal state. A multi-step run therefore does not
+ * show 👍 while later steps are still running — only the run's final
+ * outcome is reflected. Callers invoke this when the run itself becomes
+ * terminal (succeeded / failed / timed_out / rejected), not per step.
+ *
+ * Idempotent: the terminal content is claimed atomically on the run row
+ * (`reaction_content` NULL/'eyes' -> '+1'/'-1') before any GitHub call, so a
+ * run that already carries 👍/👎 never gets duplicate reactions even if a
+ * terminal path runs twice (or concurrently). Reaction failures are logged
+ * at warn and swallowed (same as `acknowledge`); they never change or block
+ * the run outcome. Only the run's own repo/installation/target are used.
+ */
+export async function reactToRunOutcome(
+  ctx: HubContext,
+  runId: string,
+  content: "+1" | "-1",
+): Promise<void> {
+  try {
+    const run = ctx.sql.one<RunReactionRow>(
+      "SELECT id, repo_full_name, installation_id, item_number, comment_id, " +
+        "comment_kind, reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
+      runId,
+    );
+    if (run === undefined) return;
+    if (run.reaction_content === "+1" || run.reaction_content === "-1") return;
+    const target = reactionTargetFor({
+      installationId: run.installation_id,
+      repo: run.repo_full_name,
+      issueNumber: run.item_number,
+      commentId: run.comment_id,
+      commentKind: run.comment_kind === "review_comment" ? "review_comment" : "comment",
+    });
+    if (target === null) return;
+
+    const claimed = ctx.sql.run(
+      "UPDATE trigger_runs SET reaction_content = ?, reaction_id = NULL, updated_at = ? " +
+        "WHERE id = ? AND (reaction_content IS NULL OR reaction_content = 'eyes')",
+      content,
+      ctx.now(),
+      runId,
+    );
+    if (claimed.changes === 0) return;
+
+    const previousReactionId = reactionIdOrNull(run.reaction_id);
+    if (previousReactionId !== null && typeof ctx.github.deleteReaction === "function") {
+      try {
+        await ctx.github.deleteReaction(
+          run.installation_id,
+          run.repo_full_name,
+          target,
+          previousReactionId,
+        );
+      } catch (error) {
+        logFailure(ctx, "reply_delete_reaction_failed", error);
+      }
+    }
+
+    let newReactionId: number | null = null;
+    try {
+      newReactionId = reactionIdOrNull(
+        await ctx.github.addReaction(run.installation_id, run.repo_full_name, target, content),
+      );
+    } catch (error) {
+      logFailure(ctx, "reply_reaction_failed", error);
+      return;
+    }
+    if (newReactionId !== null) {
+      try {
+        ctx.sql.run(
+          "UPDATE trigger_runs SET reaction_id = ?, updated_at = ? WHERE id = ? AND reaction_content = ?",
+          newReactionId,
+          ctx.now(),
+          runId,
+          content,
+        );
+      } catch (error) {
+        logFailure(ctx, "reply_reaction_persist_failed", error);
+      }
+    }
   } catch (error) {
     logFailure(ctx, "reply_reaction_failed", error);
   }

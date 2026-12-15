@@ -16,11 +16,22 @@ export type ReactionTarget =
   | { kind: "review_comment"; id: number };
 
 export interface GitHubClient {
+  /**
+   * Creates a reaction and returns its GitHub id, or null when the target
+   * is unavailable (404 — upstream settles that silently, no retry).
+   */
   addReaction(
     installationId: number,
     repo: string,
     target: ReactionTarget,
-    content: "eyes" | "rocket" | "confused" | "+1",
+    content: "eyes" | "rocket" | "confused" | "+1" | "-1",
+  ): Promise<number | null>;
+  /** Deletes a previously created reaction; a 404 is treated as success. */
+  deleteReaction(
+    installationId: number,
+    repo: string,
+    target: ReactionTarget,
+    reactionId: number,
   ): Promise<void>;
   createComment(
     installationId: number,

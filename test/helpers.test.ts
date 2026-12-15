@@ -11,7 +11,7 @@ describe("makeTestContext", () => {
     const meta = ctx.sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("7");
+    expect(meta?.value).toBe("8");
   });
 
   it("clock advances and sets ctx.now()", () => {
@@ -49,15 +49,26 @@ describe("makeTestContext", () => {
     const { ctx, fakes } = makeTestContext();
     fakes.github.results.createComment = { id: 99, url: "https://github.test/r/99" };
 
-    await ctx.github.addReaction(7, "o/r", { kind: "issue", number: 3 }, "eyes");
+    // The fake returns deterministic reaction ids (first is 1000).
+    await expect(
+      ctx.github.addReaction(7, "o/r", { kind: "issue", number: 3 }, "eyes"),
+    ).resolves.toBe(1000);
+    await ctx.github.deleteReaction(7, "o/r", { kind: "issue", number: 3 }, 1000);
     const comment = await ctx.github.createComment(7, "o/r", 3, "hello");
 
     expect(comment).toEqual({ id: 99, url: "https://github.test/r/99" });
     expect(fakes.github.calls.map((call) => call.method)).toEqual([
       "addReaction",
+      "deleteReaction",
       "createComment",
     ]);
-    expect(fakes.github.calls[1]?.args).toEqual([7, "o/r", 3, "hello"]);
+    expect(fakes.github.calls[1]?.args).toEqual([
+      7,
+      "o/r",
+      { kind: "issue", number: 3 },
+      1000,
+    ]);
+    expect(fakes.github.calls[2]?.args).toEqual([7, "o/r", 3, "hello"]);
   });
 
   it("fake classifier records inputs and returns a configurable result", async () => {

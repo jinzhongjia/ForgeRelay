@@ -4,6 +4,7 @@ import {
   formatHubComment,
   type HubCommentKind,
 } from "../hub/comment-format";
+import { reactToRunOutcome } from "../hub/replies";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
 import { sessionActiveExecutionIds, listSessionExecutions } from "./sessions";
@@ -544,6 +545,12 @@ async function finalizeExecution(
       body,
       terminalStatus === "succeeded" ? "completed" : "failed",
     );
+    // Run-terminal reaction (upstream reacts per execution; we react once
+    // here, only when the run itself is final — see reactToRunOutcome):
+    // succeeded -> replace 👀 with 👍, failed -> 👎. When the run was
+    // already claimed terminal (run-deadline sweep), that path owns the
+    // reaction. The helper is idempotent and swallows API failures.
+    await reactToRunOutcome(ctx, execution.runId, terminalStatus === "succeeded" ? "+1" : "-1");
   }
 
   // Dispatch progression (plan §7: T5 owns everything after dispatch).
@@ -746,6 +753,10 @@ export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
       await failExecution(ctx, entry.id, RUN_TIMEOUT_REASON);
     }
     await postCommentForRun(ctx, run, `Execution failed: ${RUN_TIMEOUT_REASON}`, "failed");
+    // Terminal (timed_out): replace the stored 👀 with 👎. The live
+    // executions failed above saw an already-terminal run, so this sweep
+    // (which claimed the run) owns the single reaction.
+    await reactToRunOutcome(ctx, run.id, "-1");
   }
 }
 

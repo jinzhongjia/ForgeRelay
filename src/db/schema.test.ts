@@ -45,7 +45,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 7 (v2..v7)", () => {
+  it("migrate() is idempotent and records schema_version = 8 (v2..v8)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -54,7 +54,7 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("7");
+    expect(meta?.value).toBe("8");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -120,6 +120,10 @@ describe("schema", () => {
     );
     expect(deviceIndexes.map((row) => row.name)).toContain(
       "idx_device_authorizations_expires_at",
+    );
+    // v8: per-run reaction lifecycle state on trigger_runs (nullable).
+    expect(columnsOf("trigger_runs")).toEqual(
+      expect.arrayContaining(["comment_kind", "reaction_id", "reaction_content"]),
     );
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.

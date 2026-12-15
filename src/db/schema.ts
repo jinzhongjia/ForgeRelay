@@ -24,6 +24,13 @@ import type { Sql } from "./sql";
 // authorization rows for the agent config API. Only HMAC(pepper, …)
 // hashes of the device/user codes are stored, never the raw codes; rows
 // are single-use (deleted when the token is issued).
+// Schema v8 (additive): trigger_runs reaction lifecycle — comment_kind
+// (which reaction endpoint the triggering comment id belongs to),
+// reaction_id (current GitHub reaction id) and reaction_content
+// ('eyes' | '+1' | '-1'), so the 👀 posted at accept time can be deleted
+// and replaced by 👍/👎 when the run reaches a terminal state (upstream
+// provider.ts reaction lifecycle, per-run here). All nullable integers /
+// text; existing runs simply have no stored reaction.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -236,7 +243,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -442,6 +449,26 @@ function migrateV7(sql: Sql): void {
   );
 }
 
+/**
+ * v8 migration (additive only, idempotent): per-run GitHub reaction
+ * lifecycle state on trigger_runs. `comment_kind` records which reaction
+ * endpoint the triggering comment belongs to ('comment' | 'review_comment',
+ * NULL for issue/PR-item reactions); `reaction_id` / `reaction_content`
+ * track the currently posted reaction ('eyes' at accept time, replaced by
+ * '+1' / '-1' at the run's terminal state). Integers/text only, nullable.
+ */
+function migrateV8(sql: Sql): void {
+  if (!columnNames(sql, "trigger_runs").has("comment_kind")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN comment_kind TEXT");
+  }
+  if (!columnNames(sql, "trigger_runs").has("reaction_id")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN reaction_id INTEGER");
+  }
+  if (!columnNames(sql, "trigger_runs").has("reaction_content")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN reaction_content TEXT");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -450,6 +477,7 @@ export function migrate(sql: Sql): void {
   migrateV5(sql);
   migrateV6(sql);
   migrateV7(sql);
+  migrateV8(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

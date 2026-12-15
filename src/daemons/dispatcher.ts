@@ -341,6 +341,10 @@ async function failBeforeSend(
     startupDeadlineAt: run.deadline_at,
     hardDeadlineAt: run.deadline_at,
   });
+  // failExecution finalizes the run as failed; the terminal 👍/👎 reaction
+  // (👎 here, replacing 👀) is posted by lifecycle.finalizeExecution via
+  // reactToRunOutcome, so dispatch failures react exactly like agent
+  // failures — no separate reaction call on this path.
   await failExecution(ctx, executionId, reason);
   return "failed";
 }

@@ -81,11 +81,15 @@ function requestsTo(recorded: RecordedRequest[], pathname: string): RecordedRequ
 }
 
 describe("reactions and comments", () => {
-  it("addReaction posts to the issue reactions endpoint with an installation token", async () => {
-    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 201 }));
+  it("addReaction posts to the issue reactions endpoint with an installation token and returns the reaction id", async () => {
+    const { fetchFn, recorded } = makeFetch(() =>
+      Response.json({ id: 501, content: "eyes" }, { status: 201 }),
+    );
     const client = makeClient(fetchFn);
 
-    await client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes");
+    await expect(
+      client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes"),
+    ).resolves.toBe(501);
 
     const calls = requestsTo(recorded, "/repos/owner/repo/issues/7/reactions");
     expect(calls).toHaveLength(1);
@@ -95,11 +99,15 @@ describe("reactions and comments", () => {
     expect(calls[0]?.headers.get("x-github-api-version")).toBe("2022-11-28");
   });
 
-  it("addReaction posts to the issue-comment reactions endpoint for comments", async () => {
-    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 200 }));
+  it("addReaction posts to the issue-comment reactions endpoint for comments and returns the id", async () => {
+    const { fetchFn, recorded } = makeFetch(() =>
+      Response.json({ id: 502, content: "rocket" }, { status: 200 }),
+    );
     const client = makeClient(fetchFn);
 
-    await client.addReaction(9, "owner/repo", { kind: "comment", id: 55 }, "rocket");
+    await expect(
+      client.addReaction(9, "owner/repo", { kind: "comment", id: 55 }, "rocket"),
+    ).resolves.toBe(502);
 
     const calls = requestsTo(recorded, "/repos/owner/repo/issues/comments/55/reactions");
     expect(calls).toHaveLength(1);
@@ -107,10 +115,14 @@ describe("reactions and comments", () => {
   });
 
   it("addReaction posts to the pulls/comments reactions endpoint for review comments (R10)", async () => {
-    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 200 }));
+    const { fetchFn, recorded } = makeFetch(() =>
+      Response.json({ id: 503, content: "eyes" }, { status: 200 }),
+    );
     const client = makeClient(fetchFn);
 
-    await client.addReaction(9, "owner/repo", { kind: "review_comment", id: 77 }, "eyes");
+    await expect(
+      client.addReaction(9, "owner/repo", { kind: "review_comment", id: 77 }, "eyes"),
+    ).resolves.toBe(503);
 
     const calls = requestsTo(recorded, "/repos/owner/repo/pulls/comments/77/reactions");
     expect(calls).toHaveLength(1);
@@ -122,14 +134,72 @@ describe("reactions and comments", () => {
     ).toHaveLength(0);
   });
 
-  it("addReaction swallows 404 as a no-op", async () => {
+  it("addReaction swallows 404 as a no-op returning null", async () => {
     const { fetchFn } = makeFetch(() =>
       Response.json({ message: "Not Found" }, { status: 404 }),
     );
     const client = makeClient(fetchFn);
     await expect(
       client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes"),
+    ).resolves.toBeNull();
+  });
+
+  it("addReaction returns null when the response carries no reaction id", async () => {
+    const { fetchFn } = makeFetch(() => new Response(null, { status: 201 }));
+    const client = makeClient(fetchFn);
+    await expect(
+      client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "-1"),
+    ).resolves.toBeNull();
+  });
+
+  it("deleteReaction hits the matching DELETE endpoint per target kind", async () => {
+    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 204 }));
+    const client = makeClient(fetchFn);
+
+    await client.deleteReaction(9, "owner/repo", { kind: "issue", number: 7 }, 501);
+    await client.deleteReaction(9, "owner/repo", { kind: "comment", id: 55 }, 502);
+    await client.deleteReaction(9, "owner/repo", { kind: "review_comment", id: 77 }, 503);
+
+    const expectations: Array<[string, string]> = [
+      ["/repos/owner/repo/issues/7/reactions/501", "DELETE"],
+      ["/repos/owner/repo/issues/comments/55/reactions/502", "DELETE"],
+      ["/repos/owner/repo/pulls/comments/77/reactions/503", "DELETE"],
+    ];
+    for (const [pathname, method] of expectations) {
+      const calls = requestsTo(recorded, pathname);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.method).toBe(method);
+      expect(calls[0]?.headers.get("authorization")).toBe("Bearer inst-token");
+    }
+    // Review-comment deletes must not use the issue-comment endpoint (R10).
+    expect(
+      requestsTo(recorded, "/repos/owner/repo/issues/comments/77/reactions/503"),
+    ).toHaveLength(0);
+  });
+
+  it("deleteReaction treats 404 as success", async () => {
+    const { fetchFn } = makeFetch(() =>
+      Response.json({ message: "Not Found" }, { status: 404 }),
+    );
+    const client = makeClient(fetchFn);
+    await expect(
+      client.deleteReaction(9, "owner/repo", { kind: "comment", id: 55 }, 502),
     ).resolves.toBeUndefined();
+  });
+
+  it("deleteReaction throws GitHubApiError on other failures", async () => {
+    const { fetchFn } = makeFetch(() =>
+      Response.json({ message: "server boom" }, { status: 500 }),
+    );
+    const client = makeClient(fetchFn);
+    const failure = await client
+      .deleteReaction(9, "owner/repo", { kind: "issue", number: 7 }, 501)
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    expect((failure as GitHubApiError).status).toBe(500);
   });
 
   it("addReaction throws GitHubApiError on other failures", async () => {

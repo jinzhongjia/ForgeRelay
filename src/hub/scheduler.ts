@@ -3,7 +3,7 @@ import { processReceipt } from "./process";
 import { reconcileDeliveries } from "./reconcile";
 import { runRetention } from "./retention";
 import { syncGitHub } from "./github-sync";
-import { queuedNotice, startupTimeoutNotice } from "./replies";
+import { queuedNotice, reactToRunOutcome, startupTimeoutNotice } from "./replies";
 
 // Alarm driver (design §6, plan §7): the single HubDO alarm always targets
 // the earliest of pending work, wakeups, startup deadlines, reconciliation,
@@ -132,6 +132,8 @@ async function processWakeups(ctx: HubContext): Promise<void> {
         ...(run.daemon_slug !== null ? { daemonSlug: run.daemon_slug } : {}),
         reason: "startup_timeout",
       });
+      // Terminal (timed_out): replace the stored 👀 with 👎.
+      await reactToRunOutcome(ctx, run.id, "-1");
       continue;
     }
 
