@@ -1,11 +1,11 @@
 import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { A, useNavigate } from "@solidjs/router";
-import { Download, Plus, Upload } from "lucide-solid";
+import { Download, Pencil, Plus, Upload } from "lucide-solid";
 import { api, configExportUrl } from "../api/client";
 import { ApiError } from "../api/client";
 import {
   Button,
-  Card,
+  Dialog,
   ErrorState,
   Field,
   Input,
@@ -30,6 +30,7 @@ export function ConfigListPage() {
   const navigate = useNavigate();
   const [configsRes, { refetch }] = createResource(() => api.configs());
 
+  const [importOpen, setImportOpen] = createSignal(false);
   const [importText, setImportText] = createSignal("");
   const [importNote, setImportNote] = createSignal("");
   const [importFile, setImportFile] = createSignal<File | null>(null);
@@ -64,6 +65,7 @@ export function ConfigListPage() {
         ...(existing !== undefined ? { projectId: existing.id } : {}),
       });
       toast.success(`导入已保存为版本 ${saved.version}`);
+      setImportOpen(false);
       void refetch();
       navigate(`/config/${seg(saved.projectId)}`);
     } catch (error) {
@@ -89,12 +91,24 @@ export function ConfigListPage() {
     <>
       <PageHeader
         title="配置"
-        description="每个仓库一份 YAML 配置，原文即生效配置（没有表单视图）。保存会生成新版本，历史版本可回滚生效。"
+        description="每个仓库一份配置，保存生成新版本，历史版本可回滚生效。"
         actions={
-          <A href="/config/new" class={buttonClass({ variant: "primary" })}>
-            <Plus size={16} />
-            新建配置
-          </A>
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setImportError(null);
+                setImportOpen(true);
+              }}
+            >
+              <Upload size={16} />
+              导入 YAML
+            </Button>
+            <A href="/config/new" class={buttonClass({ variant: "primary" })}>
+              <Plus size={16} />
+              新建配置
+            </A>
+          </>
         }
       />
       <Switch>
@@ -118,7 +132,7 @@ export function ConfigListPage() {
                 caption="配置项目"
                 empty={data().projects.length === 0}
                 emptyTitle="暂无配置项目"
-                emptyDescription="点击「新建配置」从模板开始，或在下方导入一份 YAML 作为新项目。"
+                emptyDescription="点击「新建配置」从模板开始，或导入一份 YAML 作为新项目。"
                 columns={[
                   { label: "仓库" },
                   { label: "生效版本" },
@@ -138,10 +152,19 @@ export function ConfigListPage() {
                       </td>
                       <td>
                         <span class="cell-actions">
-                          <A href={`/config/${seg(project.id)}`}>编辑</A>
-                          <a href={configExportUrl(project.id)} class="inline-flex">
+                          <A
+                            href={`/config/${seg(project.id)}`}
+                            class={buttonClass({ variant: "ghost", size: "sm" })}
+                          >
+                            <Pencil size={14} />
+                            编辑
+                          </A>
+                          <a
+                            href={configExportUrl(project.id)}
+                            class={buttonClass({ variant: "ghost", size: "sm" })}
+                          >
                             <Download size={14} />
-                            导出 YAML
+                            导出
                           </a>
                         </span>
                       </td>
@@ -154,10 +177,24 @@ export function ConfigListPage() {
         </Match>
       </Switch>
 
-      <Card title="导入为新项目">
-        <p class="muted">
-          粘贴或上传 YAML 导入；仓库已存在时将基于其当前生效版本保存为新版本。导入与保存走同一条编译校验路径，校验通过才保存。
-        </p>
+      <Dialog
+        open={importOpen()}
+        title="导入 YAML"
+        description="粘贴或上传 YAML 导入；仓库已存在时基于当前生效版本保存为新版本，校验通过才保存。"
+        wide
+        onClose={() => setImportOpen(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setImportOpen(false)}>
+              取消
+            </Button>
+            <Button loading={importing()} disabled={importing()} onClick={() => void doImport()}>
+              <Upload size={16} />
+              导入并保存
+            </Button>
+          </>
+        }
+      >
         <Show when={importError() !== null}>
           <p class="banner banner-error" role="alert">
             {importError()}
@@ -192,11 +229,7 @@ export function ConfigListPage() {
             onInput={(event) => setImportNote(event.currentTarget.value)}
           />
         </Field>
-        <Button loading={importing()} disabled={importing()} onClick={() => void doImport()}>
-          <Upload size={16} />
-          导入并保存为新版本
-        </Button>
-      </Card>
+      </Dialog>
     </>
   );
 }

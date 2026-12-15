@@ -61,6 +61,12 @@ export interface PageQuery {
 export interface MeResponse {
   email: string;
   publicUrl: string;
+  /**
+   * True while DEV_ALLOW_UNAUTHENTICATED=1 lets the panel be reached
+   * without Cloudflare Access login. The SPA shows a persistent red
+   * banner whenever this is true (it must never be a passing state).
+   */
+  devBypass: boolean;
 }
 
 // --- Home / overview -----------------------------------------------------------
@@ -411,10 +417,12 @@ export interface RunDetail {
   deadlineAt: number;
   /**
    * Timeline anchors derived server-side from executions/step_runs/run
-   * rows (epoch ms, null until the stage happens): dispatchedAt = first
-   * execution row created; startedAt = first step_run that reached
-   * running (its updated_at transition); finishedAt = run.updated_at
-   * once the run is in a terminal status.
+   * rows (epoch ms, null until the stage really happens): dispatchedAt =
+   * first execution row created, null while no execution exists (a
+   * queued run whose device is offline is NOT dispatched — step_runs
+   * alone never count); startedAt only when an execution actually
+   * reached running; finishedAt = run.updated_at once the run is in a
+   * terminal status.
    */
   dispatchedAt: number | null;
   startedAt: number | null;

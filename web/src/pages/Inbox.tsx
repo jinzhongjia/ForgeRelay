@@ -4,10 +4,10 @@ import { api } from "../api/client";
 import type { InboxItem } from "../../../src/panel/api/types";
 import {
   Button,
+  DropReasonPill,
   ErrorState,
   PageHeader,
   RelativeTime,
-  StatusPill,
   Table,
   useToast,
 } from "../ui";
@@ -48,7 +48,7 @@ export function InboxPage() {
     <>
       <PageHeader
         title="未匹配"
-        description="被丢弃（dropped）的回执及丢弃原因。点击链接会在模拟器中载入该回执的 payload，方便复现匹配问题。"
+        description="未匹配而被丢弃的回执，可在模拟器中打开复现。"
       />
       <Show when={loadError() !== null}>
         <ErrorState message={loadError()!} onRetry={() => void load(null, false)} />
@@ -91,11 +91,9 @@ export function InboxPage() {
                     {item.action !== null ? <span class="muted">（{item.action}）</span> : null}
                   </td>
                   <td>
-                    <span class="cell-stack">
-                      <Show when={item.dropReason !== null} fallback={<span>—</span>}>
-                        <StatusPill value={item.dropReason!} />
-                      </Show>
-                    </span>
+                    <Show when={item.dropReason} fallback={<span>—</span>}>
+                      <DropReasonPill value={item.dropReason!} />
+                    </Show>
                   </td>
                   <td>{item.senderLogin ?? "—"}</td>
                   <td>{item.repositoryFullName ?? "—"}</td>

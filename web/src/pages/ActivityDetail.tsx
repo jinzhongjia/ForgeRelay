@@ -12,13 +12,14 @@ import {
   KeyValue,
   PageHeader,
   RelativeTime,
+  RoutingSourcePill,
   StatusPill,
   Table,
   useToast,
 } from "../ui";
 import { formatDateTime } from "../ui/time";
 import { buttonClass } from "../ui/Button";
-import { errorMessage, repoRef, stringifyUnknown, usePageTitle } from "./format";
+import { errorMessage, repoRef, seg, stringifyUnknown, usePageTitle } from "./format";
 
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "cancelled", "canceled", "rejected"]);
 
@@ -32,19 +33,22 @@ interface TimelineStep {
 export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
   const { run, routing } = detail;
   const routedAt = routing?.createdAt ?? null;
-  // Explicit server-computed anchors (RunDetail.dispatchedAt/startedAt/
-  // finishedAt, derived from executions/step_runs/run rows) — no more
-  // client-side approximations from the first execution/step timestamps.
+  // Server-computed anchors (RunDetail.dispatchedAt/startedAt/finishedAt,
+  // S2): dispatchedAt is null until an execution exists, startedAt is
+  // null until an execution actually reached running, finishedAt is
+  // null until the run is terminal. A queued run waiting on an offline
+  // device therefore shows 已派发/运行中 as not reached.
   const dispatchedAt = run.dispatchedAt;
   const startedAt = run.startedAt;
   const finishedAt = run.finishedAt;
   const terminal = TERMINAL_STATUSES.has(run.status);
 
-  const runningState: TimelineStep["state"] = terminal
-    ? "done"
-    : run.status === "running"
-      ? "current"
-      : "todo";
+  const runningState: TimelineStep["state"] =
+    startedAt === null
+      ? "todo"
+      : terminal || run.status !== "running"
+        ? "done"
+        : "current";
   const finishedState: TimelineStep["state"] = finishedAt !== null ? "done" : "todo";
 
   return [
@@ -55,13 +59,15 @@ export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
       label: "运行中",
       at: startedAt,
       state: runningState,
-      detail: terminal ? run.status : undefined,
     },
     {
       label: "已完成",
       at: finishedAt,
       state: finishedState,
-      detail: run.status,
+      // Only a terminal run has a final status to show; a still-queued
+      // or accepted run must not stamp its initial status (已受理) onto
+      // the final step.
+      detail: terminal ? run.status : undefined,
     },
   ];
 }
@@ -132,7 +138,7 @@ export function ActivityDetailPage() {
     <>
       <PageHeader
         title="运行详情"
-        description="运行时间线（受理 → 路由 → 派发 → 运行 → 完成）与路由决策、步骤、执行明细。输入与上下文均为原文展示。"
+        description="查看运行进度、路由决策、步骤与执行明细。"
         actions={
           <A href="/activity" class={buttonClass({ variant: "ghost" })}>
             返回活动列表
@@ -179,19 +185,16 @@ export function ActivityDetailPage() {
                       },
                       {
                         label: "项目",
-                        value: `${detail().run.projectId}（v${detail().run.configVersion}）`,
-                      },
-                      { label: "回执 ID", value: <IdText value={detail().run.receiptId} /> },
-                      { label: "安装 ID", value: String(detail().run.installationId) },
-                      {
-                        label: "评论 ID",
-                        value: detail().run.commentId === null ? "—" : String(detail().run.commentId),
+                        value: (
+                          <span>
+                            <A href={`/config/${seg(detail().run.projectId)}`}>
+                              {detail().run.repoFullName}
+                            </A>{" "}
+                            （v{detail().run.configVersion}）
+                          </span>
+                        ),
                       },
                       { label: "错误", value: detail().run.error ?? "—" },
-                      {
-                        label: "排队通知已发送",
-                        value: detail().run.queuedNoticeSent ? "是" : "否",
-                      },
                       {
                         label: "启动截止期",
                         value: <RelativeTime time={detail().run.startupDeadlineAt} />,
@@ -210,17 +213,35 @@ export function ActivityDetailPage() {
                       },
                     ]}
                   />
+                  <details class="raw-json">
+                    <summary>技术细节</summary>
+                    <KeyValue
+                      items={[
+                        { label: "项目 ID", value: <IdText value={detail().run.projectId} /> },
+                        { label: "回执 ID", value: <IdText value={detail().run.receiptId} /> },
+                        { label: "安装 ID", value: String(detail().run.installationId) },
+                        {
+                          label: "评论 ID",
+                          value: detail().run.commentId === null ? "—" : String(detail().run.commentId),
+                        },
+                        {
+                          label: "排队通知已发送",
+                          value: detail().run.queuedNoticeSent ? "是" : "否",
+                        },
+                      ]}
+                    />
+                  </details>
                 </Card>
 
                 <Card title="Prompt">
                   <CodeBlock code={detail().run.prompt} title="Prompt 原文" wrap />
                 </Card>
 
-                <Card title="输入（inputs）">
-                  <CodeBlock code={stringifyUnknown(detail().run.inputs)} title="inputs JSON" wrap />
+                <Card title="输入">
+                  <CodeBlock code={stringifyUnknown(detail().run.inputs)} title="输入 JSON" wrap />
                 </Card>
 
-                <Card title="上下文（context）">
+                <Card title="上下文">
                   <details class="raw-json">
                     <summary>展开上下文原文</summary>
                     <CodeBlock code={detail().run.context} title="context 原文" wrap />
@@ -232,15 +253,18 @@ export function ActivityDetailPage() {
                     {(routing) => (
                       <KeyValue
                         items={[
-                          { label: "来源（source）", value: routing().source },
-                          { label: "设备（daemon）", value: routing().daemonSlug },
-                          { label: "环境（environment）", value: routing().environment },
                           {
-                            label: "置信度（confidence）",
+                            label: "路由来源",
+                            value: <RoutingSourcePill value={routing().source} />,
+                          },
+                          { label: "设备", value: routing().daemonSlug },
+                          { label: "环境", value: routing().environment },
+                          {
+                            label: "置信度",
                             value: routing().confidence === null ? "—" : String(routing().confidence),
                           },
-                          { label: "原因（reason）", value: routing().reason ?? "—" },
-                          { label: "模型（model）", value: routing().model ?? "—" },
+                          { label: "原因", value: routing().reason ?? "—" },
+                          { label: "模型", value: routing().model ?? "—" },
                           {
                             label: "决策时间",
                             value: <RelativeTime time={routing().createdAt} />,
@@ -252,7 +276,7 @@ export function ActivityDetailPage() {
                 </Card>
 
                 <section class="stack">
-                  <h2 class="section-title">步骤（step_runs）</h2>
+                  <h2 class="section-title">步骤</h2>
                   <Table
                     caption="步骤运行"
                     empty={detail().stepRuns.length === 0}
@@ -261,8 +285,8 @@ export function ActivityDetailPage() {
                     columns={[
                       { label: "序号", align: "right" },
                       { label: "步骤" },
-                      { label: "step_run ID" },
-                      { label: "execution ID" },
+                      { label: "步骤运行 ID" },
+                      { label: "执行 ID" },
                       { label: "状态" },
                       { label: "创建" },
                       { label: "更新" },
@@ -295,18 +319,18 @@ export function ActivityDetailPage() {
                 </section>
 
                 <section class="stack">
-                  <h2 class="section-title">执行（executions）</h2>
+                  <h2 class="section-title">执行记录</h2>
                   <Table
                     caption="执行记录"
                     empty={detail().executions.length === 0}
                     emptyTitle="暂无执行记录"
-                    emptyDescription="设备开始执行后，execution 明细会显示在这里。"
+                    emptyDescription="设备开始执行后，执行明细会显示在这里。"
                     columns={[
                       { label: "执行 ID" },
                       { label: "状态" },
                       { label: "设备" },
-                      { label: "agent_id" },
-                      { label: "截止期（启动 / 空闲 / 硬截止）" },
+                      { label: "Agent ID" },
+                      { label: "截止时间（启动 / 空闲 / 硬截止）" },
                       { label: "摘要" },
                       { label: "错误" },
                     ]}
@@ -330,7 +354,7 @@ export function ActivityDetailPage() {
                                 启动 <RelativeTime time={execution.startupDeadlineAt} />
                               </span>
                               <span class="cell-sub">
-                                idle <RelativeTime time={execution.idleDeadlineAt} /> · hard{" "}
+                                空闲 <RelativeTime time={execution.idleDeadlineAt} /> · 硬截止{" "}
                                 <RelativeTime time={execution.hardDeadlineAt} />
                               </span>
                             </span>

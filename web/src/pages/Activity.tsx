@@ -9,6 +9,7 @@ import {
   Input,
   PageHeader,
   RelativeTime,
+  RoutingSourcePill,
   Select,
   StatusPill,
   Table,
@@ -78,47 +79,49 @@ export function ActivityPage() {
     <>
       <PageHeader
         title="活动"
-        description="全部触发运行（trigger_runs），可按状态与仓库筛选，游标分页加载更多。"
+        description="查看全部运行记录，可按状态与仓库筛选。"
       />
       <form
-        class="field-row"
+        class="filter-bar"
         onSubmit={(event) => {
           event.preventDefault();
           applyFilters();
         }}
       >
-        <Field label="状态" id="activity-status">
-          <Select
-            id="activity-status"
-            value={statusFilter()}
-            onChange={(event) => setStatusFilter(event.currentTarget.value)}
-          >
-            <option value="">全部</option>
-            <For each={RUN_STATUSES}>
-              {(status) => (
-                <option value={status}>
-                  {statusLabelFor(status)}（{status}）
-                </option>
-              )}
-            </For>
-          </Select>
-        </Field>
-        <Field label="仓库" id="activity-repo">
-          <Input
-            id="activity-repo"
-            value={repoFilter()}
-            placeholder="owner/repo"
-            onInput={(event) => setRepoFilter(event.currentTarget.value)}
-          />
-        </Field>
-        <div class="field field-auto">
+        <div class="filter-status">
+          <Field label="状态" id="activity-status">
+            <Select
+              id="activity-status"
+              value={statusFilter()}
+              onChange={(event) => setStatusFilter(event.currentTarget.value)}
+            >
+              <option value="">全部</option>
+              <For each={RUN_STATUSES}>
+                {(status) => (
+                  <option value={status}>
+                    {statusLabelFor(status)}（{status}）
+                  </option>
+                )}
+              </For>
+            </Select>
+          </Field>
+        </div>
+        <div class="filter-repo">
+          <Field label="仓库" id="activity-repo">
+            <Input
+              id="activity-repo"
+              value={repoFilter()}
+              placeholder="owner/repo"
+              onInput={(event) => setRepoFilter(event.currentTarget.value)}
+            />
+          </Field>
+        </div>
+        <div class="filter-actions">
           <Button type="submit" variant="secondary">
             筛选
           </Button>
-        </div>
-        <div class="field field-auto">
           <Button variant="ghost" onClick={clearFilters}>
-            清除筛选
+            清除
           </Button>
         </div>
       </form>
@@ -171,7 +174,11 @@ export function ActivityPage() {
                   <td>{run.triggerName}</td>
                   <td>{repoRef(run.repoFullName, run.itemNumber)}</td>
                   <td>{run.daemonSlug ?? run.environment ?? "—"}</td>
-                  <td>{run.routingSource ?? "—"}</td>
+                  <td>
+                    <Show when={run.routingSource} fallback={<span>—</span>}>
+                      <RoutingSourcePill value={run.routingSource!} />
+                    </Show>
+                  </td>
                   <td>
                     <RelativeTime time={run.createdAt} />
                   </td>

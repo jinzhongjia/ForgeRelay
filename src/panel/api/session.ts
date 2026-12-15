@@ -10,6 +10,7 @@ export function handleMe(ac: PanelApiContext): Response {
   const body: MeResponse = {
     email: ac.email,
     publicUrl: ac.ctx.publicUrl.replace(/\/+$/, ""),
+    devBypass: ac.env.DEV_ALLOW_UNAUTHENTICATED === "1",
   };
   return jsonResponse(body);
 }

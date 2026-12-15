@@ -55,37 +55,47 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Timeline anchors for the SPA (types.ts RunDetail):
+ * Timeline anchors for the SPA (types.ts RunDetail). Every anchor is
+ * null until its stage really happened — no step_run fallbacks:
  * - dispatchedAt: earliest executions.created_at (the execution row is
- *   inserted when the hub dispatches the step to a daemon), falling back
- *   to the earliest step_runs.created_at; null before any dispatch.
- * - startedAt: earliest step_runs.updated_at among steps that reached
- *   running/succeeded/failed (step_runs.updated_at is stamped when the
- *   step transitions to running), falling back to dispatchedAt once the
- *   run itself is running; null before that.
+ *   inserted when the hub dispatches the step to a daemon). A queued
+ *   run waiting for an offline device has step_runs but NO execution,
+ *   so dispatchedAt stays null and the timeline must not mark
+ *   "已派发" done.
+ * - startedAt: only when an execution actually reached running. There
+ *   is no "entered running" column, so the evidence is an execution
+ *   currently running, one that succeeded, or one that has an agent
+ *   attached (agent creation is what moves spawning → running; a
+ *   failed execution with no agent never got that far). The timestamp
+ *   is the linked step_run's updated_at while that step is running
+ *   (stamped at the running transition), else the execution's
+ *   updated_at. A merely dispatched (pending/spawning) execution, or a
+ *   run merely labelled running, yields null.
  * - finishedAt: run.updated_at once the run is terminal, else null.
  */
 function runTimelineAnchors(
   runStatus: string,
   runUpdatedAt: number,
-  stepRuns: ReadonlyArray<{ status: string; created_at: number; updated_at: number }>,
-  executions: ReadonlyArray<{ created_at: number }>,
+  stepRuns: ReadonlyArray<{ execution_id: string; status: string; updated_at: number }>,
+  executions: ReadonlyArray<{ id: string; status: string; agent_id: string | null; created_at: number; updated_at: number }>,
 ): { dispatchedAt: number | null; startedAt: number | null; finishedAt: number | null } {
   const dispatchedAt =
     executions.length > 0
       ? Math.min(...executions.map((execution) => execution.created_at))
-      : stepRuns.length > 0
-        ? Math.min(...stepRuns.map((step) => step.created_at))
-        : null;
-  const startedCandidates = stepRuns
-    .filter((step) => step.status === "running" || step.status === "succeeded" || step.status === "failed")
-    .map((step) => step.updated_at);
-  const startedAt =
-    startedCandidates.length > 0
-      ? Math.min(...startedCandidates)
-      : runStatus === "running"
-        ? dispatchedAt
-        : null;
+      : null;
+  const stepByExecutionId = new Map(stepRuns.map((step) => [step.execution_id, step]));
+  const startedCandidates = executions
+    .filter(
+      (execution) =>
+        execution.status === "running" ||
+        execution.status === "succeeded" ||
+        execution.agent_id !== null,
+    )
+    .map((execution) => {
+      const step = stepByExecutionId.get(execution.id);
+      return step !== undefined && step.status === "running" ? step.updated_at : execution.updated_at;
+    });
+  const startedAt = startedCandidates.length > 0 ? Math.min(...startedCandidates) : null;
   const finishedAt = TERMINAL_RUN_STATUSES.has(runStatus) ? runUpdatedAt : null;
   return { dispatchedAt, startedAt, finishedAt };
 }

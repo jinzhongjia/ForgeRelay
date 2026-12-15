@@ -1,6 +1,6 @@
 export { Button, buttonClass } from "./Button";
 export type { ButtonProps, ButtonSize, ButtonVariant } from "./Button";
-export { StatusPill } from "./StatusPill";
+export { DropReasonPill, RoutingSourcePill, StatusPill } from "./StatusPill";
 export type { StatusPillProps } from "./StatusPill";
 export { Card } from "./Card";
 export type { CardProps } from "./Card";
@@ -39,6 +39,15 @@ export { ErrorState } from "./ErrorState";
 export type { ErrorStateProps } from "./ErrorState";
 export { PageHeader } from "./PageHeader";
 export type { PageHeaderProps } from "./PageHeader";
-export { RUN_STATUSES, statusLabelFor, statusMeta, statusToneFor } from "./status";
+export {
+  RUN_STATUSES,
+  dropReasonLabelFor,
+  dropReasonMeta,
+  routingSourceLabelFor,
+  routingSourceMeta,
+  statusLabelFor,
+  statusMeta,
+  statusToneFor,
+} from "./status";
 export type { StatusMeta, StatusTone } from "./status";
 export { countdownText, formatDateTime, relativeText } from "./time";

@@ -3,7 +3,15 @@ import { A } from "@solidjs/router";
 import { MonitorSmartphone, SlidersHorizontal } from "lucide-solid";
 import { api } from "../api/client";
 import type { RunSummary } from "../../../src/panel/api/types";
-import { Card, EmptyState, ErrorState, PageHeader, RelativeTime, StatusPill, Table } from "../ui";
+import {
+  DropReasonPill,
+  ErrorState,
+  PageHeader,
+  RelativeTime,
+  RoutingSourcePill,
+  StatusPill,
+  Table,
+} from "../ui";
 import { buttonClass } from "../ui/Button";
 import { errorMessage, repoRef, seg, shortId, usePageTitle } from "./format";
 import { CopyButton } from "../ui/CopyButton";
@@ -22,12 +30,13 @@ function RunIdCell(props: { run: RunSummary }) {
 export function HomePage() {
   usePageTitle("首页");
   const [overview, { refetch }] = createResource(() => api.overview());
+  const [inboxRes] = createResource(() => api.inbox({ limit: 5 }));
 
   return (
     <>
       <PageHeader
         title="首页"
-        description="设备与最近运行的概览。所有数字统计自 Hub 数据库，点击卡片或链接可进入对应页面。"
+        description="设备与最近运行概览。"
         actions={
           <>
             <A href="/devices?pair=1" class={buttonClass({ variant: "primary" })}>
@@ -119,7 +128,11 @@ export function HomePage() {
                           <td>{run.triggerName}</td>
                           <td>{repoRef(run.repoFullName, run.itemNumber)}</td>
                           <td>{run.daemonSlug ?? run.environment ?? "—"}</td>
-                          <td>{run.routingSource ?? "—"}</td>
+                          <td>
+                            <Show when={run.routingSource} fallback={<span>—</span>}>
+                              <RoutingSourcePill value={run.routingSource!} />
+                            </Show>
+                          </td>
                           <td>
                             <RelativeTime time={run.createdAt} />
                           </td>
@@ -128,19 +141,84 @@ export function HomePage() {
                     </For>
                   </Table>
                 </section>
-                <Card title="快捷入口">
-                  <p class="inline-flex">
-                    <A href="/devices?pair=1" class={buttonClass({ variant: "secondary" })}>
-                      配对新设备
-                    </A>
-                    <A href="/config/new" class={buttonClass({ variant: "secondary" })}>
-                      新建配置
-                    </A>
-                    <A href="/simulator" class={buttonClass({ variant: "ghost" })}>
-                      打开模拟器
-                    </A>
-                  </p>
-                </Card>
+                <section class="stack">
+                  <div class="section-head">
+                    <h2 class="section-title">最近未匹配</h2>
+                    <A href="/inbox">查看全部未匹配</A>
+                  </div>
+                  <Switch>
+                    <Match when={inboxRes.loading}>
+                      <Table
+                        loading
+                        caption="最近未匹配"
+                        columns={[
+                          { label: "事件" },
+                          { label: "仓库" },
+                          { label: "发送者" },
+                          { label: "丢弃原因" },
+                          { label: "接收时间" },
+                          { label: "操作" },
+                        ]}
+                      />
+                    </Match>
+                    <Match when={inboxRes.error !== undefined}>
+                      <p class="muted">
+                        未匹配列表加载失败，可前往<A href="/inbox">未匹配页</A>查看。
+                      </p>
+                    </Match>
+                    <Match when={inboxRes() !== undefined}>
+                      <Show when={inboxRes()}>
+                        {(inbox) => (
+                          <Table
+                            caption="最近未匹配"
+                            empty={inbox().receipts.length === 0}
+                            emptyTitle="暂无未匹配回执"
+                            emptyDescription="所有收到的事件都已匹配或正在处理。"
+                            columns={[
+                              { label: "事件" },
+                              { label: "仓库" },
+                              { label: "发送者" },
+                              { label: "丢弃原因" },
+                              { label: "接收时间" },
+                              { label: "操作" },
+                            ]}
+                          >
+                            <For each={inbox().receipts}>
+                              {(item) => (
+                                <tr>
+                                  <td>
+                                    {item.eventName}
+                                    {item.action !== null ? (
+                                      <span class="muted">（{item.action}）</span>
+                                    ) : null}
+                                  </td>
+                                  <td>{item.repositoryFullName ?? "—"}</td>
+                                  <td>{item.senderLogin ?? "—"}</td>
+                                  <td>
+                                    <Show when={item.dropReason} fallback={<span>—</span>}>
+                                      <DropReasonPill value={item.dropReason!} />
+                                    </Show>
+                                  </td>
+                                  <td>
+                                    <RelativeTime time={item.receivedAt} />
+                                  </td>
+                                  <td>
+                                    <A
+                                      href={`/simulator?receipt_id=${seg(item.id)}`}
+                                      class={buttonClass({ variant: "secondary", size: "sm" })}
+                                    >
+                                      在模拟器中打开
+                                    </A>
+                                  </td>
+                                </tr>
+                              )}
+                            </For>
+                          </Table>
+                        )}
+                      </Show>
+                    </Match>
+                  </Switch>
+                </section>
               </>
             )}
           </Show>

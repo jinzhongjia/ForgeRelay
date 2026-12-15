@@ -11,7 +11,6 @@ import {
   Input,
   PageHeader,
   RelativeTime,
-  StatusPill,
   Table,
   useToast,
 } from "../ui";
@@ -19,26 +18,26 @@ import { formatDateTime } from "../ui/time";
 import { errorMessage, stringifyUnknown, usePageTitle } from "./format";
 
 const COUNT_LABELS: Readonly<Record<string, string>> = {
-  meta: "meta",
-  receipts: "receipts（回执）",
-  pending_work: "pending_work（待处理工作）",
-  projects: "projects（配置项目）",
-  config_revisions: "config_revisions（配置版本）",
-  trigger_runs: "trigger_runs（运行）",
-  routing_decisions: "routing_decisions（路由决策）",
-  step_runs: "step_runs（步骤运行）",
-  wakeups: "wakeups（唤醒）",
-  executions: "executions（执行）",
-  pending_rpcs: "pending_rpcs（待发 RPC）",
-  daemons: "daemons（设备）",
-  enrollments: "enrollments（注册令牌）",
-  pairings: "pairings（配对码）",
-  github_installations: "github_installations（安装）",
-  github_repositories: "github_repositories（仓库）",
-  leases: "leases（令牌租约）",
-  installationCache: "installationCache（安装令牌缓存）",
-  delivery_checks: "delivery_checks（投递校验）",
-  audit_log: "audit_log（审计日志）",
+  meta: "系统信息",
+  receipts: "回执",
+  pending_work: "待处理工作",
+  projects: "配置项目",
+  config_revisions: "配置版本",
+  trigger_runs: "运行记录",
+  routing_decisions: "路由决策",
+  step_runs: "步骤运行",
+  wakeups: "唤醒记录",
+  executions: "执行记录",
+  pending_rpcs: "待发请求",
+  daemons: "设备",
+  enrollments: "注册记录",
+  pairings: "配对记录",
+  github_installations: "GitHub 安装",
+  github_repositories: "GitHub 仓库",
+  leases: "令牌租约",
+  installationCache: "安装令牌缓存",
+  delivery_checks: "投递校验",
+  audit_log: "审计日志",
 };
 
 function countLabel(alias: string): string {
@@ -84,7 +83,7 @@ export function SystemPage() {
     <>
       <PageHeader
         title="系统"
-        description="安全检查清单、上次 GitHub 同步、数据库行数与审计日志。此处只展示配置状态，不显示任何密钥值。"
+        description="安全检查清单、数据行数与审计日志。"
       />
       <Switch>
         <Match when={systemRes.loading}>
@@ -123,27 +122,12 @@ export function SystemPage() {
                       )}
                     </For>
                   </Table>
-                  <Show when={data().lastSync}>
-                    {(sync) => (
-                      <p class="inline-flex">
-                        <span class="muted">上次同步：</span>
-                        <StatusPill value={sync().ok ? "succeeded" : "failed"} />
-                        <span>
-                          {sync().installations} 个安装，{sync().repositories} 个仓库
-                        </span>
-                        <RelativeTime time={sync().at} />
-                        <Show when={sync().error !== undefined}>
-                          <span class="bad-text">错误：{sync().error}</span>
-                        </Show>
-                      </p>
-                    )}
-                  </Show>
                 </Card>
 
-                <Card title="数据库行数">
+                <Card title="数据行数">
                   <Table
-                    caption="数据库行数"
-                    columns={[{ label: "表" }, { label: "行数", align: "right" }]}
+                    caption="数据行数"
+                    columns={[{ label: "类型" }, { label: "行数", align: "right" }]}
                   >
                     <For each={Object.keys(data().counts).sort()}>
                       {(alias) => (
@@ -166,26 +150,26 @@ export function SystemPage() {
       <section class="stack" aria-label="审计日志">
         <h2 class="section-title">审计日志</h2>
         <form
-          class="field-row"
+          class="filter-bar"
           onSubmit={(event) => {
             event.preventDefault();
             void loadAudit(null, false);
           }}
         >
-          <Field label="按动作筛选" id="audit-action">
-            <Input
-              id="audit-action"
-              value={actionFilter()}
-              placeholder="如 config.save"
-              onInput={(event) => setActionFilter(event.currentTarget.value)}
-            />
-          </Field>
-          <div class="field field-auto">
+          <div class="filter-repo">
+            <Field label="按动作筛选" id="audit-action">
+              <Input
+                id="audit-action"
+                value={actionFilter()}
+                placeholder="如 config.save"
+                onInput={(event) => setActionFilter(event.currentTarget.value)}
+              />
+            </Field>
+          </div>
+          <div class="filter-actions">
             <Button type="submit" variant="secondary">
               筛选
             </Button>
-          </div>
-          <div class="field field-auto">
             <Button
               variant="ghost"
               onClick={() => {
@@ -193,7 +177,7 @@ export function SystemPage() {
                 void loadAudit(null, false);
               }}
             >
-              清除筛选
+              清除
             </Button>
           </div>
         </form>

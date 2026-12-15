@@ -20,7 +20,6 @@ import type {
 } from "../../../src/panel/api/types";
 import {
   Button,
-  Card,
   CodeBlock,
   Dialog,
   ErrorState,
@@ -89,6 +88,9 @@ interface EditorFormProps {
   initialYaml: string;
   baseVersion: number | null;
   repoLabel?: string;
+  /** Controlled by the page header's 「导入 YAML」button (P6). */
+  importOpen: () => boolean;
+  setImportOpen: (open: boolean) => void;
 }
 
 function EditorForm(props: EditorFormProps) {
@@ -102,6 +104,7 @@ function EditorForm(props: EditorFormProps) {
   const [conflict, setConflict] = createSignal<ConfigConflict | null>(null);
   const [busy, setBusy] = createSignal<"validate" | "save" | null>(null);
   const [importText, setImportText] = createSignal("");
+  const [importNote, setImportNote] = createSignal("");
   const [importFile, setImportFile] = createSignal<File | null>(null);
   const [importingSave, setImportingSave] = createSignal(false);
 
@@ -166,7 +169,7 @@ function EditorForm(props: EditorFormProps) {
     else toast.error("校验未通过，请按下方错误修正后重试。");
   };
 
-  const doSave = async (text: string) => {
+  const doSave = async (text: string, noteOverride?: string | null): Promise<boolean> => {
     setBusy("save");
     try {
       // Validate on demand is separate; saving always re-validates first.
@@ -175,12 +178,18 @@ function EditorForm(props: EditorFormProps) {
       setWarnings(check.warnings);
       if (!check.ok) {
         toast.error("校验未通过，未保存。请先修正错误。");
-        return;
+        return false;
       }
+      const effectiveNote =
+        noteOverride !== undefined
+          ? noteOverride
+          : note().trim() !== ""
+            ? note()
+            : null;
       const saved = await api.saveConfig({
         yaml: text,
         baseVersion: baseVersion(),
-        note: note().trim() !== "" ? note() : null,
+        note: effectiveNote,
         ...(props.projectId !== undefined ? { projectId: props.projectId } : {}),
       });
       setBaseVersion(saved.version);
@@ -192,23 +201,25 @@ function EditorForm(props: EditorFormProps) {
       if (props.projectId === undefined) {
         navigate(`/config/${seg(saved.projectId)}`);
       }
+      return true;
     } catch (error) {
       if (error instanceof ApiError) {
         const found = conflictFromError(error);
         if (error.status === 409 && found !== undefined) {
           setConflict(found);
           toast.error("版本冲突：当前生效版本已更新，未保存。你的文本已保留，可查看差异后处理。");
-          return;
+          return false;
         }
         if (error.status === 400 && error.details !== null && typeof error.details === "object" && "errors" in error.details) {
           const details = error.details as { errors?: ConfigIssue[]; warnings?: ConfigIssue[] };
           setErrors(details.errors ?? []);
           setWarnings(details.warnings ?? []);
           toast.error("保存校验失败，未保存。");
-          return;
+          return false;
         }
       }
       toast.error(`保存失败：${errorMessage(error)}`);
+      return false;
     } finally {
       setBusy(null);
     }
@@ -252,6 +263,7 @@ function EditorForm(props: EditorFormProps) {
       return;
     }
     setYaml(text);
+    props.setImportOpen(false);
     toast.success("导入内容已载入编辑器，校验后保存即可。");
   };
 
@@ -264,8 +276,10 @@ function EditorForm(props: EditorFormProps) {
     }
     setYaml(text);
     setImportingSave(true);
-    await doSave(text);
+    const dialogNote = importNote().trim() !== "" ? importNote() : undefined;
+    const saved = await doSave(text, dialogNote);
     setImportingSave(false);
+    if (saved) props.setImportOpen(false);
   };
 
   return (
@@ -300,8 +314,7 @@ function EditorForm(props: EditorFormProps) {
       <IssueList title="警告" kind="warning" issues={warnings()} onFocusIssue={focusIssue} />
 
       <p class="muted">
-        说明：本页面仅提供 YAML 编辑视图（没有表单视图）；编辑框中的 YAML 就是保存的原文，校验与保存都以它为准。当前基线版本：
-        {baseVersion() === null ? " （新建）" : ` v${baseVersion()}`}
+        当前基线版本：{baseVersion() === null ? "新建" : `v${baseVersion()}`}
         {props.repoLabel !== undefined ? `，仓库：${props.repoLabel}` : ""}
       </p>
 
@@ -360,14 +373,31 @@ function EditorForm(props: EditorFormProps) {
         </Button>
       </p>
 
-      <Card title="导入 YAML">
-        <p class="muted">
-          粘贴 YAML 或上传 .yml 文件导入；导入与编辑保存走同一条编译校验路径，校验通过才保存为新版本。
-        </p>
+      <Dialog
+        open={props.importOpen()}
+        title="导入 YAML"
+        description="粘贴或上传 YAML 导入，校验通过才保存为新版本。"
+        wide
+        onClose={() => props.setImportOpen(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => props.setImportOpen(false)}>
+              取消
+            </Button>
+            <Button variant="secondary" onClick={() => void loadImportIntoEditor()}>
+              <Upload size={16} />
+              载入到编辑器
+            </Button>
+            <Button loading={importingSave()} disabled={importingSave()} onClick={() => void importAndSave()}>
+              导入并保存
+            </Button>
+          </>
+        }
+      >
         <Field label="粘贴 YAML" id="editor-import-yaml">
           <Textarea
             id="editor-import-yaml"
-            rows={6}
+            rows={8}
             class="mono-area"
             value={importText()}
             onInput={(event) => setImportText(event.currentTarget.value)}
@@ -384,16 +414,15 @@ function EditorForm(props: EditorFormProps) {
             }}
           />
         </Field>
-        <p class="inline-flex">
-          <Button variant="secondary" onClick={() => void loadImportIntoEditor()}>
-            <Upload size={16} />
-            载入到编辑器
-          </Button>
-          <Button loading={importingSave()} disabled={importingSave()} onClick={() => void importAndSave()}>
-            导入并保存为新版本
-          </Button>
-        </p>
-      </Card>
+        <Field label="备注（可选）" id="editor-import-note">
+          <Input
+            id="editor-import-note"
+            value={importNote()}
+            placeholder="本次导入说明"
+            onInput={(event) => setImportNote(event.currentTarget.value)}
+          />
+        </Field>
+      </Dialog>
     </div>
   );
 }
@@ -511,6 +540,7 @@ export function ConfigNewPage() {
   usePageTitle("新建配置");
   const [starter] = createResource(() => api.starter());
   const [seeded, setSeeded] = createSignal(false);
+  const [importOpen, setImportOpen] = createSignal(false);
 
   // Seed the editor once, when the starter YAML arrives.
   createEffect(
@@ -523,8 +553,16 @@ export function ConfigNewPage() {
     <>
       <PageHeader
         title="新建配置"
-        description="从模板开始编辑 YAML：校验通过后保存为该仓库的第一个版本。仓库名以 YAML 中的 repo: 字段为准。"
-        actions={<A href="/config" class={buttonClass({ variant: "ghost" })}>返回配置列表</A>}
+        description="从模板编辑，校验通过后保存为该仓库的第一个版本。"
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setImportOpen(true)}>
+              <Upload size={16} />
+              导入 YAML
+            </Button>
+            <A href="/config" class={buttonClass({ variant: "ghost" })}>返回配置列表</A>
+          </>
+        }
       />
       <Switch>
         <Match when={starter.loading}>
@@ -536,7 +574,13 @@ export function ConfigNewPage() {
         <Match when={starter() !== undefined}>
           <Show when={starter()}>
             {(data) => (
-              <EditorForm heading="新建配置" initialYaml={data().yaml} baseVersion={null} />
+              <EditorForm
+                heading="新建配置"
+                initialYaml={data().yaml}
+                baseVersion={null}
+                importOpen={importOpen}
+                setImportOpen={setImportOpen}
+              />
             )}
           </Show>
         </Match>
@@ -554,6 +598,7 @@ export function ConfigEditorPage() {
     () => projectId(),
     async (id) => api.config(id),
   );
+  const [importOpen, setImportOpen] = createSignal(false);
   usePageTitle("配置详情");
 
   return (
@@ -577,16 +622,20 @@ export function ConfigEditorPage() {
               <>
                 <PageHeader
                   title={`配置：${detail().project.repo}`}
-                  description="编辑器中的 YAML 即生效配置原文。保存基于当前生效版本生成新版本；版本过期时将显示冲突差异并保留你的文本。"
+                  description="编辑并保存为新版本；版本过期时显示差异并保留你的文本。"
                   actions={
                     <>
+                      <Button variant="secondary" onClick={() => setImportOpen(true)}>
+                        <Upload size={16} />
+                        导入 YAML
+                      </Button>
                       <Show when={detail().activeVersion !== null}>
                         <a
                           href={configExportUrl(detail().project.id)}
                           class={buttonClass({ variant: "secondary" })}
                         >
                           <Download size={16} />
-                          导出当前生效 YAML
+                          导出
                         </a>
                       </Show>
                       <A href="/config" class={buttonClass({ variant: "ghost" })}>
@@ -601,6 +650,8 @@ export function ConfigEditorPage() {
                   repoLabel={detail().project.repo}
                   initialYaml={detail().activeYaml ?? ""}
                   baseVersion={detail().activeVersion}
+                  importOpen={importOpen}
+                  setImportOpen={setImportOpen}
                 />
                 <HistoryTable detail={detail()} onActivated={() => void refetch()} />
               </>

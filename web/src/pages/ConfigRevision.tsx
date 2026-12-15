@@ -84,7 +84,7 @@ export function ConfigRevisionPage() {
               <>
                 <PageHeader
                   title={`查看版本 v${revision().version}`}
-                  description="该版本为只读历史记录。将其设为生效会复制为一个新的生效版本，历史只增不改。"
+                  description="只读查看该历史版本，可将其设为生效版本。"
                   actions={
                     <>
                       <Show when={!isActive()}>

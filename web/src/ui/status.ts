@@ -34,7 +34,10 @@ const STATUS_MAP: Readonly<Record<string, StatusMeta>> = {
   unmatched: { label: "未匹配", tone: "warning" },
   matched: { label: "已匹配", tone: "success" },
   not_matched: { label: "未匹配", tone: "warning" },
-  processed: { label: "已处理", tone: "neutral" },
+  // Receipt statuses share the run-status colors: received ≈ accepted
+  // (info), processed ≈ succeeded (success), dropped ≈ queued-ish
+  // attention state (warning).
+  processed: { label: "已处理", tone: "success" },
   received: { label: "已接收", tone: "info" },
   skipped: { label: "已跳过", tone: "neutral" },
   draft: { label: "草稿", tone: "neutral" },
@@ -69,6 +72,51 @@ export function statusLabelFor(raw: string): string {
 
 export function statusToneFor(raw: string): StatusTone {
   return statusMeta(raw).tone;
+}
+
+// --- Routing sources (routing_decisions.source) --------------------------------
+// Human labels for the enum; the raw value rides in the pill's title.
+// Unknown sources fall back to the raw text with a neutral tone.
+
+const ROUTING_SOURCE_MAP: Readonly<Record<string, StatusMeta>> = {
+  explicit: { label: "显式指定", tone: "info" },
+  label: { label: "标签", tone: "info" },
+  single: { label: "唯一候选", tone: "success" },
+  ai: { label: "AI 判断", tone: "info" },
+  default: { label: "默认设备", tone: "neutral" },
+};
+
+export function routingSourceMeta(raw: string): StatusMeta {
+  const hit = ROUTING_SOURCE_MAP[raw.trim().toLowerCase()];
+  return hit !== undefined ? hit : { label: raw, tone: "neutral" };
+}
+
+export function routingSourceLabelFor(raw: string): string {
+  return routingSourceMeta(raw).label;
+}
+
+// --- Receipt drop reasons (receipts.drop_reason) ---------------------------------
+// One mapping, reused by GitHub receipts and the inbox. Unknown reasons
+// ("others") render as the raw value.
+
+const DROP_REASON_MAP: Readonly<Record<string, StatusMeta>> = {
+  no_match: { label: "未匹配触发器", tone: "warning" },
+  no_project: { label: "无对应配置", tone: "warning" },
+  hub_reply: { label: "Hub 自身回帖", tone: "neutral" },
+  repo_disabled: { label: "仓库已禁用", tone: "warning" },
+  installation_event: { label: "安装事件", tone: "neutral" },
+  invocation_rejected: { label: "参数被拒", tone: "danger" },
+  invalid_event: { label: "无法解析", tone: "danger" },
+  error: { label: "处理出错", tone: "danger" },
+};
+
+export function dropReasonMeta(raw: string): StatusMeta {
+  const hit = DROP_REASON_MAP[raw.trim().toLowerCase()];
+  return hit !== undefined ? hit : { label: raw, tone: "neutral" };
+}
+
+export function dropReasonLabelFor(raw: string): string {
+  return dropReasonMeta(raw).label;
 }
 
 /** Known run statuses accepted by GET /panel/api/runs?status=. */

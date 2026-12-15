@@ -470,7 +470,7 @@ describe("panel API: authentication & routing", () => {
 
     const meRes = await api(get("/panel/api/me"), deps);
     expect(meRes.status).toBe(200);
-    expect(await jsonBody(meRes)).toEqual({ email: "dev@local", publicUrl: "https://hub.test" });
+    expect(await jsonBody(meRes)).toEqual({ email: "dev@local", publicUrl: "https://hub.test", devBypass: true });
     expectSecurityHeaders(meRes);
 
     const overviewRes = await api(get("/panel/api/overview"), deps);
@@ -1293,5 +1293,180 @@ describe("panel API: pagination", () => {
     const deps = makeDeps(ctx, services);
     const body = await jsonBody(await api(get("/panel/api/overview"), deps));
     expect(body.unmatched7d).toBe(0);
+  });
+});
+
+describe("panel API: dev bypass flag + system checklist (S1)", () => {
+  const BYPASS_DETAIL =
+    "开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1），面板无需登录即可访问——生产环境必须关闭";
+
+  it("GET /me carries devBypass=true only while DEV_ALLOW_UNAUTHENTICATED=1", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+
+    const bypassRes = await api(get("/panel/api/me"), makeDeps(ctx, services));
+    expect(bypassRes.status).toBe(200);
+    expect((await jsonBody(bypassRes)).devBypass).toBe(true);
+
+    const prodRes = await handlePanelApi(get("/panel/api/me"), {
+      ...makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: "0" }),
+      email: "me@example.com",
+    });
+    expect(prodRes.status).toBe(200);
+    const prodBody = await jsonBody(prodRes);
+    expect(prodBody.devBypass).toBe(false);
+    expect(prodBody.email).toBe("me@example.com");
+  });
+
+  it("system checklist FAILS the Access item (red) with the exact warning while the bypass is on", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    // makeDeps configures ACCESS_TEAM_DOMAIN + ACCESS_AUD *and* the bypass:
+    // the bypass must win and turn the item red, never green.
+    const res = await api(get("/panel/api/system"), makeDeps(ctx, services));
+    expect(res.status).toBe(200);
+    const body = await jsonBody(res);
+    const item = body.checklist.find((entry: any) => entry.label.includes("Cloudflare Access"));
+    expect(item).toBeDefined();
+    expect(item.ok).toBe(false);
+    expect(item.detail).toBe(BYPASS_DETAIL);
+  });
+
+  it("system checklist passes the Access item only when configured and the bypass is off", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+
+    const configured = await handlePanelApi(get("/panel/api/system"), {
+      ...makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: "0" }),
+      email: "me@example.com",
+    });
+    const configuredBody = await jsonBody(configured);
+    const passItem = configuredBody.checklist.find((entry: any) => entry.label.includes("Cloudflare Access"));
+    expect(passItem.ok).toBe(true);
+    expect(passItem.detail).toBe("已设置");
+
+    const unconfigured = await handlePanelApi(get("/panel/api/system"), {
+      ...makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: "0", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "" }),
+      email: "me@example.com",
+    });
+    const unconfiguredBody = await jsonBody(unconfigured);
+    const failItem = unconfiguredBody.checklist.find((entry: any) => entry.label.includes("Cloudflare Access"));
+    expect(failItem.ok).toBe(false);
+    expect(failItem.detail).toBe("未设置");
+  });
+});
+
+describe("panel API: run timeline anchors (S2)", () => {
+  function seedStep(
+    ctx: TestContext,
+    runId: string,
+    overrides: { id?: string; executionId?: string; status?: string; createdAt?: number; updatedAt?: number } = {},
+  ): void {
+    const now = ctx.now();
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) VALUES (?, ?, 0, 'fix', ?, ?, ?, ?)",
+      overrides.id ?? `step-${runId}`,
+      runId,
+      overrides.executionId ?? `exec-${runId}`,
+      overrides.status ?? "pending",
+      overrides.createdAt ?? now,
+      overrides.updatedAt ?? now,
+    );
+  }
+
+  function seedExecution(
+    ctx: TestContext,
+    runId: string,
+    overrides: {
+      id?: string;
+      stepRunId?: string;
+      status?: string;
+      agentId?: string | null;
+      createdAt?: number;
+      updatedAt?: number;
+    } = {},
+  ): void {
+    const now = ctx.now();
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at) " +
+        "VALUES (?, ?, ?, 'daemon-1', ?, ?, NULL, '{}', 'hash', NULL, NULL, ?, NULL, NULL, ?, ?)",
+      overrides.id ?? `exec-${runId}`,
+      runId,
+      overrides.stepRunId ?? `step-${runId}`,
+      overrides.status ?? "spawning",
+      overrides.agentId ?? null,
+      now + 3_600_000,
+      overrides.createdAt ?? now,
+      overrides.updatedAt ?? now,
+    );
+  }
+
+  it("queued run with a step_run but NO execution: dispatched/started/finished are all null", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const base = ctx.now();
+    const runId = seedRun(ctx, { id: "run-queued-noexec", status: "queued", receipt_id: "receipt-q" });
+    // Device offline: the step exists, but nothing was ever dispatched.
+    seedStep(ctx, runId, { status: "pending", createdAt: base - 5_000, updatedAt: base - 5_000 });
+
+    const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    expect(detail.run.dispatchedAt).toBeNull();
+    expect(detail.run.startedAt).toBeNull();
+    expect(detail.run.finishedAt).toBeNull();
+  });
+
+  it("dispatched (spawning) execution: dispatchedAt set, startedAt still null", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const base = ctx.now();
+    const runId = seedRun(ctx, { id: "run-spawning", status: "queued", receipt_id: "receipt-s" });
+    seedStep(ctx, runId, { status: "spawning", createdAt: base, updatedAt: base + 5_000 });
+    seedExecution(ctx, runId, { status: "spawning", agentId: null, createdAt: base, updatedAt: base + 5_000 });
+
+    const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    expect(detail.run.dispatchedAt).toBe(base);
+    expect(detail.run.startedAt).toBeNull();
+    expect(detail.run.finishedAt).toBeNull();
+  });
+
+  it("running execution: startedAt is the running transition, not dispatchedAt", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const base = ctx.now();
+    const runId = seedRun(ctx, { id: "run-running", status: "running", receipt_id: "receipt-r" });
+    seedStep(ctx, runId, { status: "running", createdAt: base, updatedAt: base + 2_000 });
+    seedExecution(ctx, runId, { status: "running", agentId: "agent-1", createdAt: base, updatedAt: base + 9_000 });
+
+    const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    expect(detail.run.dispatchedAt).toBe(base);
+    expect(detail.run.startedAt).toBe(base + 2_000);
+    expect(detail.run.finishedAt).toBeNull();
+  });
+
+  it("terminal run: finishedAt is run.updated_at; a rejected run never dispatched/started", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const base = ctx.now();
+
+    const okRun = seedRun(ctx, { id: "run-succeeded", status: "succeeded", receipt_id: "receipt-ok" });
+    seedStep(ctx, okRun, { status: "succeeded", createdAt: base, updatedAt: base + 9_000 });
+    seedExecution(ctx, okRun, { status: "succeeded", agentId: "agent-1", createdAt: base, updatedAt: base + 9_000 });
+    ctx.sql.run("UPDATE trigger_runs SET updated_at = ? WHERE id = ?", base + 10_000, okRun);
+    const okDetail = await jsonBody(await api(get(`/panel/api/runs/${okRun}`), deps));
+    expect(okDetail.run.dispatchedAt).toBe(base);
+    expect(okDetail.run.startedAt).toBe(base + 9_000);
+    expect(okDetail.run.finishedAt).toBe(base + 10_000);
+
+    const rejectedRun = seedRun(ctx, { id: "run-rejected", status: "rejected", receipt_id: "receipt-rej" });
+    seedStep(ctx, rejectedRun, { status: "pending", createdAt: base, updatedAt: base });
+    ctx.sql.run("UPDATE trigger_runs SET updated_at = ? WHERE id = ?", base + 3_000, rejectedRun);
+    const rejectedDetail = await jsonBody(await api(get(`/panel/api/runs/${rejectedRun}`), deps));
+    expect(rejectedDetail.run.dispatchedAt).toBeNull();
+    expect(rejectedDetail.run.startedAt).toBeNull();
+    expect(rejectedDetail.run.finishedAt).toBe(base + 3_000);
   });
 });

@@ -15,14 +15,22 @@ export function formatDateTime(ms: number | null | undefined): string {
   );
 }
 
-/** Chinese relative label: 刚刚 / N 分钟前 / N 小时前 / N 天前, else the date. */
+/**
+ * Chinese relative label for past AND future timestamps (deadlines are
+ * in the future): 刚刚 / N 分钟前 / N 小时前 / N 天前 for the past,
+ * N 分钟后 / N 小时后 / N 天后 for the future; far-out dates fall back
+ * to the formatted date. The full timestamp is carried separately
+ * (RelativeTime puts it on hover).
+ */
 export function relativeText(ms: number | null | undefined, nowMs: number): string {
   if (ms === null || ms === undefined) return "—";
-  const diff = nowMs - ms;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  if (diff < 30 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  const diff = ms - nowMs;
+  const abs = Math.abs(diff);
+  if (abs < 60_000) return "刚刚";
+  const suffix = diff > 0 ? "后" : "前";
+  if (abs < 3_600_000) return `${Math.floor(abs / 60_000)} 分钟${suffix}`;
+  if (abs < 86_400_000) return `${Math.floor(abs / 3_600_000)} 小时${suffix}`;
+  if (abs < 30 * 86_400_000) return `${Math.floor(abs / 86_400_000)} 天${suffix}`;
   return formatDateTime(ms);
 }
 

@@ -328,6 +328,11 @@ a:hover {
   cursor: not-allowed;
 }
 
+/* Icons inside buttons keep their size and spacing (P11). */
+.btn > svg {
+  flex: 0 0 auto;
+}
+
 .btn-spinner {
   width: 14px;
   height: 14px;
@@ -392,6 +397,12 @@ a:hover {
 .pill {
   display: inline-flex;
   align-items: center;
+  /* Pills size to their content everywhere (B3): never stretch to fill a
+     table cell or a flex column, never grow along a flex row. */
+  flex: 0 0 auto;
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
   gap: 4px;
   font-size: var(--font-size-xs);
   font-weight: 600;
@@ -493,6 +504,9 @@ a:hover {
 .cell-stack {
   display: flex;
   flex-direction: column;
+  /* B3: stacked cell content (e.g. a pill over a sub-label) must not
+     stretch children to the full cell width. */
+  align-items: flex-start;
   gap: 2px;
   min-width: 0;
 }
@@ -592,6 +606,58 @@ a:hover {
 }
 .field-row .field-auto {
   flex: 0 0 auto;
+}
+
+/* Compact one-row filter bar (P2): fixed-width controls, buttons aligned
+   to the inputs' bottom edge, wraps cleanly on narrow screens. */
+.filter-bar {
+  display: flex;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.filter-bar .field {
+  margin-bottom: 0;
+}
+
+.filter-status {
+  flex: 0 1 180px;
+  width: 180px;
+  min-width: 0;
+}
+
+.filter-repo {
+  flex: 0 1 260px;
+  width: 260px;
+  min-width: 0;
+}
+
+.filter-actions {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 560px) {
+  .filter-status,
+  .filter-repo {
+    flex-basis: 100%;
+    width: 100%;
+  }
+}
+
+/* Dev login bypass banner (S1): layout level, top of every page. */
+.dev-bypass-banner {
+  margin: 0;
+  background: var(--color-danger);
+  color: #fff;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  line-height: 1.5;
+  border-radius: var(--radius-md);
+  padding: var(--space-md) var(--space-lg);
 }
 
 .switch-wrap {

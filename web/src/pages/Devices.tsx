@@ -21,7 +21,6 @@ import type {
 } from "../../../src/panel/api/types";
 import {
   Button,
-  Card,
   Checkbox,
   CodeBlock,
   Dialog,
@@ -625,7 +624,7 @@ export function DevicesPage() {
     <>
       <PageHeader
         title="设备"
-        description="已配对的 daemon 设备：在线状态、执行开关、并发上限与排队任务。配对码仅显示一次。"
+        description="已配对设备：在线状态、执行开关、并发上限与排队任务。"
         actions={
           <Button onClick={() => setPairingOpen(true)}>
             <Plus size={16} />
@@ -633,13 +632,6 @@ export function DevicesPage() {
           </Button>
         }
       />
-      <Card title="生成配对码">
-        <p class="muted">
-          点击「配对新设备」生成一次性配对码，在设备上运行页面显示的
-          <code> paseo hub connect </code>
-          命令完成配对（有效期 10 分钟，仅显示一次）。
-        </p>
-      </Card>
       <Switch>
         <Match when={devicesRes.loading}>
           <Table

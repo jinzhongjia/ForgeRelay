@@ -1,7 +1,14 @@
 import { cleanup, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
-import { StatusPill } from "./StatusPill";
-import { statusLabelFor, statusToneFor } from "./status";
+import { DropReasonPill, RoutingSourcePill, StatusPill } from "./StatusPill";
+import {
+  dropReasonLabelFor,
+  dropReasonMeta,
+  routingSourceLabelFor,
+  routingSourceMeta,
+  statusLabelFor,
+  statusToneFor,
+} from "./status";
 
 afterEach(() => {
   cleanup();
@@ -44,5 +51,46 @@ describe("StatusPill mapping", () => {
     expect(pill.getAttribute("title")).toBe("some_new_status");
     expect(pill.className).toContain("pill-neutral");
     expect(statusToneFor("some_new_status")).toBe("neutral");
+  });
+
+  it("receipt statuses share the run-status colors (received info, processed success, dropped warning)", () => {
+    expect(statusToneFor("received")).toBe("info");
+    expect(statusToneFor("processed")).toBe("success");
+    expect(statusLabelFor("processed")).toBe("已处理");
+    expect(statusToneFor("dropped")).toBe("warning");
+  });
+});
+
+describe("RoutingSourcePill / drop-reason mapping (P1)", () => {
+  it("maps every routing source to its Chinese label, raw value in title", () => {
+    expect(routingSourceLabelFor("explicit")).toBe("显式指定");
+    expect(routingSourceLabelFor("label")).toBe("标签");
+    expect(routingSourceLabelFor("single")).toBe("唯一候选");
+    expect(routingSourceLabelFor("ai")).toBe("AI 判断");
+    expect(routingSourceLabelFor("default")).toBe("默认设备");
+    expect(routingSourceMeta("mystery_source")).toEqual({ label: "mystery_source", tone: "neutral" });
+
+    render(() => <RoutingSourcePill value="explicit" />);
+    const pill = screen.getByText("显式指定");
+    expect(pill.getAttribute("title")).toBe("explicit");
+    expect(pill.className).toContain("pill-info");
+  });
+
+  it("maps every known drop reason; unknown reasons render raw", () => {
+    expect(dropReasonLabelFor("no_match")).toBe("未匹配触发器");
+    expect(dropReasonLabelFor("no_project")).toBe("无对应配置");
+    expect(dropReasonLabelFor("hub_reply")).toBe("Hub 自身回帖");
+    expect(dropReasonLabelFor("repo_disabled")).toBe("仓库已禁用");
+    expect(dropReasonLabelFor("installation_event")).toBe("安装事件");
+    expect(dropReasonLabelFor("invocation_rejected")).toBe("参数被拒");
+    expect(dropReasonLabelFor("invalid_event")).toBe("无法解析");
+    expect(dropReasonLabelFor("error")).toBe("处理出错");
+    expect(dropReasonMeta("error").tone).toBe("danger");
+    expect(dropReasonMeta("some_future_reason")).toEqual({ label: "some_future_reason", tone: "neutral" });
+
+    render(() => <DropReasonPill value="no_match" />);
+    const pill = screen.getByText("未匹配触发器");
+    expect(pill.getAttribute("title")).toBe("no_match");
+    expect(pill.className).toContain("pill-warning");
   });
 });

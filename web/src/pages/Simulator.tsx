@@ -31,6 +31,20 @@ interface TriggerCard {
   matched: boolean | null;
 }
 
+/** The 8 semantic events (mirrors src/github/classification.ts). */
+export const SEMANTIC_EVENTS = [
+  "github.issue_created",
+  "github.pull_request_created",
+  "github.pull_request_ready_for_review",
+  "github.pull_request_synchronized",
+  "github.issue_comment_created",
+  "github.pull_request_comment_created",
+  "github.issue_label_added",
+  "github.pull_request_label_added",
+] as const;
+
+const CUSTOM_EVENT = "__custom__";
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
@@ -78,6 +92,7 @@ export function SimulatorPage() {
   const [searchParams] = useSearchParams();
 
   const [eventName, setEventName] = createSignal("");
+  const [eventMode, setEventMode] = createSignal("");
   const [payloadText, setPayloadText] = createSignal("");
   const [yamlText, setYamlText] = createSignal("");
   const [callAi, setCallAi] = createSignal(false);
@@ -89,11 +104,20 @@ export function SimulatorPage() {
   const [receiptsRes] = createResource(() => api.receipts());
   const recentReceipts = () => receiptsRes()?.receipts ?? [];
 
+  /** Set the event name and sync the select: known semantic events select
+   * themselves, anything else switches to the custom text input. */
+  const applyEventName = (name: string) => {
+    setEventName(name);
+    setEventMode(
+      (SEMANTIC_EVENTS as readonly string[]).includes(name) ? name : name === "" ? "" : CUSTOM_EVENT,
+    );
+  };
+
   const loadReceipt = async (id: string): Promise<boolean> => {
     if (id === "") return false;
     try {
       const receipt = await api.receipt(id);
-      setEventName(receipt.eventName);
+      applyEventName(receipt.eventName);
       setPayloadText(
         typeof receipt.payload === "string"
           ? receipt.payload
@@ -120,7 +144,7 @@ export function SimulatorPage() {
   createEffect(() => {
     const event = paramText(searchParams.event) || paramText(searchParams.event_name);
     const payload = paramText(searchParams.payload);
-    if (event !== "" && eventName() === "") setEventName(event);
+    if (event !== "" && eventName() === "") applyEventName(event);
     if (payload !== "" && payloadText() === "") setPayloadText(payload);
   });
 
@@ -181,7 +205,7 @@ export function SimulatorPage() {
     <>
       <PageHeader
         title="模拟器"
-        description="粘贴事件名与 JSON payload 直接模拟；也可以从最近回执载入真实 payload 复现。草稿 YAML 临时覆盖生效配置参与模拟，不会保存。"
+        description="用事件与 JSON 内容模拟触发，可选草稿 YAML 覆盖配置参与模拟。"
       />
       <Card title="模拟表单">
         <Show when={formError() !== null}>
@@ -189,15 +213,71 @@ export function SimulatorPage() {
             {formError()}
           </p>
         </Show>
-        <Field label="事件名（event name）" id="sim-event-name" required>
-          <Input
+        <div class="filter-bar">
+          <div class="filter-repo">
+            <Field label="从最近回执载入" id="sim-receipt-id">
+              <Select
+                id="sim-receipt-id"
+                value={receiptId()}
+                onChange={(event) => setReceiptId(event.currentTarget.value)}
+              >
+                <option value="">（不选择）</option>
+                <For each={recentReceipts()}>
+                  {(receipt) => (
+                    <option value={receipt.id}>
+                      {receipt.eventName} · {receipt.repositoryFullName ?? "—"}
+                    </option>
+                  )}
+                </For>
+              </Select>
+            </Field>
+          </div>
+          <div class="filter-actions">
+            <Button
+              variant="secondary"
+              disabled={receiptId() === ""}
+              onClick={() => void loadReceipt(receiptId())}
+            >
+              载入
+            </Button>
+          </div>
+        </div>
+        <Field label="事件名" id="sim-event-name" required>
+          <Select
             id="sim-event-name"
-            value={eventName()}
-            placeholder="github.issue_comment_created"
-            onInput={(event) => setEventName(event.currentTarget.value)}
-          />
+            value={eventMode()}
+            ariaLabel="事件名"
+            onChange={(event) => {
+              const mode = event.currentTarget.value;
+              setEventMode(mode);
+              if (mode === CUSTOM_EVENT) {
+                setEventName("");
+              } else {
+                setEventName(mode);
+              }
+            }}
+          >
+            <option value="" disabled={eventMode() !== ""}>
+              请选择事件
+            </option>
+            <For each={SEMANTIC_EVENTS}>
+              {(name) => <option value={name}>{name}</option>}
+            </For>
+            <option value={CUSTOM_EVENT}>自定义…</option>
+          </Select>
         </Field>
-        <Field label="JSON payload" id="sim-payload" required>
+        <Show when={eventMode() === CUSTOM_EVENT}>
+          <Field label="自定义事件名" id="sim-event-custom" required>
+            <Input
+              id="sim-event-custom"
+              value={eventName()}
+              placeholder="github.issue_comment_created"
+              ariaLabel="自定义事件名"
+              onInput={(event) => setEventName(event.currentTarget.value)}
+            />
+          </Field>
+        </Show>
+        <Field label="事件内容（JSON）" id="sim-payload" required>
           <Textarea
             id="sim-payload"
             rows={12}
@@ -219,37 +299,6 @@ export function SimulatorPage() {
         <Field label="高级选项">
           <Checkbox checked={callAi()} onChange={setCallAi} label="调用 AI 分类" id="sim-call-ai" />
         </Field>
-        <div class="field-row">
-          <Field label="或选择最近回执载入" id="sim-receipt-id">
-            <Select
-              id="sim-receipt-id"
-              value={receiptId()}
-              onChange={(event) => setReceiptId(event.currentTarget.value)}
-            >
-              <option value="">（不选择）</option>
-              <For each={recentReceipts()}>
-                {(receipt) => (
-                  <option value={receipt.id}>
-                    {receipt.eventName} · {receipt.repositoryFullName ?? "—"} · {receipt.id}
-                  </option>
-                )}
-              </For>
-            </Select>
-          </Field>
-          <div class="field field-auto">
-            <Button
-              variant="secondary"
-              disabled={receiptId() === ""}
-              onClick={() => void loadReceipt(receiptId())}
-            >
-              载入所选回执
-            </Button>
-          </div>
-        </div>
-        <p class="muted">
-          小贴士：也可以用浏览器地址栏打开 <code>/panel/simulator?receipt_id=&lt;id&gt;</code>{" "}
-          直接载入（未匹配页的链接即此形式）。
-        </p>
         <Button loading={pending()} disabled={pending()} onClick={() => void run()}>
           <Play size={16} />
           运行模拟

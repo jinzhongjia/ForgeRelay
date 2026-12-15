@@ -1,5 +1,5 @@
 import type { Component, JSX } from "solid-js";
-import { createResource, For } from "solid-js";
+import { createResource, For, Show } from "solid-js";
 import { A, useLocation } from "@solidjs/router";
 import {
   Activity,
@@ -40,9 +40,21 @@ function routePath(pathname: string): string {
   return stripped === "" ? "/" : stripped;
 }
 
-function isNavActive(itemHref: string, current: string): boolean {
+/** Exact match for the root item, prefix match for everything else. */
+export function isNavActive(itemHref: string, current: string): boolean {
   if (itemHref === "/") return current === "/";
   return current === itemHref || current.startsWith(`${itemHref}/`);
+}
+
+/** Persistent red banner shown on every page while the dev login bypass is on (S1). */
+export function DevBypassBanner(props: { active: boolean }) {
+  return (
+    <Show when={props.active}>
+      <p class="dev-bypass-banner" role="alert">
+        开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1），面板无需登录即可访问——生产环境必须关闭
+      </p>
+    </Show>
+  );
 }
 
 export function Sidebar(props: { children: JSX.Element }) {
@@ -73,6 +85,7 @@ export function Sidebar(props: { children: JSX.Element }) {
               return (
                 <A
                   href={item.href}
+                  end={item.href === "/"}
                   class="nav-item"
                   activeClass="is-active"
                   aria-current={active() ? "page" : undefined}
@@ -102,7 +115,10 @@ export function Sidebar(props: { children: JSX.Element }) {
         </div>
       </aside>
       <div class="main-area">
-        <div class="page-inner">{props.children}</div>
+        <div class="page-inner">
+          <DevBypassBanner active={me()?.devBypass === true} />
+          {props.children}
+        </div>
       </div>
     </div>
   );

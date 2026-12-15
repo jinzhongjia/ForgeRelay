@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   CopyButton,
+  DropReasonPill,
   ErrorState,
   KeyValue,
   PageHeader,
@@ -57,12 +58,10 @@ function RepositoryRow(props: { repository: GithubRepository; onChanged: () => v
         <FormSwitch
           checked={repo().enabled}
           disabled={pending()}
+          label={repo().enabled ? "已启用" : "已禁用"}
           ariaLabel={`${repo().fullName} 启用开关`}
           onChange={(value) => void setEnabled(value)}
         />
-      </td>
-      <td>
-        <StatusPill value={repo().enabled ? "enabled" : "disabled"} />
       </td>
     </tr>
   );
@@ -98,7 +97,7 @@ function ReceiptRow(props: { receipt: ReceiptSummary; onChanged: () => void }) {
         <span class="cell-stack">
           <StatusPill value={receipt().status} />
           <Show when={receipt().dropReason !== null}>
-            <span class="cell-sub">{receipt().dropReason}</span>
+            <DropReasonPill value={receipt().dropReason!} />
           </Show>
         </span>
       </td>
@@ -144,7 +143,7 @@ export function GithubPage() {
     <>
       <PageHeader
         title="GitHub"
-        description="Webhook 地址、密钥设置状态、安装与仓库，以及最近收到的回执。此处只显示密钥是否已设置，不显示密钥本身。"
+        description="Webhook 地址、密钥设置状态、安装与仓库，以及最近收到的回执。"
       />
       <Switch>
         <Match when={githubRes.loading}>
@@ -219,7 +218,7 @@ export function GithubPage() {
 
                 <section class="stack">
                   <div class="section-head">
-                    <h2 class="section-title">安装（Installations）</h2>
+                    <h2 class="section-title">安装</h2>
                     <Button loading={syncing()} onClick={() => void syncNow()}>
                       <RefreshCw size={16} />
                       立即同步
@@ -256,7 +255,7 @@ export function GithubPage() {
 
                 <section class="stack">
                   <div class="section-head">
-                    <h2 class="section-title">仓库（Repositories）</h2>
+                    <h2 class="section-title">仓库</h2>
                   </div>
                   <Table
                     caption="GitHub 仓库"
@@ -268,7 +267,6 @@ export function GithubPage() {
                       { label: "仓库 ID", align: "right" },
                       { label: "全名" },
                       { label: "启用开关" },
-                      { label: "状态" },
                     ]}
                   >
                     <For each={data().repositories}>

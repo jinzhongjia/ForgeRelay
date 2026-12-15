@@ -806,11 +806,13 @@ export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem
 
   const accessConfigured = (env.ACCESS_TEAM_DOMAIN ?? "") !== "" && (env.ACCESS_AUD ?? "") !== "";
   const devBypass = env.DEV_ALLOW_UNAUTHENTICATED === "1";
+  // A dev bypass is a failing state, never a pass: the panel is reachable
+  // without login, so this checklist item stays red until it is turned off.
   items.push({
     label: "Cloudflare Access 已配置（team domain 与 audience）",
-    ok: accessConfigured || devBypass,
+    ok: !devBypass && accessConfigured,
     detail: devBypass
-      ? "开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1），生产环境请关闭"
+      ? "开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1），面板无需登录即可访问——生产环境必须关闭"
       : setText(accessConfigured),
   });
 
