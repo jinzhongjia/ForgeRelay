@@ -1,5 +1,5 @@
 import { getLastGitHubSync } from "../../hub/github-sync";
-import { parseJsonSafe } from "../pages/shared";
+import { parseJsonSafe } from "./shared";
 import { ApiError, jsonResponse, type PanelApiContext } from "./http";
 import { encodeCursor, parsePagination } from "./pagination";
 import { buildSystemChecklist, getSystemCounts, listAuditRows } from "./queries";

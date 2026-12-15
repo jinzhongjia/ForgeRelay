@@ -149,6 +149,22 @@ export function minimalEnv() {
   return env;
 }
 
+// Root cause of the e2e CSRF 403 (P3, verified 2026-12-15): since
+// wrangler.jsonc gained
+//   routes: [{ pattern: "paseo-forge-relay.nvimer.org", custom_domain: true }]
+// `wrangler dev --local` infers the Worker-visible origin from the first
+// configured route (--infer-origin-from-routes defaults to true in local
+// mode): request.url AND the Origin header arrive at the Worker rewritten
+// to http://paseo-forge-relay.nvimer.org, while the e2e .dev.vars sets
+// PUBLIC_URL=http://127.0.0.1:<port>. checkCsrf then (correctly) rejects
+// every panel mutation with 403.
+// Evidence before the fix (GET /panel/api/system checklist):
+//   PUBLIC_URL 来源 http://127.0.0.1:8799，当前请求 http://paseo-forge-relay.nvimer.org
+//   POST /panel/api/devices/pairing-keys 403 {"code":"csrf_failed",...}
+// Fix: --infer-origin-from-routes=false preserves the real local origin
+// (verified: checklist ok=true, pairing-keys POST 200). This does NOT
+// weaken checkCsrf and does NOT touch the production route — it only
+// tells the local dev server to stop impersonating the custom domain.
 export function startWrangler(port, persistDir, logs) {
   const child = spawn(
     "pnpm",
@@ -161,6 +177,7 @@ export function startWrangler(port, persistDir, logs) {
       "--ip",
       "127.0.0.1",
       "--local",
+      "--infer-origin-from-routes=false",
       "--persist-to",
       persistDir,
     ],
@@ -173,6 +190,31 @@ export function startWrangler(port, persistDir, logs) {
   child.stdout.on("data", onData);
   child.stderr.on("data", onData);
   return child;
+}
+
+// Panel JSON API helpers (post-SPA e2e): mutations are JSON with the
+// `x-forge-csrf: 1` header and a same-origin Origin — exactly what the
+// SPA sends (docs/panel-spa-plan.md §2 mutation gate). Origin must equal
+// the PUBLIC_URL origin in .dev.vars (http://127.0.0.1:<port>), which is
+// why startWrangler passes --infer-origin-from-routes=false (see above).
+export function panelPostJson(base, path, body) {
+  return fetch(`${base}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forge-csrf": "1",
+      Origin: base,
+      accept: "application/json",
+    },
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export function panelGetJson(base, path) {
+  return fetch(`${base}${path}`, {
+    headers: { accept: "application/json" },
+    redirect: "manual",
+  });
 }
 
 export async function stopWrangler(child) {

@@ -82,6 +82,8 @@ export interface OverviewResponse {
   devicesTotal: number;
   runningToday: number;
   queuedToday: number;
+  /** Runs created today (UTC day start), any status. */
+  todayRuns: number;
   unmatched7d: number;
   recentRuns: RunSummary[];
 }
@@ -365,6 +367,12 @@ export interface SimulateResponse {
   result: unknown;
 }
 
+/** Paginated recent receipts (`GET /panel/api/receipts?cursor=`). */
+export interface ReceiptsResponse {
+  receipts: ReceiptSummary[];
+  nextCursor: string | null;
+}
+
 export interface ReceiptDetailResponse {
   id: string;
   eventName: string;
@@ -401,6 +409,16 @@ export interface RunDetail {
   queuedNoticeSent: boolean;
   startupDeadlineAt: number | null;
   deadlineAt: number;
+  /**
+   * Timeline anchors derived server-side from executions/step_runs/run
+   * rows (epoch ms, null until the stage happens): dispatchedAt = first
+   * execution row created; startedAt = first step_run that reached
+   * running (its updated_at transition); finishedAt = run.updated_at
+   * once the run is in a terminal status.
+   */
+  dispatchedAt: number | null;
+  startedAt: number | null;
+  finishedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }

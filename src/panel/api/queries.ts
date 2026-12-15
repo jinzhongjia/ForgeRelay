@@ -11,15 +11,13 @@ import {
   type Revision,
 } from "../../config/store";
 import { getLastGitHubSync } from "../../hub/github-sync";
-import { formatInt, formatTime, hasExecutePermission, parsePermissions, setText } from "../pages/shared";
+import { formatInt, formatTime, hasExecutePermission, parsePermissions, setText } from "./shared";
 import type { PanelEnv, PanelSecretFlags, PanelServices } from "../services";
 import type { ChecklistItem, DeviceSummary, RunSummary } from "./types";
 import type { CursorPosition } from "./pagination";
 
-// Shared panel queries (§3): every SQL read the HTML pages and the JSON
-// API both need lives here exactly once. The HTML pages in
-// `src/panel/pages/*` and the API handlers in this directory both import
-// from here; page/API code only maps rows to HTML or JSON. Row types are
+// Shared panel queries (§3): every SQL read the JSON API handlers need
+// lives here exactly once; handlers only map rows to JSON. Row types are
 // internal — responses are built by the `to*Summary` mappers below, which
 // never select credential/verifier/ciphertext/launch-intent columns.
 
@@ -209,6 +207,7 @@ export interface OverviewData {
   devicesTotal: number;
   runningToday: number;
   queuedToday: number;
+  todayRuns: number;
   unmatched7d: number;
   recentRuns: RunRow[];
 }
@@ -233,13 +232,17 @@ export function getOverviewData(sql: Sql, services: PanelServices, now: number):
     "SELECT COUNT(*) AS n FROM trigger_runs WHERE status IN ('queued', 'accepted') AND created_at >= ?",
     dayStart,
   )?.n ?? 0;
+  const todayRuns = sql.one<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM trigger_runs WHERE created_at >= ?",
+    dayStart,
+  )?.n ?? 0;
   const unmatched7d = sql.one<{ n: number }>(
     "SELECT COUNT(*) AS n FROM receipts WHERE status = 'dropped' AND received_at >= ?",
     weekAgo,
   )?.n ?? 0;
   const recentRuns = sql.all<RunRow>(`${RUN_SUMMARY_SELECT}ORDER BY r.created_at DESC, r.id DESC LIMIT 10`);
 
-  return { devicesOnline: online, devicesTotal: daemons.length, runningToday, queuedToday, unmatched7d, recentRuns };
+  return { devicesOnline: online, devicesTotal: daemons.length, runningToday, queuedToday, todayRuns, unmatched7d, recentRuns };
 }
 
 // --- Activity -------------------------------------------------------------------------
@@ -411,6 +414,30 @@ export function listGithubRepositories(sql: Sql): GithubRepositoryRow[] {
 }
 
 export function listRecentReceipts(sql: Sql, limit = 20): ReceiptSummaryRow[] {
+  return sql.all<ReceiptSummaryRow>(
+    "SELECT id, delivery_id, event_name, action, repository_full_name, sender_login, status, drop_reason, received_at " +
+      "FROM receipts ORDER BY received_at DESC, id DESC LIMIT ?",
+    limit,
+  );
+}
+
+/** Cursor-paginated recent receipts (simulator picker; newest first). */
+export function listRecentReceiptsPage(
+  sql: Sql,
+  limit: number,
+  cursor: CursorPosition | null,
+): ReceiptSummaryRow[] {
+  if (cursor !== null) {
+    return sql.all<ReceiptSummaryRow>(
+      "SELECT id, delivery_id, event_name, action, repository_full_name, sender_login, status, drop_reason, received_at " +
+        "FROM receipts WHERE (received_at < ? OR (received_at = ? AND id < ?)) " +
+        "ORDER BY received_at DESC, id DESC LIMIT ?",
+      cursor.at,
+      cursor.at,
+      String(cursor.id),
+      limit,
+    );
+  }
   return sql.all<ReceiptSummaryRow>(
     "SELECT id, delivery_id, event_name, action, repository_full_name, sender_login, status, drop_reason, received_at " +
       "FROM receipts ORDER BY received_at DESC, id DESC LIMIT ?",

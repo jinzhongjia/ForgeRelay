@@ -86,8 +86,8 @@ export function SimulatorPage() {
   const [pending, setPending] = createSignal(false);
   const [formError, setFormError] = createSignal<string | null>(null);
 
-  const [githubRes] = createResource(() => api.github());
-  const recentReceipts = () => githubRes()?.recentReceipts ?? [];
+  const [receiptsRes] = createResource(() => api.receipts());
+  const recentReceipts = () => receiptsRes()?.receipts ?? [];
 
   const loadReceipt = async (id: string): Promise<boolean> => {
     if (id === "") return false;

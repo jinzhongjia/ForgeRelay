@@ -54,6 +54,15 @@ export interface PanelServices {
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 /**
+ * Workers Static Assets binding shape (env.ASSETS): serves files from
+ * web/dist. The panel handler calls it only for /panel paths after the
+ * Access check passes (docs/panel-spa-plan.md §1/§2).
+ */
+export interface AssetsFetcher {
+  fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+}
+
+/**
  * Worker env vars the panel reads. Secret *values* never belong here for the
  * panel: only boolean "is it set" flags may be passed in (see PanelDeps).
  */
@@ -82,6 +91,8 @@ export interface PanelDeps {
   ctx: HubContext;
   services: PanelServices;
   env: PanelEnv;
+  /** Static-assets binding for the SPA shell/assets; undefined disables serving (404). */
+  assets?: AssetsFetcher;
   fetch?: FetchLike;
   /** Alias for `fetch`, accepted for convenience. */
   fetchFn?: FetchLike;
@@ -95,33 +106,7 @@ export interface PanelDeps {
   completionSecretSet?: boolean;
 }
 
-/** Everything a page handler needs for one request. */
-export interface PanelPageContext {
-  ctx: HubContext;
-  services: PanelServices;
-  env: PanelEnv;
-  fetchFn?: FetchLike;
-  email: string;
-  secretFlags: PanelSecretFlags;
-  url: URL;
-  /** Parsed form body for POST requests; null for GET. */
-  form: FormData | null;
-}
-
-/**
- * A page handler result. `audit` is written by the router after the handler
- * runs (actor = the authenticated email). Config save/activate leave it null
- * because src/config/store.ts already writes its audit row with the author.
- */
-export interface PanelHandlerResult {
-  response: Response;
-  audit?: {
-    action: string;
-    target?: string | null;
-    detail?: Record<string, unknown> | string | null;
-  } | null;
-}
-
-export function panelResult(response: Response, audit?: PanelHandlerResult["audit"]): PanelHandlerResult {
-  return audit === undefined ? { response } : { response, audit };
-}
+// The server-rendered page context/result types that lived here were
+// removed with the HTML panel (P3): the SPA talks to /panel/api/* only,
+// and every API handler builds its own PanelApiContext (api/http.ts) and
+// audits its own writes with the verified Access email.

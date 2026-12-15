@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { parseJsonSafe } from "../pages/shared";
+import { parseJsonSafe } from "./shared";
 import { BODY_LIMIT_CONFIG, jsonResponse, notFound, parseWith, type PanelApiContext } from "./http";
-import { getReceiptDetail } from "./queries";
-import type { ReceiptDetailResponse } from "./types";
+import { encodeCursor, parsePagination } from "./pagination";
+import { getReceiptDetail, listRecentReceiptsPage } from "./queries";
+import type { ReceiptDetailResponse, ReceiptsResponse } from "./types";
 
 // Simulator (§3): dry-run an event (optionally against draft YAML), and
 // load a stored receipt's payload to prefill the editor. Simulating is
@@ -24,6 +25,37 @@ export async function handleSimulate(ac: PanelApiContext, rawBody: unknown): Pro
     callAi: input.callAi,
   });
   return jsonResponse({ result });
+}
+
+/**
+ * Paginated recent receipts (`GET /panel/api/receipts?cursor=`), newest
+ * first — backs the simulator's receipt picker (previously it reused the
+ * GitHub page's 20-row recentReceipts slice).
+ */
+export function handleListReceipts(ac: PanelApiContext): Response {
+  const { limit, cursor } = parsePagination(ac.url);
+  const rows = listRecentReceiptsPage(ac.ctx.sql, limit + 1, cursor);
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const nextCursor =
+    rows.length > limit && last !== undefined
+      ? encodeCursor({ at: last.received_at, id: last.id })
+      : null;
+  const body: ReceiptsResponse = {
+    receipts: page.map((row) => ({
+      id: row.id,
+      deliveryId: row.delivery_id,
+      eventName: row.event_name,
+      action: row.action,
+      repositoryFullName: row.repository_full_name,
+      senderLogin: row.sender_login,
+      status: row.status,
+      dropReason: row.drop_reason,
+      receivedAt: row.received_at,
+    })),
+    nextCursor,
+  };
+  return jsonResponse(body);
 }
 
 export function handleGetReceipt(ac: PanelApiContext, receiptId: string): Response {

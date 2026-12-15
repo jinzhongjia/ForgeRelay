@@ -1,4 +1,4 @@
-import { parseJsonSafe } from "../pages/shared";
+import { parseJsonSafe } from "./shared";
 import { ApiError, jsonResponse, notFound, type PanelApiContext } from "./http";
 import { encodeCursor, parsePagination } from "./pagination";
 import {
@@ -47,10 +47,56 @@ export function handleListRuns(ac: PanelApiContext): Response {
   return jsonResponse(body);
 }
 
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "rejected",
+]);
+
+/**
+ * Timeline anchors for the SPA (types.ts RunDetail):
+ * - dispatchedAt: earliest executions.created_at (the execution row is
+ *   inserted when the hub dispatches the step to a daemon), falling back
+ *   to the earliest step_runs.created_at; null before any dispatch.
+ * - startedAt: earliest step_runs.updated_at among steps that reached
+ *   running/succeeded/failed (step_runs.updated_at is stamped when the
+ *   step transitions to running), falling back to dispatchedAt once the
+ *   run itself is running; null before that.
+ * - finishedAt: run.updated_at once the run is terminal, else null.
+ */
+function runTimelineAnchors(
+  runStatus: string,
+  runUpdatedAt: number,
+  stepRuns: ReadonlyArray<{ status: string; created_at: number; updated_at: number }>,
+  executions: ReadonlyArray<{ created_at: number }>,
+): { dispatchedAt: number | null; startedAt: number | null; finishedAt: number | null } {
+  const dispatchedAt =
+    executions.length > 0
+      ? Math.min(...executions.map((execution) => execution.created_at))
+      : stepRuns.length > 0
+        ? Math.min(...stepRuns.map((step) => step.created_at))
+        : null;
+  const startedCandidates = stepRuns
+    .filter((step) => step.status === "running" || step.status === "succeeded" || step.status === "failed")
+    .map((step) => step.updated_at);
+  const startedAt =
+    startedCandidates.length > 0
+      ? Math.min(...startedCandidates)
+      : runStatus === "running"
+        ? dispatchedAt
+        : null;
+  const finishedAt = TERMINAL_RUN_STATUSES.has(runStatus) ? runUpdatedAt : null;
+  return { dispatchedAt, startedAt, finishedAt };
+}
+
 export function handleGetRun(ac: PanelApiContext, runId: string): Response {
   const run = getRunDetailRow(ac.ctx.sql, runId);
   if (run === undefined) throw notFound("run not found");
   const routing = getRoutingDecision(ac.ctx.sql, runId);
+  const stepRunRows = listStepRuns(ac.ctx.sql, runId);
+  const executionRows = listExecutions(ac.ctx.sql, runId);
+  const anchors = runTimelineAnchors(run.status, run.updated_at, stepRunRows, executionRows);
   const body: RunDetailResponse = {
     run: {
       id: run.id,
@@ -70,6 +116,9 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       queuedNoticeSent: run.queued_notice_sent === 1,
       startupDeadlineAt: run.startup_deadline_at,
       deadlineAt: run.deadline_at,
+      dispatchedAt: anchors.dispatchedAt,
+      startedAt: anchors.startedAt,
+      finishedAt: anchors.finishedAt,
       createdAt: run.created_at,
       updatedAt: run.updated_at,
     },
@@ -85,7 +134,7 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
             model: routing.model,
             createdAt: routing.created_at,
           },
-    stepRuns: listStepRuns(ac.ctx.sql, runId).map((step) => ({
+    stepRuns: stepRunRows.map((step) => ({
       id: step.id,
       ordinal: step.ordinal,
       stepId: step.step_id,
@@ -94,7 +143,7 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       createdAt: step.created_at,
       updatedAt: step.updated_at,
     })),
-    executions: listExecutions(ac.ctx.sql, runId).map((execution) => ({
+    executions: executionRows.map((execution) => ({
       id: execution.id,
       status: execution.status,
       daemonId: execution.daemon_id,

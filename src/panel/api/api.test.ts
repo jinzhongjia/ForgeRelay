@@ -480,6 +480,8 @@ describe("panel API: authentication & routing", () => {
     expect(overview.devicesOnline).toBe(1);
     expect(overview.runningToday).toBe(1);
     expect(overview.queuedToday).toBe(1);
+    // Both seeded runs were created "today" (any status counts).
+    expect(overview.todayRuns).toBe(2);
     expect(overview.unmatched7d).toBe(1);
     const routed = overview.recentRuns.find((run: any) => run.id === "run-1");
     expect(routed.daemonSlug).toBe("linux-box");
@@ -865,6 +867,40 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("receipts list is newest-first and cursor-paginates (simulator picker)", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const baseAt = ctx.now();
+    for (let i = 0; i < 3; i += 1) {
+      seedReceipt(ctx, { id: `receipts-page-${i}`, received_at: baseAt + i * 1000 });
+    }
+    const deps = makeDeps(ctx, services);
+
+    const page1Res = await api(get("/panel/api/receipts?limit=2"), deps);
+    expect(page1Res.status).toBe(200);
+    const page1 = await jsonBody(page1Res);
+    expect(page1.receipts.map((r: any) => r.id)).toEqual(["receipts-page-2", "receipts-page-1"]);
+    expect(page1.receipts[0]).toMatchObject({
+      eventName: "github.issue_comment_created",
+      repositoryFullName: "owner/repo",
+      status: "processed",
+    });
+    expect(typeof page1.nextCursor).toBe("string");
+    expectSecurityHeaders(page1Res);
+
+    const page2Res = await api(
+      get(`/panel/api/receipts?limit=2&cursor=${encodeURIComponent(page1.nextCursor)}`),
+      deps,
+    );
+    const page2 = await jsonBody(page2Res);
+    expect(page2.receipts.map((r: any) => r.id)).toEqual(["receipts-page-0"]);
+    expect(page2.nextCursor).toBeNull();
+
+    // Secret-free snapshot: no signature_hash or credential-shaped keys.
+    expectNoSecretKeys(page1);
+    expect(JSON.stringify(page1)).not.toContain("sig-receipts-page-2");
+  });
+
   it("runs list filters by status/repo; run detail has routing, steps and executions", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
@@ -893,6 +929,11 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(detail.run.prompt).toBe("fix it please");
     expect(detail.run.queuedNoticeSent).toBe(false);
     expect(detail.routing).toMatchObject({ source: "explicit", daemonSlug: "linux-box", environment: "linux" });
+    // Timeline anchors: execution created at dispatch, step running
+    // transition at updated_at, not finished while the run is running.
+    expect(detail.run.dispatchedAt).toBe(ctx.now());
+    expect(detail.run.startedAt).toBe(ctx.now());
+    expect(detail.run.finishedAt).toBeNull();
     expect(detail.stepRuns[0]).toMatchObject({ ordinal: 0, stepId: "fix", executionId: "exec-1" });
     expect(detail.executions[0]).toMatchObject({ id: "exec-1", daemonId: "daemon-1", agentId: "agent-123" });
 

@@ -30,10 +30,14 @@ interface TimelineStep {
 }
 
 export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
-  const { run, routing, stepRuns, executions } = detail;
+  const { run, routing } = detail;
   const routedAt = routing?.createdAt ?? null;
-  const dispatchedAt = executions[0]?.createdAt ?? stepRuns[0]?.createdAt ?? null;
-  const runningAt = stepRuns[0]?.createdAt ?? executions[0]?.createdAt ?? null;
+  // Explicit server-computed anchors (RunDetail.dispatchedAt/startedAt/
+  // finishedAt, derived from executions/step_runs/run rows) — no more
+  // client-side approximations from the first execution/step timestamps.
+  const dispatchedAt = run.dispatchedAt;
+  const startedAt = run.startedAt;
+  const finishedAt = run.finishedAt;
   const terminal = TERMINAL_STATUSES.has(run.status);
 
   const runningState: TimelineStep["state"] = terminal
@@ -41,7 +45,7 @@ export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
     : run.status === "running"
       ? "current"
       : "todo";
-  const finishedState: TimelineStep["state"] = terminal ? "done" : "todo";
+  const finishedState: TimelineStep["state"] = finishedAt !== null ? "done" : "todo";
 
   return [
     { label: "已受理", at: run.createdAt, state: "done" },
@@ -49,13 +53,13 @@ export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
     { label: "已派发", at: dispatchedAt, state: dispatchedAt !== null ? "done" : "todo" },
     {
       label: "运行中",
-      at: runningAt,
+      at: startedAt,
       state: runningState,
       detail: terminal ? run.status : undefined,
     },
     {
       label: "已完成",
-      at: terminal ? run.updatedAt : null,
+      at: finishedAt,
       state: finishedState,
       detail: run.status,
     },

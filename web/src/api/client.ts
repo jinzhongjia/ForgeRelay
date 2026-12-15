@@ -22,6 +22,7 @@ import type {
   MeResponse,
   OverviewResponse,
   ReceiptDetailResponse,
+  ReceiptsResponse,
   RenameDeviceResponse,
   ReplayReceiptResponse,
   RevisionDetailResponse,
@@ -232,6 +233,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     starter: (): Promise<ConfigStarterResponse> => get("/configs/starter"),
 
     simulate: (body: SimulateRequest): Promise<SimulateResponse> => post("/simulate", body),
+    receipts: (params: { cursor?: string; limit?: number } = {}): Promise<ReceiptsResponse> =>
+      get(`/receipts${buildQuery(params)}`),
     receipt: (receiptId: string): Promise<ReceiptDetailResponse> =>
       get(`/receipts/${seg(receiptId)}`),
 

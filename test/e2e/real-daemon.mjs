@@ -21,13 +21,13 @@
 //   1. .dev.vars (backed up/restored), fake GitHub API, `wrangler dev
 //      --local`, PUBLIC_URL=http://127.0.0.1:<port>; fresh git repo at
 //      /tmp/forge-real/repo; daemon pre-check (hub status).
-//   2/3. Pairing key via the panel, then the REAL CLI:
+//   2/3. Pairing key via the panel JSON API, then the REAL CLI:
 //      `paseo hub connect <origin> --api-key <key> --permission hub.execute
 //       --home /tmp/forge-real/home --json` — assert hub origin +
 //      permissions ["hub.execute"] in the JSON status.
-//   4. Wait until the daemon shows connected (hub status + panel devices
-//      page), read the enrolled slug from the devices page, THEN save the
-//      project config with that slug (daemon env, cwd=/tmp/forge-real/repo,
+//   4. Wait until the daemon shows connected (hub status + GET
+//      /panel/api/devices), read the enrolled slug from the devices API,
+//      THEN save the project config with that slug (daemon env, cwd=/tmp/forge-real/repo,
 //      agent opencode/opencode-go/muse-ember-1.1-free mode build,
 //      "@forge" comment trigger from tester, routing auto disabled, no
 //      github.permissions).
@@ -57,6 +57,8 @@ import {
   DEV_VARS,
   assert,
   freePort,
+  panelGetJson,
+  panelPostJson,
   sleep,
   startFakeGitHub,
   startWrangler,
@@ -319,21 +321,16 @@ function findHelloFile() {
 }
 
 // ---------------------------------------------------------------------------
-// panel devices page parsing
+// panel devices API (post-SPA: JSON, no HTML scraping)
 // ---------------------------------------------------------------------------
 
-function deviceRowFromPage(text) {
-  for (const chunk of text.split("<tr>")) {
-    if (chunk.includes("/panel/devices/") && chunk.includes("/execute")) {
-      const slugMatch = /<strong>\s*([^<\s]+)\s*<\/strong>/u.exec(chunk);
-      return {
-        slug: slugMatch?.[1] ?? null,
-        connected: chunk.includes("已连接"),
-        chunk: chunk.slice(0, 400),
-      };
-    }
-  }
-  return null;
+async function fetchDevices(base) {
+  const res = await panelGetJson(base, "/panel/api/devices");
+  const text = await res.text();
+  assert(res.ok, `devices API failed: ${res.status} ${text.slice(0, 300)}`);
+  const body = JSON.parse(text);
+  assert(Array.isArray(body.devices), `devices API shape unexpected: ${text.slice(0, 300)}`);
+  return body.devices;
 }
 
 // ---------------------------------------------------------------------------
@@ -368,7 +365,7 @@ async function main() {
     const wranglerLines = logs
       .join("")
       .split(/\r?\n/u)
-      .filter((line) => !line.includes("GET /panel/activity"));
+      .filter((line) => !line.includes("GET /panel/api/runs") && !line.includes("GET /panel/activity"));
     const wranglerTail = tailLines(wranglerLines.join("\n"), 80);
     if (wranglerTail.trim() !== "") {
       console.error(`--- wrangler logs (last 80 lines, activity polls filtered) ---\n${wranglerTail}`);
@@ -443,24 +440,20 @@ async function main() {
     });
 
     // (3) pairing + real CLI connect ---------------------------------
-    await step("(3) pairing key via panel + paseo hub connect --permission hub.execute --home (real daemon)", async () => {
-      const form = new FormData();
-      form.set("hub_execute", "hub.execute");
-      const res = await fetch(`${base}/panel/devices/enroll`, {
-        method: "POST",
-        body: form,
-        headers: { Origin: base },
-        redirect: "manual",
-      });
+    await step("(3) pairing key via panel JSON API + paseo hub connect --permission hub.execute --home (real daemon)", async () => {
+      const res = await panelPostJson(base, "/panel/api/devices/pairing-keys", { execute: true });
       const text = await res.text();
-      assert(res.ok, `enroll-token POST failed: ${res.status} ${text.slice(0, 300)}`);
-      const match = /--api-key\s+([A-Za-z0-9_-]{10,})/u.exec(text);
-      assert(match !== null, "panel response did not contain a pairing key (--api-key)");
+      assert(res.ok, `pairing-key POST failed: ${res.status} ${text.slice(0, 300)}`);
+      const pairing = JSON.parse(text);
       assert(
-        text.includes("--permission hub.execute"),
-        "panel command must include --permission hub.execute when the execute checkbox was checked",
+        typeof pairing.key === "string" && pairing.key.length >= 10,
+        `pairing-key response carried no key: ${text.slice(0, 300)}`,
       );
-      const pairingKey = match[1];
+      assert(
+        typeof pairing.command === "string" && pairing.command.includes("--permission hub.execute"),
+        "pairing command must include --permission hub.execute when execute=true",
+      );
+      const pairingKey = pairing.key;
       pairingAttempted = true;
 
       const connect = await runPaseo(
@@ -486,30 +479,26 @@ async function main() {
     });
 
     // (4) wait connected + slug + save config -------------------------
-    await step("(4) daemon shows connected (hub status + panel devices); read enrolled slug", async () => {
+    await step("(4) daemon shows connected (hub status + panel devices API); read enrolled slug", async () => {
       const devices = await pollUntil(
         async () => {
           const status = await hubStatus().catch(() => null);
           if (!status || status.state !== "connected" || status.hubOrigin !== base) return null;
-          const res = await fetch(`${base}/panel/devices`, {
-            redirect: "manual",
-            signal: AbortSignal.timeout(10_000),
-          });
-          const text = await res.text();
-          const row = deviceRowFromPage(text);
-          if (!row?.slug || !row.connected) return null;
+          const rows = await fetchDevices(base).catch(() => []);
+          const row = rows.find((d) => d.connected === true && typeof d.slug === "string" && d.slug !== "");
+          if (!row) return null;
           return { slug: row.slug, daemonId: status.daemonId };
         },
         60_000,
         2_000,
-        "real daemon to show connected on hub status + panel devices",
+        "real daemon to show connected on hub status + panel devices API",
       );
       enrolledSlug = devices.slug;
       console.log(`  enrolled slug: ${enrolledSlug} (daemonId: ${devices.daemonId})`);
-      assert(enrolledSlug.length > 0, "panel devices page did not yield an enrolled slug");
+      assert(enrolledSlug.length > 0, "panel devices API did not yield an enrolled slug");
     });
 
-    await step("(4b) save project config via panel with enrolled slug, /tmp/forge-real/repo cwd, opencode agent", async () => {
+    await step("(4b) save project config via panel JSON API with enrolled slug, /tmp/forge-real/repo cwd, opencode agent", async () => {
       assert(enrolledSlug !== null && enrolledSlug !== "", "enrolled slug missing (step 4 failed)");
       const promptLines = [
         `Please carry out this task: \${{ paseo.prompt }}`,
@@ -542,21 +531,15 @@ async function main() {
         ``,
       ].join("\n");
 
-      const form = new FormData();
-      form.set("yaml", yaml);
-      form.set("base_version", "");
-      form.set("action", "save");
-      form.set("note", "real-daemon e2e");
-      const res = await fetch(`${base}/panel/config/new`, {
-        method: "POST",
-        body: form,
-        headers: { Origin: base },
-        redirect: "manual",
+      const res = await panelPostJson(base, "/panel/api/configs/save", {
+        yaml,
+        baseVersion: null,
+        note: "real-daemon e2e",
       });
       const text = await res.text();
-      assert(res.status === 303, `expected 303 redirect after config save, got ${res.status}: ${text.slice(0, 600)}`);
-      const location = res.headers.get("location") ?? "";
-      assert(location.includes("/panel/config/"), `unexpected redirect location: ${location} (${text.slice(0, 300)})`);
+      assert(res.ok, `expected 200 after config save, got ${res.status}: ${text.slice(0, 600)}`);
+      const saved = JSON.parse(text);
+      assert(saved.ok === true && typeof saved.projectId === "string", `unexpected save response: ${text.slice(0, 300)}`);
     });
 
     // (5) webhook -------------------------------------------------------
@@ -605,24 +588,17 @@ async function main() {
 
     // (6) wait terminal ---------------------------------------------------
     const fetchActivityRuns = async () => {
-      const res = await fetch(`${base}/panel/activity`, {
-        redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
-      });
+      const res = await panelGetJson(base, "/panel/api/runs");
       const text = await res.text();
-      assert(res.ok, `activity page failed: ${res.status}`);
-      const runs = [];
-      // Panel rows are template literals with whitespace/newlines between
-      // cells — allow \s* between </a>, </td> and the status <td>.
-      const re = /\/panel\/activity\/([0-9a-f-]{36})">[^<]+<\/a>\s*<\/td>\s*<td>\s*([^<\s]+)\s*<\/td>/gu;
-      let match;
-      while ((match = re.exec(text)) !== null) runs.push({ runId: match[1], status: match[2] });
-      return runs;
+      assert(res.ok, `runs API failed: ${res.status} ${text.slice(0, 200)}`);
+      const body = JSON.parse(text);
+      assert(Array.isArray(body.runs), `runs API shape unexpected: ${text.slice(0, 300)}`);
+      return body.runs.map((run) => ({ runId: run.id, status: run.status }));
     };
 
     // Soft: even on a 5-minute timeout, (6b)-(6d) still evaluate/report
     // what actually happened (eyes reaction, run status, HELLO.txt).
-    await step("(6) run reaches a terminal status within 5 minutes (panel activity)", async () => {
+    await step("(6) run reaches a terminal status within 5 minutes (panel runs API)", async () => {
       let lastSeen = null;
       terminalRun = await pollUntil(
         async () => {
@@ -654,19 +630,17 @@ async function main() {
 
     await step("(6c) run succeeded + completion comment posted (forge:reply marker)", async () => {
       assert(fake !== null, "fake GitHub API was not started");
-      // Authoritative run status from the detail page. (6) is soft, so fall
-      // back to the newest activity-list run when it timed out.
+      // Authoritative run status from the run detail API. (6) is soft, so
+      // fall back to the newest runs-list entry when it timed out.
       if (terminalRun === null) {
         const runs = await fetchActivityRuns();
         terminalRun = runs[0] ?? null;
       }
-      assert(terminalRun !== null, "no run found on the panel activity page at all");
-      const detailRes = await fetch(`${base}/panel/activity/${terminalRun.runId}`, {
-        redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
-      });
+      assert(terminalRun !== null, "no run found via the panel runs API at all");
+      const detailRes = await panelGetJson(base, `/panel/api/runs/${encodeURIComponent(terminalRun.runId)}`);
       const detailText = await detailRes.text();
-      const detailStatus = /<dt>状态<\/dt><dd>([^<]+)<\/dd>/u.exec(detailText)?.[1] ?? terminalRun.status;
+      assert(detailRes.ok, `run detail API failed: ${detailRes.status} ${detailText.slice(0, 200)}`);
+      const detailStatus = JSON.parse(detailText).run?.status ?? terminalRun.status;
       assert(detailStatus === "succeeded", `expected run status succeeded, got ${detailStatus} (list: ${terminalRun.status})`);
       const comment = fake.requests.find(
         (r) =>

@@ -21,6 +21,7 @@ export function handleOverview(ac: PanelApiContext): Response {
     devicesTotal: overview.devicesTotal,
     runningToday: overview.runningToday,
     queuedToday: overview.queuedToday,
+    todayRuns: overview.todayRuns,
     unmatched7d: overview.unmatched7d,
     recentRuns: overview.recentRuns.map(toRunSummary),
   };

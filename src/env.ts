@@ -7,6 +7,10 @@ import type { HubDO } from "./hub/durable-object";
 export interface Env {
   HUB: DurableObjectNamespace<HubDO>;
   AI: Ai;
+  // Workers Static Assets binding (web/dist SPA). `run_worker_first: true`
+  // makes every request hit the Worker first; the panel handler only calls
+  // ASSETS for /panel paths after the Access check passes.
+  ASSETS: Fetcher;
   PUBLIC_URL: string;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;

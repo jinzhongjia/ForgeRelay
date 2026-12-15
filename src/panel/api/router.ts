@@ -37,7 +37,7 @@ import {
 } from "./configs";
 import { handleListInbox } from "./inbox";
 import { handleMe, handleOverview } from "./session";
-import { handleGetReceipt, handleSimulate } from "./simulator";
+import { handleGetReceipt, handleListReceipts, handleSimulate } from "./simulator";
 import { handleGetSystem, handleListAudit } from "./system";
 
 // JSON API router for `/panel/api/*` (§3, security §2). `handlePanel`
@@ -193,6 +193,10 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       throw notFound("api route not found");
     }
     case "receipts": {
+      if (rest.length === 1) {
+        assertMethod(request, "GET");
+        return handleListReceipts(ac);
+      }
       if (a !== undefined && rest.length === 3 && b === "replay") {
         assertMethod(request, "POST");
         return handleReplayReceipt(ac, a, await mutationBody());

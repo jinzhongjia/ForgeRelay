@@ -11,7 +11,13 @@
 //   (e) answer create_agent_request, run the F4 watch sequence, deliver
 //       the prompt, run the agent, finish via MCP finish_execution (F5),
 //   (f) assert the 👀 reaction + completion comment (forge:reply marker),
-//   (g) re-POST the same delivery and assert no second create_agent_request.
+//   (g) re-POST the same delivery and assert no second create_agent_request,
+//   (h)-(l) SPA serving gates (panel-spa-plan §2): shell CSP/frame headers,
+//       immutable hashed assets, asset traversal/missing 404s (never the
+//       shell), form-encoded mutations rejected 403, /webhook + /health.
+// Panel interactions go through the JSON API (/panel/api/*, JSON +
+// x-forge-csrf + Origin) exactly like the SolidJS SPA — the old
+// server-rendered HTML panel and its form posts are gone (P3).
 //
 // Frame shapes follow upstream `.reference/hub/src/hub/protocol.ts` and
 // `.reference/hub/src/daemons/agents/index.ts` (session envelope;
@@ -20,6 +26,7 @@
 // Run with: pnpm e2e
 
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import http from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +34,8 @@ import {
   DEV_VARS,
   assert,
   freePort,
+  panelGetJson,
+  panelPostJson,
   sleep,
   startFakeGitHub,
   startWrangler,
@@ -124,7 +133,8 @@ async function main() {
     });
 
     // Fix 3: panel home lives at /panel; GET / is an unauthenticated 302.
-    await step("(a0) GET / redirects 302 to /panel; GET /panel serves home", async () => {
+    // P3: /panel serves the SolidJS SPA shell (index.html), not server HTML.
+    await step("(a0) GET / redirects 302 to /panel; GET /panel serves the SPA shell", async () => {
       const root = await fetch(`${base}/`, { redirect: "manual" });
       assert(root.status === 302, `expected 302 from /, got ${root.status}`);
       const location = root.headers.get("location") ?? "";
@@ -132,7 +142,8 @@ async function main() {
       const home = await fetch(`${base}/panel`, { redirect: "manual" });
       const homeText = await home.text();
       assert(home.ok, `expected GET /panel ok, got ${home.status}: ${homeText.slice(0, 300)}`);
-      assert(homeText.includes("首页"), "panel home page did not render");
+      assert(homeText.includes('id="root"'), "SPA shell did not render (no #root mount point)");
+      assert(homeText.includes("/panel/assets/"), "SPA shell references no /panel/assets/ bundles");
     });
 
     // (a) ------------------------------------------------------------
@@ -163,25 +174,18 @@ async function main() {
       ``,
     ].join("\n");
 
-    await step("(a) save project config via panel POST", async () => {
-      const form = new FormData();
-      form.set("yaml", yaml);
-      form.set("base_version", "");
-      form.set("action", "save");
-      form.set("note", "e2e smoke");
-      const res = await fetch(`${base}/panel/config/new`, {
-        method: "POST",
-        body: form,
-        headers: { Origin: base },
-        redirect: "manual",
+    await step("(a) save project config via panel JSON API", async () => {
+      const res = await panelPostJson(base, "/panel/api/configs/save", {
+        yaml,
+        baseVersion: null,
+        note: "e2e smoke",
       });
       const text = await res.text();
-      assert(
-        res.status === 303,
-        `expected 303 redirect after save, got ${res.status}: ${text.slice(0, 400)}`,
-      );
-      const location = res.headers.get("location") ?? "";
-      assert(location.includes("/panel/config/"), `unexpected redirect location: ${location}`);
+      assert(res.ok, `expected 200 after config save, got ${res.status}: ${text.slice(0, 400)}`);
+      const saved = JSON.parse(text);
+      assert(saved.ok === true, `unexpected save response: ${text.slice(0, 300)}`);
+      assert(typeof saved.projectId === "string" && saved.projectId !== "", `no projectId in save response: ${text.slice(0, 300)}`);
+      assert(saved.version === 1, `expected version 1, got ${text.slice(0, 300)}`);
     });
 
     // (b) ------------------------------------------------------------
@@ -190,29 +194,29 @@ async function main() {
     let enrolledPermissions;
     let enrolledSlug;
 
-    await step("(b) enrollment token via panel + daemon enroll", async () => {
-      const form = new FormData();
-      // Panel-approved permissions (F10): the checked hub_execute checkbox
-      // approves hub.execute for this pairing code; enrollment grants the
-      // intersection with the daemon's requested permissions.
-      form.set("hub_execute", "hub.execute");
-      const res = await fetch(`${base}/panel/devices/enroll`, {
-        method: "POST",
-        body: form,
-        headers: { Origin: base },
-        redirect: "manual",
-      });
+    await step("(b) enrollment token via panel JSON API + daemon enroll", async () => {
+      // Panel-approved permissions (F10): execute=true approves hub.execute
+      // for this pairing code; enrollment grants the intersection with the
+      // daemon's requested permissions.
+      const res = await panelPostJson(base, "/panel/api/devices/pairing-keys", { execute: true });
       const text = await res.text();
-      assert(res.ok, `enroll-token POST failed: ${res.status} ${text.slice(0, 300)}`);
-      // Fix 1: the panel shows the exact real-CLI command with a pairing
-      // key as --api-key (there is no --enroll option in the real CLI).
-      const match = /--api-key\s+([A-Za-z0-9_-]{10,})/u.exec(text);
-      assert(match !== null, "panel response did not contain a pairing key (--api-key)");
+      assert(res.ok, `pairing-key POST failed: ${res.status} ${text.slice(0, 300)}`);
+      const pairing = JSON.parse(text);
+      // Fix 1: the response carries the exact real-CLI command with the
+      // one-time pairing key as --api-key (no --enroll option exists).
       assert(
-        text.includes("--permission hub.execute"),
-        "panel command must include --permission hub.execute when the execute checkbox was checked",
+        typeof pairing.key === "string" && pairing.key.length >= 10,
+        `pairing-key response carried no key: ${text.slice(0, 300)}`,
       );
-      const pairingKey = match[1];
+      assert(
+        typeof pairing.command === "string" && pairing.command.includes("--permission hub.execute"),
+        "pairing command must include --permission hub.execute when execute=true",
+      );
+      assert(
+        pairing.command.includes(`--api-key ${pairing.key}`),
+        "pairing command must embed the returned key as --api-key",
+      );
+      const pairingKey = pairing.key;
 
       // Exactly like the CLI: exchange the pairing key for a one-time
       // enrollment token at POST /api/v1/daemons/enrollment-tokens.
@@ -409,10 +413,14 @@ async function main() {
       });
       // Give the hub a moment to record server_info (connected + features).
       await waitFor(async () => {
-        const res = await fetch(`${base}/panel/devices`, { redirect: "manual" });
-        const text = await res.text();
-        return text.includes("box");
-      }, 10_000, "daemon to appear on panel devices page");
+        const res = await panelGetJson(base, "/panel/api/devices");
+        if (!res.ok) return false;
+        const body = await res.json().catch(() => null);
+        return (
+          Array.isArray(body?.devices) &&
+          body.devices.some((d) => d.slug === "box" && d.connected === true)
+        );
+      }, 10_000, "daemon to appear connected on GET /panel/api/devices");
       await sleep(300);
     });
 
@@ -572,6 +580,114 @@ async function main() {
         daemon.createAgentRequests.length === before,
         `expected ${before} create_agent_request(s), got ${daemon.createAgentRequests.length}`,
       );
+    });
+
+    // (h) SPA shell headers ------------------------------------------------
+    await step("(h) GET /panel and /panel/devices serve the SPA shell with CSP + X-Frame-Options DENY", async () => {
+      for (const path of ["/panel", "/panel/devices"]) {
+        const res = await fetch(`${base}${path}`, { redirect: "manual" });
+        const text = await res.text();
+        assert(res.ok, `expected 200 for ${path}, got ${res.status}: ${text.slice(0, 200)}`);
+        assert(text.includes('id="root"'), `${path} did not serve the SPA shell`);
+        const csp = res.headers.get("content-security-policy") ?? "";
+        assert(csp.includes("default-src 'none'"), `${path} CSP missing default-src 'none': ${csp}`);
+        assert(res.headers.get("x-frame-options") === "DENY", `${path} must send X-Frame-Options: DENY`);
+        assert(res.headers.get("cache-control") === "no-store", `${path} shell must be no-store`);
+      }
+    });
+
+    // (i) hashed asset immutable -------------------------------------------
+    await step("(i) GET /panel/assets/*.js returns 200 with immutable cache-control", async () => {
+      const shellRes = await fetch(`${base}/panel`, { redirect: "manual" });
+      const shell = await shellRes.text();
+      const match = /\/panel\/assets\/[^"'\s]+\.js/u.exec(shell);
+      assert(match !== null, "SPA shell references no /panel/assets/*.js bundle");
+      const res = await fetch(`${base}${match[0]}`, { redirect: "manual" });
+      const text = await res.text();
+      assert(res.status === 200, `expected 200 for ${match[0]}, got ${res.status}: ${text.slice(0, 200)}`);
+      assert(text.length > 0, "asset body was empty");
+      const cacheControl = res.headers.get("cache-control") ?? "";
+      assert(cacheControl.includes("immutable"), `asset cache-control must be immutable, got: ${cacheControl}`);
+      assert(cacheControl.includes("max-age=31536000"), `asset cache-control must set max-age=31536000, got: ${cacheControl}`);
+      assert(
+        (res.headers.get("content-type") ?? "").includes("javascript"),
+        `asset content-type must be JavaScript, got: ${res.headers.get("content-type")}`,
+      );
+    });
+
+    // (j) traversal + missing assets ----------------------------------------
+    await step("(j) /panel/assets/../wrangler.jsonc and missing.js are 404 and not the shell", async () => {
+      // Raw HTTP request: fetch() would URL-normalize the dot segment away
+      // client-side before the request ever reaches the Worker. (workerd
+      // also collapses it server-side — the wrangler log shows the request
+      // arriving as GET /panel/wrangler.jsonc — so the panel's file-like
+      // path guard answers 404 instead of the shell; observed in P3 runs.)
+      const rawGet = (path) =>
+        new Promise((resolve, reject) => {
+          const req = http.request(
+            { host: "127.0.0.1", port: wranglerPort, path, method: "GET" },
+            (res) => {
+              const chunks = [];
+              res.on("data", (chunk) => chunks.push(chunk));
+              res.on("end", () =>
+                resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }),
+              );
+            },
+          );
+          req.on("error", reject);
+          req.end();
+        });
+      const traversal = await rawGet("/panel/assets/../wrangler.jsonc");
+      assert(
+        traversal.status === 404,
+        `expected 404 for traversal path, got ${traversal.status}: ${traversal.body.slice(0, 200)}`,
+      );
+      assert(!traversal.body.includes('id="root"'), "traversal response must not be the SPA shell");
+      assert(!traversal.body.includes("custom_domain"), "traversal leaked wrangler.jsonc contents");
+
+      const missing = await fetch(`${base}/panel/assets/missing.js`, { redirect: "manual" });
+      const missingBody = await missing.text();
+      assert(missing.status === 404, `expected 404 for missing asset, got ${missing.status}`);
+      assert(!missingBody.includes('id="root"'), "missing-asset response must not be the SPA shell");
+    });
+
+    // (k) form-encoded mutation rejected -------------------------------------
+    await step("(k) mutation with application/x-www-form-urlencoded is 403 (no key minted)", async () => {
+      const res = await fetch(`${base}/panel/api/devices/pairing-keys`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-forge-csrf": "1",
+          Origin: base,
+        },
+        body: "execute=true",
+      });
+      const text = await res.text();
+      assert(res.status === 403, `expected 403 for form-encoded mutation, got ${res.status}: ${text.slice(0, 300)}`);
+      const body = JSON.parse(text);
+      assert(body.error?.code === "csrf_failed", `expected csrf_failed, got: ${text.slice(0, 300)}`);
+    });
+
+    // (l) webhook + health unchanged -----------------------------------------
+    await step("(l) /health and /webhook behave as before", async () => {
+      const health = await fetch(`${base}/health`);
+      const healthText = await health.text();
+      assert(health.status === 200, `expected 200 from /health, got ${health.status}: ${healthText.slice(0, 200)}`);
+      const healthBody = JSON.parse(healthText);
+      assert(healthBody.ok === true, `expected /health ok:true, got ${healthText.slice(0, 200)}`);
+
+      const unsigned = await fetch(`${base}/webhook`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      const unsignedText = await unsigned.text();
+      assert(unsigned.status === 401, `expected 401 for unsigned webhook, got ${unsigned.status}: ${unsignedText.slice(0, 200)}`);
+      assert(JSON.parse(unsignedText).ok === false, `expected ok:false for unsigned webhook: ${unsignedText.slice(0, 200)}`);
+
+      const getHook = await fetch(`${base}/webhook`, { redirect: "manual" });
+      assert(getHook.status === 405, `expected 405 for GET /webhook, got ${getHook.status}`);
+      await getHook.text();
     });
   } catch (error) {
     console.error(`smoke harness error: ${error instanceof Error ? error.message : String(error)}`);

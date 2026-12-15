@@ -8,14 +8,15 @@ ForgeRelay 是 [Paseo Hub](https://github.com/getpaseo/hub) 的 Cloudflare Worke
 
 ```
 GitHub webhook ─▶ Worker POST /webhook（HMAC 验签在 Worker 内完成）
-面板（Cloudflare Access 只保护 panel 路径）─▶ Worker `GET /` 302 → `/panel`、`/panel/*`
+面板 SPA（SolidJS，web/ 构建产物经 ASSETS 绑定分发；Cloudflare Access 只保护 panel 路径）─▶ Worker `GET /` 302 → `/panel`、`/panel/*`
 daemon ──wss──▶ Worker /api/daemons/socket ─▶ HubDO（唯一实例）
 Cron 每 10 分钟 ─▶ hub.reconcile() 兜底重设 Alarm
 ```
 
-- `src/worker.ts`：路由（`/health`、`/webhook` 验签后转发 DO，其余全部转发给 HubDO）、`scheduled()`。
-- `src/hub/durable-object.ts`：`HubDO` 类，在 DO 内组装唯一的 `HubContext`（SQL、GitHub 客户端、Workers AI 分类器、Socket 传输、dispatcher），驱动 Alarm。
-- 路由表：`POST /webhook`、`POST /api/v1/daemons/enrollment-tokens`（真实 CLI 的配对码兑换）、`POST /api/daemons/enroll`、`PATCH/DELETE /api/daemons/{id}`、`GET /api/daemons/socket`（WS）、`/agent-executions/{id}/mcp`、`GET /`（302 跳转 `/panel`，不鉴权、无数据）、面板 `/panel` 与 `/panel/*`。
+- `src/worker.ts`：路由（`/health`、`/webhook` 验签后转发 DO，其余全部转发给 HubDO）、`scheduled()`。`wrangler.jsonc` 的 `assets.run_worker_first: true` 保证每个请求都先经过 Worker，绝不让静态资源绕过鉴权直达浏览器。
+- `web/`：SolidJS 单页应用（`pnpm web:build` 构建到 `web/dist`，base 路径 `/panel/`），只通过 `/panel/api/*` JSON 接口与后端通信；原来的服务端渲染 HTML 面板已删除。
+- `src/hub/durable-object.ts`：`HubDO` 类，在 DO 内组装唯一的 `HubContext`（SQL、GitHub 客户端、Workers AI 分类器、Socket 传输、dispatcher），驱动 Alarm。DO 内的面板入口（`handlePanel`）先验 Cloudflare Access JWT，再分发：`/panel/api/*` 走 JSON API、`/panel/assets/<file>` 从 ASSETS 绑定取构建产物、其余 `/panel*` GET 返回 SPA 的 `index.html` 壳；非 panel 路径永不读 ASSETS。
+- 路由表：`POST /webhook`、`POST /api/v1/daemons/enrollment-tokens`（真实 CLI 的配对码兑换）、`POST /api/daemons/enroll`、`PATCH/DELETE /api/daemons/{id}`、`GET /api/daemons/socket`（WS）、`/agent-executions/{id}/mcp`、`GET /`（302 跳转 `/panel`，不鉴权、无数据）、面板 SPA `/panel` 与 `/panel/*`（含 `/panel/api/*` JSON 接口）。
 
 ## 部署
 
@@ -104,6 +105,8 @@ pnpm exec wrangler deploy --dry-run --outdir dist   # 可选：先打包预演
 pnpm exec wrangler deploy
 ```
 
+`wrangler deploy` 会自动先构建面板 SPA：`wrangler.jsonc` 的 `build.command` 配置了 `pnpm web:build`，构建产物进 `web/dist`，再由 `assets` 配置（`directory: ./web/dist`、绑定名 `ASSETS`、`run_worker_first: true`）随 Worker 一起上传——部署仍然是一条命令，不需要手动先构建前端。
+
 在 Cloudflare 面板把 Worker 绑定到自定义域名（例如 `hub.你的域名`），确认它与 `PUBLIC_URL` 完全一致，并确认 Cron `*/10 * * * *` 已生效（`wrangler.jsonc` 的 `triggers.crons` 已配置）。
 
 ### 6. 部署后清单
@@ -171,11 +174,16 @@ triggers:
 
 ```bash
 pnpm install
-pnpm typecheck   # tsc（src + test 两套配置）
-pnpm test        # vitest 单元/集成测试
+pnpm typecheck   # tsc（src + test + web 三套配置）
+pnpm test        # vitest 单元/集成测试（Worker 与 web 各一套）
+pnpm web:build   # 构建面板 SPA 到 web/dist（wrangler deploy 时自动执行）
+pnpm web:check   # 检查构建产物（无 source map、无内联 script/style 等）
 pnpm e2e         # 对 wrangler dev 的端到端冒烟测试（见下）
-pnpm dev         # wrangler dev 本地运行
+pnpm dev         # wrangler dev 本地运行（Worker，含从 web/dist 服务 SPA）
+pnpm web:dev     # Vite 开发服务器（热更新；/panel/api 代理到 127.0.0.1:8787 的 wrangler dev）
 ```
+
+本地调面板 UI 时两个服务一起开：`pnpm dev`（Worker，需 `.dev.vars` 里 `DEV_ALLOW_UNAUTHENTICATED=1`）+ `pnpm web:dev`（Vite，浏览器开它打印的地址，API 请求经代理打到 Worker）。只开 `pnpm dev` 也能看面板——它会直接从 `web/dist` 服务构建好的 SPA（改前端代码后需重新 `pnpm web:build`）。
 
 本地运行需要一个 `.dev.vars`（已被 `.gitignore` 忽略，**不要提交**），键名与 Secrets 相同，另加：
 
@@ -190,7 +198,7 @@ ACCESS_AUD=
 
 把私钥写成 `GITHUB_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"`（双引号内 `\n` 转义）即可。
 
-`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥与随机 secret）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 用面板保存配置、生成配对码 → 像真实 CLI 一样先调 `/api/v1/daemons/enrollment-tokens` 换 enrollment token、再假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。
+`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥与随机 secret）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 用面板 JSON API（`/panel/api/*`，JSON + `x-forge-csrf` 头）保存配置、生成配对码 → 像真实 CLI 一样先调 `/api/v1/daemons/enrollment-tokens` 换 enrollment token、再假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发 → 再断言 SPA 分发门禁（shell 的 CSP/`X-Frame-Options` 头、哈希资产的 immutable 缓存、资源穿越/缺失文件 404 不回退到 shell、表单编码的 mutation 被 403 拒绝、`/webhook` 与 `/health` 行为不变）。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。注意 e2e 用 `wrangler dev --infer-origin-from-routes=false` 启动：否则 wrangler 会按 `wrangler.jsonc` 的自定义域名 route 改写请求 Origin，与本地 `PUBLIC_URL` 不一致导致 CSRF 403（根因与证据见 `test/e2e/lib.mjs` 注释）。
 
 ## 运维要点
 

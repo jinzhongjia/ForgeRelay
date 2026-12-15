@@ -590,6 +590,9 @@ export class HubDO extends DurableObject<Env> {
     return {
       ctx: hub,
       services,
+      // Workers Static Assets binding (web/dist SPA). The panel handler
+      // calls it only for /panel paths after the Access check passes.
+      assets: env.ASSETS as unknown as PanelDeps["assets"],
       env: {
         ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN,
         ACCESS_AUD: env.ACCESS_AUD,

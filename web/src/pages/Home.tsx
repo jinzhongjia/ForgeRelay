@@ -44,7 +44,7 @@ export function HomePage() {
       <Switch>
         <Match when={overview.loading}>
           <div class="stats-row" aria-hidden="true">
-            <For each={[0, 1, 2, 3]}>
+            <For each={[0, 1, 2, 3, 4]}>
               {() => (
                 <div class="stat-card">
                   <span class="skeleton skeleton-line" />
@@ -75,6 +75,10 @@ export function HomePage() {
                   <div class="stat-card">
                     <div class="stat-value">{data().queuedToday}</div>
                     <div class="stat-label">今日排队中</div>
+                  </div>
+                  <div class="stat-card">
+                    <div class="stat-value">{data().todayRuns}</div>
+                    <div class="stat-label">今日运行总数</div>
                   </div>
                   <div class="stat-card">
                     <div class="stat-value">{data().unmatched7d}</div>
