@@ -22,6 +22,7 @@ import type {
   CreateApiKeyResponse,
   CreatePairingKeyRequest,
   CreatePairingKeyResponse,
+  DeviceProjectsResponse,
   DeviceQueueResponse,
   DevicesResponse,
   GithubResponse,
@@ -364,6 +365,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post(`/devices/${seg(deviceId)}/revoke`, { confirmSlug }),
     deviceQueue: (deviceId: string): Promise<DeviceQueueResponse> =>
       get(`/devices/${seg(deviceId)}/queue`),
+    deviceProjects: (deviceId: string): Promise<DeviceProjectsResponse> =>
+      get(`/devices/${seg(deviceId)}/projects`),
     cancelRun: (runId: string): Promise<CancelRunResponse> => post(`/runs/${seg(runId)}/cancel`, {}),
 
     github: (): Promise<GithubResponse> => get("/github"),

@@ -72,6 +72,7 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/devices/:deviceId/rename": { access: "session", methods: ["POST"], allow: [404] },
   "/panel/api/devices/:deviceId/revoke": { access: "session", methods: ["POST"], allow: [404] },
   "/panel/api/devices/:deviceId/queue": { access: "session", methods: ["GET"], allow: [404] },
+  "/panel/api/devices/:deviceId/projects": { access: "session", methods: ["GET"], allow: [404] },
   "/panel/api/runs": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/runs/:runId/cancel": { access: "session", methods: ["POST"], allow: [200] },
   "/panel/api/runs/:runId": { access: "session", methods: ["GET"], allow: [404] },

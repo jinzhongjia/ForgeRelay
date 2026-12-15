@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { audit } from "../../hub/audit";
+import { requestDaemonProjects } from "../../daemons/projects";
 import {
   ApiError,
   jsonResponse,
@@ -22,6 +23,7 @@ import type {
   CancelRunResponse,
   CreatePairingKeyRequest,
   CreatePairingKeyResponse,
+  DeviceProjectsResponse,
   DeviceQueueResponse,
   DevicesResponse,
   RenameDeviceResponse,
@@ -60,6 +62,16 @@ function requireDaemon(ac: PanelApiContext, daemonId: string): DaemonRow {
   const daemon = getDaemonById(ac.ctx.sql, daemonId);
   if (daemon === undefined) throw notFound("device not found");
   return daemon;
+}
+
+export async function handleListDeviceProjects(
+  ac: PanelApiContext,
+  daemonId: string,
+): Promise<Response> {
+  const daemon = requireDaemon(ac, daemonId);
+  const projects = await requestDaemonProjects(ac.ctx, daemon.id);
+  const body: DeviceProjectsResponse = { projects };
+  return jsonResponse(body);
 }
 
 export function handleListDevices(ac: PanelApiContext): Response {

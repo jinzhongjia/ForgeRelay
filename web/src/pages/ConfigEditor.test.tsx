@@ -65,6 +65,9 @@ describe("ConfigEditor form/YAML modes", () => {
         if (String(input) === "/panel/api/configs/starter") {
           return fakeResponse(200, { yaml: STARTER });
         }
+        if (String(input) === "/panel/api/devices") {
+          return fakeResponse(200, { devices: [] });
+        }
         return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
       }),
     );
@@ -130,6 +133,9 @@ describe("ConfigEditor form/YAML modes", () => {
             ],
           });
         }
+        if (String(input) === "/panel/api/devices") {
+          return fakeResponse(200, { devices: [] });
+        }
         return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
       }),
     );
@@ -191,6 +197,9 @@ describe("ConfigEditor form/YAML modes", () => {
             },
           });
         }
+        if (String(input) === "/panel/api/devices") {
+          return fakeResponse(200, { devices: [] });
+        }
         return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
       }),
     );
@@ -223,6 +232,9 @@ describe("ConfigEditor form/YAML modes", () => {
       vi.fn(async (input: RequestInfo | URL) => {
         if (String(input) === "/panel/api/configs/starter") {
           return fakeResponse(200, { yaml: STARTER });
+        }
+        if (String(input) === "/panel/api/devices") {
+          return fakeResponse(200, { devices: [] });
         }
         return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
       }),

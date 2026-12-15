@@ -1,6 +1,7 @@
 import type { HubContext } from "../hub/context";
 import { getDaemonRow, rowToDaemon, type DaemonRecord } from "./enrollment";
 import { resolveRpc } from "./rpc";
+import { resolveProjectListResponse } from "./projects";
 import {
   getExecutionByAgentId,
   handleAgentStream,
@@ -391,6 +392,7 @@ export async function handleFrame(
 
   // RPC responses ------------------------------------------------------------
   if (typeof payload["requestId"] === "string") {
+    resolveProjectListResponse(daemonId, generation, messageType, payload);
     await resolveRpc(ctx, daemonId, generation, payload, messageType);
     return;
   }

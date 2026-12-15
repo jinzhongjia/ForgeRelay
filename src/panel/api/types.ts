@@ -343,6 +343,17 @@ export interface DevicesResponse {
   devices: DeviceSummary[];
 }
 
+/** One project known to a Paseo daemon, used as a cwd suggestion. */
+export interface DeviceProject {
+  id: string;
+  name: string;
+  rootPath: string;
+}
+
+export interface DeviceProjectsResponse {
+  projects: DeviceProject[];
+}
+
 export interface CreatePairingKeyRequest {
   execute: boolean;
 }

@@ -44,6 +44,7 @@ import {
   handleCancelRun,
   handleCreatePairingKey,
   handleDeviceQueue,
+  handleListDeviceProjects,
   handleListDevices,
   handleRenameDevice,
   handleRevokeDevice,
@@ -299,6 +300,10 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a !== undefined && rest.length === 3 && b === "queue") {
         assertMethod(request, "GET");
         return handleDeviceQueue(ac, a);
+      }
+      if (a !== undefined && rest.length === 3 && b === "projects") {
+        assertMethod(request, "GET");
+        return handleListDeviceProjects(ac, a);
       }
       throw notFound("api route not found");
     }

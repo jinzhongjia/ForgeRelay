@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigGuiForm } from "./ConfigGuiForm";
 import { formatGuiConfig, parseGuiConfig, type JsonRecord } from "../config/gui";
 
@@ -38,12 +38,110 @@ function inputById(id: string): HTMLInputElement {
   return document.getElementById(id) as HTMLInputElement;
 }
 
+const DEVICES = [
+  {
+    id: "device-1",
+    slug: "jin-macbook-pro",
+    name: "Jin MacBook Pro",
+    hostname: "jin-macbook-pro",
+    platform: "macOS",
+    version: "1.0.0",
+    permissions: ["hub.execute"],
+    canExecute: true,
+    status: "active",
+    generation: 1,
+    maxConcurrent: 2,
+    connected: true,
+    lastSeenAt: null,
+    createdAt: 0,
+    runningCount: 0,
+    queuedCount: 0,
+  },
+  {
+    id: "device-2",
+    slug: "win-box",
+    name: "Windows Box",
+    hostname: "win-box",
+    platform: "Windows 11",
+    version: "1.0.0",
+    permissions: ["hub.execute"],
+    canExecute: true,
+    status: "active",
+    generation: 1,
+    maxConcurrent: 1,
+    connected: false,
+    lastSeenAt: null,
+    createdAt: 0,
+    runningCount: 0,
+    queuedCount: 0,
+  },
+];
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/panel/api/devices") {
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({ devices: DEVICES }),
+        } as unknown as Response;
+      }
+      if (String(input) === "/panel/api/devices/device-1/projects") {
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              projects: [
+                {
+                  id: "project-1",
+                  name: "decky-music",
+                  rootPath: "/Users/jin/code/decky-music",
+                },
+                {
+                  id: "project-2",
+                  name: "other-repo",
+                  rootPath: "/Users/jin/code/other-repo",
+                },
+              ],
+            }),
+        } as unknown as Response;
+      }
+      if (String(input) === "/panel/api/devices/device-2/projects") {
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              projects: [
+                {
+                  id: "project-win",
+                  name: "decky-music",
+                  rootPath: "D:\\src\\decky-music",
+                },
+              ],
+            }),
+        } as unknown as Response;
+      }
+      return {
+        status: 404,
+        ok: false,
+        text: async () => JSON.stringify({ error: { code: "not_found", message: "not found" } }),
+      } as unknown as Response;
+    }),
+  );
+});
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("ConfigGuiForm", () => {
-  it("renders values from YAML and edits trigger fields while preserving advanced fields", () => {
+  it("renders values from YAML and edits trigger fields while preserving advanced fields", async () => {
     const parsed = parseGuiConfig(YAML);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -65,6 +163,36 @@ describe("ConfigGuiForm", () => {
     ));
 
     expect(inputById("gui-repo").value).toBe("jinzhongjia/decky-music");
+    await waitFor(() => {
+      expect((document.getElementById("gui-env-0-daemon") as HTMLElement).tagName).toBe("SELECT");
+    });
+    const daemonSelect = document.getElementById("gui-env-0-daemon") as HTMLSelectElement;
+    expect(daemonSelect.value).toBe("jin-macbook-pro");
+    const options = Array.from(daemonSelect.options).map((option) => option.value);
+    expect(options).toContain("win-box");
+    expect(screen.getByRole("option", { name: /Windows Box.*离线/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(document.getElementById("gui-env-0-cwd-project")).not.toBeNull();
+    });
+    const projectSelect = document.getElementById("gui-env-0-cwd-project") as HTMLSelectElement;
+    expect(Array.from(projectSelect.options).map((option) => option.value)).toContain(
+      "/Users/jin/code/other-repo",
+    );
+    fireEvent.change(projectSelect, { target: { value: "/Users/jin/code/other-repo" } });
+    expect(inputById("gui-env-0-cwd").value).toBe("/Users/jin/code/other-repo");
+
+    fireEvent.change(daemonSelect, { target: { value: "win-box" } });
+    expect(
+      (doc()["environments"] as Array<Record<string, unknown>>)[0]!["daemon"],
+    ).toBe("win-box");
+    await waitFor(() => {
+      const winSelect = document.getElementById("gui-env-0-cwd-project") as HTMLSelectElement;
+      expect(Array.from(winSelect.options).map((option) => option.value)).toContain(
+        "D:\\src\\decky-music",
+      );
+    });
+    fireEvent.change(daemonSelect, { target: { value: "jin-macbook-pro" } });
+
     expect(inputById("gui-trigger-0-name").value).toBe("fix");
     expect(inputById("gui-trigger-0-pattern").value).toBe("@forge");
     expect(inputById("gui-step-0-0-id").value).toBe("fix");

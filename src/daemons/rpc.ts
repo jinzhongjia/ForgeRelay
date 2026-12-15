@@ -942,6 +942,11 @@ export async function resolveRpc(
     return true;
   }
 
+  // Optional daemon project catalog: the waiting caller consumes the
+  // response from session.handleFrame; the persisted row is only the
+  // generation/reply bookkeeping and has no execution side effects.
+  if (pending.kind === "project_list") return true;
+
   if (pending.kind === "send_agent_message") {
     if (pending.executionId !== null) {
       const execution = getExecution(ctx, pending.executionId);

@@ -8,6 +8,7 @@ import { sessionCookieName } from "../../auth/sessions";
 import { base32Decode, totpCodeAt } from "../../auth/totp";
 import { handlePanel } from "../router";
 import { handlePanelApi, type PanelApiDeps } from "./router";
+import { handleFrame } from "../../daemons/session";
 import { responseCookieValue } from "./http";
 import { PANEL_CONTENT_SECURITY_POLICY } from "../security-headers";
 import type { PanelDeps, PanelServices } from "../services";
@@ -670,6 +671,75 @@ describe("panel API: devices", () => {
     expect(device.runningCount).toBe(1);
     expect(device.queuedCount).toBe(1);
     expect(JSON.stringify(body)).not.toContain("verifier-1");
+  });
+
+  it("lists a daemon's Paseo projects as cwd suggestions and degrades to [] when unsupported", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const daemonId = seedDaemon(ctx);
+    const deps = makeDeps(ctx, services);
+    await ensureAuth(ctx, deps);
+
+    expect((await api(get("/panel/api/devices/nope/projects"), deps)).status).toBe(404);
+
+    services.connectedIds.add(daemonId);
+    ctx.fakes.sockets.setConnected(daemonId, 1);
+    ctx.sql.run(
+      "INSERT INTO meta (key, value) VALUES (?, ?)",
+      `daemon_session_protocol:${daemonId}`,
+      "session-v1",
+    );
+
+    const pending = api(get(`/panel/api/devices/${daemonId}/projects`), deps);
+    let requestId: string | null = null;
+    for (let attempt = 0; attempt < 50 && requestId === null; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      const frames = ctx.fakes.sockets.framesFor(daemonId);
+      if (frames.length > 0) {
+        const parsed = JSON.parse(frames[frames.length - 1]!) as {
+          message: { type: string; requestId: string };
+        };
+        expect(parsed.message.type).toBe("project.list.request");
+        requestId = parsed.message.requestId;
+      }
+    }
+    expect(requestId).not.toBeNull();
+    await handleFrame(
+      ctx,
+      daemonId,
+      1,
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "project.list.response",
+          payload: {
+            requestId,
+            projects: [
+              {
+                projectId: "project-1",
+                projectDisplayName: "decky-music",
+                projectRootPath: "/Users/jin/code/decky-music",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await jsonBody(response)).toEqual({
+      projects: [
+        { id: "project-1", name: "decky-music", rootPath: "/Users/jin/code/decky-music" },
+      ],
+    });
+
+    ctx.sql.run(
+      "UPDATE meta SET value = 'legacy' WHERE key = ?",
+      `daemon_session_protocol:${daemonId}`,
+    );
+    const legacy = await api(get(`/panel/api/devices/${daemonId}/projects`), deps);
+    expect(legacy.status).toBe(200);
+    expect(await jsonBody(legacy)).toEqual({ projects: [] });
   });
 
   it("pairing-key create returns the one-time command; --permission only when execute is true", async () => {

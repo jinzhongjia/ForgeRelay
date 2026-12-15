@@ -1,6 +1,8 @@
 import type { JSX } from "solid-js";
-import { createEffect, createSignal, For, Index, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, Index, Show } from "solid-js";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "../ui";
+import { api } from "../api/client";
+import type { DeviceProject } from "../../../src/panel/api/types";
 import {
   ensureRecord,
   isRecord,
@@ -910,6 +912,38 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
   const doc = () => props.doc;
   const environments = () => recordArray(doc(), "environments");
   const triggers = () => recordArray(doc(), "triggers");
+  const [devicesRes] = createResource(() => api.devices());
+  const devices = () => devicesRes()?.devices ?? [];
+  const [projectsBySlug, setProjectsBySlug] = createSignal<Record<string, DeviceProject[]>>({});
+  const [projectsLoading, setProjectsLoading] = createSignal<Record<string, boolean>>({});
+  const projectFetchInFlight = new Set<string>();
+
+  createEffect(() => {
+    const deviceList = devices();
+    const slugs = environments()
+      .map((env) => readString(env, "daemon"))
+      .filter((slug) => slug.length > 0);
+    for (const slug of new Set(slugs)) {
+      if (projectsBySlug()[slug] !== undefined || projectFetchInFlight.has(slug)) continue;
+      const device = deviceList.find((candidate) => candidate.slug === slug);
+      if (device === undefined) continue;
+      projectFetchInFlight.add(slug);
+      setProjectsLoading((previous) => ({ ...previous, [slug]: true }));
+      void api
+        .deviceProjects(device.id)
+        .then((response) => {
+          setProjectsBySlug((previous) => ({ ...previous, [slug]: response.projects }));
+        })
+        .catch(() => {
+          setProjectsBySlug((previous) => ({ ...previous, [slug]: [] }));
+        })
+        .finally(() => {
+          projectFetchInFlight.delete(slug);
+          setProjectsLoading((previous) => ({ ...previous, [slug]: false }));
+        });
+    }
+  });
+
   const environmentNames = () =>
     environments()
       .map((env) => readString(env, "name"))
@@ -962,6 +996,8 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
             const ei = () => envIndex;
             const worktree = () => readRecord(env(), "worktree");
             const mode = () => readString(worktree(), "mode");
+            const daemonSlug = () => readString(env(), "daemon");
+            const projects = () => projectsBySlug()[daemonSlug()] ?? [];
             const setWorktreeMode = (next: string) => {
               mutateEnvironment(ei(), (target) => {
                 if (next === "") {
@@ -1013,22 +1049,118 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
                       }}
                     />
                   </Field>
-                  <Field label="设备 slug（daemon）" id={`gui-env-${ei()}-daemon`} required help="从「设备」页复制">
-                    <Input
-                      id={`gui-env-${ei()}-daemon`}
-                      value={readString(env(), "daemon")}
-                      onInput={(event) => {
-                        const value = event.currentTarget.value;
-                        mutateEnvironment(ei(), (target) =>
-                          setRequiredString(target, "daemon", value),
-                        );
-                      }}
-                    />
+                  <Field
+                    label="设备 slug（daemon）"
+                    id={`gui-env-${ei()}-daemon`}
+                    required
+                    help="从已配对设备中选择；对应 YAML 的 environments[].daemon"
+                  >
+                    <Show
+                      when={
+                        !devicesRes.loading &&
+                        devicesRes.error === undefined &&
+                        devices().length > 0
+                      }
+                      fallback={
+                        <Input
+                          id={`gui-env-${ei()}-daemon`}
+                          value={readString(env(), "daemon")}
+                          placeholder="例如 jin-macbook-pro"
+                          onInput={(event) => {
+                            const value = event.currentTarget.value;
+                            mutateEnvironment(ei(), (target) =>
+                              setRequiredString(target, "daemon", value),
+                            );
+                          }}
+                        />
+                      }
+                    >
+                      <Select
+                        id={`gui-env-${ei()}-daemon`}
+                        value={readString(env(), "daemon")}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          mutateEnvironment(ei(), (target) =>
+                            setRequiredString(target, "daemon", value),
+                          );
+                        }}
+                      >
+                        <option value="">请选择设备</option>
+                        <Show
+                          when={
+                            readString(env(), "daemon") !== "" &&
+                            !devices().some(
+                              (device) => device.slug === readString(env(), "daemon"),
+                            )
+                          }
+                        >
+                          <option value={readString(env(), "daemon")}>
+                            {readString(env(), "daemon")}（当前值，不在设备列表）
+                          </option>
+                        </Show>
+                        <For each={devices()}>
+                          {(device) => (
+                            <option value={device.slug}>
+                              {device.slug} · {device.name}
+                              {device.status !== "active"
+                                ? "（已撤销）"
+                                : device.connected
+                                  ? ""
+                                  : "（离线）"}
+                            </option>
+                          )}
+                        </For>
+                      </Select>
+                    </Show>
+                    <Show when={devicesRes.error !== undefined}>
+                      <span class="field-error">设备列表加载失败，已改为手动输入</span>
+                    </Show>
                   </Field>
-                  <Field label="工作目录（cwd）" id={`gui-env-${ei()}-cwd`} required help="仓库在该设备上的绝对路径">
+                  <Field
+                    label="工作目录（cwd）"
+                    id={`gui-env-${ei()}-cwd`}
+                    required
+                    help="仓库必须已克隆在该设备上，填设备上的绝对路径；可从该设备的 Paseo 已有项目选择，也可手动填写。Hub 不会 clone 仓库"
+                  >
+                    <Show when={projectsLoading()[daemonSlug()] === true}>
+                      <span class="field-help">正在加载该设备的 Paseo 项目…</span>
+                    </Show>
+                    <Show when={projects().length > 0}>
+                      <Select
+                        id={`gui-env-${ei()}-cwd-project`}
+                        ariaLabel="从 Paseo 项目选择工作目录"
+                        value={
+                          projects().some(
+                            (project) => project.rootPath === readString(env(), "cwd"),
+                          )
+                            ? readString(env(), "cwd")
+                            : ""
+                        }
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          if (value === "") return;
+                          mutateEnvironment(ei(), (target) =>
+                            setRequiredString(target, "cwd", value),
+                          );
+                        }}
+                      >
+                        <option value="">
+                          从 Paseo 项目选择（{projects().length}）…
+                        </option>
+                        <For each={projects()}>
+                          {(project) => (
+                            <option value={project.rootPath}>
+                              {project.name} — {project.rootPath}
+                            </option>
+                          )}
+                        </For>
+                      </Select>
+                    </Show>
                     <Input
                       id={`gui-env-${ei()}-cwd`}
+                      class="mono"
                       value={readString(env(), "cwd")}
+                      placeholder="/Users/you/src/repo"
                       onInput={(event) => {
                         const value = event.currentTarget.value;
                         mutateEnvironment(ei(), (target) =>
