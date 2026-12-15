@@ -12,13 +12,17 @@
         lands while the body/hash awaits complete.
      2. Commit (one synchronous transaction):
           - re-read endpoint row: same secret hash (rotation invalidates the
-            staged request -> 401) and still enabled/trigger present;
+            staged request -> 401) and still enabled (trigger presence was
+            checked before the body read and is outside this endpoint model);
           - Idempotency-Key: existing key + same body -> 200 same run, no
             new writes; existing key + different body -> 409 conflict;
           - per-endpoint fixed-window rate limit (LIMIT accepted/window);
             429 above it;
           - otherwise write receipt + pending_work + (endpoint,key)->
-            runId ledger + run in ONE step (Accept is atomic).
+            runId ledger in ONE step (Accept is atomic). The run id is
+            pre-assigned; the concrete trigger_runs row is created later
+            by the ordinary pending-work pipeline. This accept-path model
+            tracks that pre-assigned run as a logical run counter.
      Admin actions: Rotate (secret version 1 -> 2; old secret stops
      working), Disable/Enable, Delete, and NewWindow (fixed-window reset).
 
@@ -143,9 +147,11 @@ CommitRateReject ==
                    acceptedInWindow, acceptedCount, receiptCount, runCount,
                    badUnauthorized, badInactive, badRotated, badKeyReuse>>
 
-(* Accept transaction: ledger check, rate step, insert receipt/pending_work/
-   ledger/run happen in one atomic step. The acceptedInWindow guard caps the
-   broken-rate variant at LIMIT+1 states (enough to violate RateBounded). *)
+(* Accept transaction: ledger check, rate step, and receipt/pending_work/
+   ledger inserts happen in one atomic step. runCount/runFor model the
+   pre-assigned logical run id carried by that ledger row, not the later
+   trigger_runs insert. The acceptedInWindow guard caps the broken-rate
+   variant at LIMIT+1 states (enough to violate RateBounded). *)
 CommitAccept ==
     /\ pending = "staged"
     /\ AuthPass /\ ActivePass /\ FreshPass

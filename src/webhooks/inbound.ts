@@ -617,6 +617,13 @@ export async function handleInboundWebhook(
   // inserts (the DO serializes, and there is no await in here).
   const outcome = ctx.sql.transaction((): AcceptOutcome => {
     const now = ctx.now();
+    // Re-read the endpoint BEFORE the idempotency ledger: a duplicate must
+    // not bypass a rotate/disable/delete that committed while this request
+    // awaited the body or a hash.
+    const current = getEndpointRow(ctx, row.endpoint_id);
+    if (current === undefined || current.enabled !== 1 || current.secret_hash !== row.secret_hash) {
+      return { kind: "gone" };
+    }
     const existing = ctx.sql.one<{ run_id: string; request_hash: string }>(
       "SELECT run_id, request_hash FROM webhook_requests WHERE endpoint_id = ? AND idempotency_key = ?",
       row.endpoint_id,
@@ -626,12 +633,6 @@ export async function handleInboundWebhook(
       return existing.request_hash === requestHash
         ? { kind: "duplicate", runId: existing.run_id }
         : { kind: "key_conflict" };
-    }
-    // Re-read the endpoint: a rotate/disable/delete may have committed
-    // while this request awaited the body or a hash.
-    const current = getEndpointRow(ctx, row.endpoint_id);
-    if (current === undefined || current.enabled !== 1 || current.secret_hash !== row.secret_hash) {
-      return { kind: "gone" };
     }
     const step = stepRateWindow(
       { start: current.rate_window_start, count: current.rate_window_count },

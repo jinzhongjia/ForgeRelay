@@ -441,6 +441,49 @@ describe("inbound webhook request handling", () => {
     expect(new Set(h.runs().map((run) => run.id)).size).toBe(3);
   });
 
+  it("an idempotent replay cannot bypass a rotation committed before accept", async () => {
+    const { h, endpoint, secret } = await setup();
+    const body = JSON.stringify({ prompt: "race replay" });
+    const replayRequest = () =>
+      hookRequest(endpoint.endpointId, {
+        secret,
+        body,
+        headers: { "idempotency-key": "race-key" },
+      });
+    const first = await handleInboundWebhook(h.ctx, replayRequest(), endpoint.endpointId);
+    expect(first.status).toBe(202);
+
+    let served = false;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (served) return;
+        served = true;
+        const rotated = await rotateWebhookSecret(h.ctx, endpoint.endpointId, "tester");
+        if (!rotated.ok) throw new Error(`rotate failed: ${rotated.error}`);
+        controller.enqueue(new TextEncoder().encode(body));
+        controller.close();
+      },
+    });
+    const init = {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "cf-connecting-ip": "203.0.113.5",
+        authorization: `Bearer ${secret}`,
+        "idempotency-key": "race-key",
+      },
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" };
+    const replay = await handleInboundWebhook(
+      h.ctx,
+      new Request(`https://hub.test/webhooks/${endpoint.endpointId}`, init),
+      endpoint.endpointId,
+    );
+    expect(replay.status).toBe(401);
+    expect(h.ctx.fakes.logs.some((entry) => entry.event === "webhook.auth_failed")).toBe(false);
+  });
+
   it("authentication failures are uniformly 401 and leave no receipt", async () => {
     const { h, endpoint, secret } = await setup();
     const unknown = "whk_unknownendpoint00000000";

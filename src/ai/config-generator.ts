@@ -106,7 +106,7 @@ export const CONFIG_SCHEMA_REFERENCE = [
   "triggers[]:",
   "- name: identifier ^[a-z][a-z0-9_-]*$ (unique)",
   "- on: one of github.issue_created, github.pull_request_created, github.pull_request_ready_for_review, github.pull_request_synchronized, github.issue_comment_created, github.pull_request_comment_created, github.issue_label_added, github.pull_request_label_added, webhook.received",
-  "- on: webhook.received is an inbound webhook trigger (POST /webhooks/:endpointId with a per-trigger Bearer secret created in the panel Webhooks page). It needs NO from_users/author_associations allowlist, allows only filters.inputs, and routing.label_prefix is not allowed. The JSON body { prompt?, title?, inputs?, context? } becomes ${{ paseo.prompt }}, ${{ event.title }}, inputs and ${{ paseo.context }}.",
+  "- on: webhook.received is an inbound webhook trigger (POST /webhooks/:endpointId with a per-trigger Bearer secret created in the panel Webhooks page). It needs NO from_users/author_associations allowlist, allows only filters.inputs, and routing.label_prefix, review_dedup, and step.github permissions are not allowed. The JSON body { prompt?, title?, inputs?, context? } becomes ${{ paseo.prompt }}, ${{ event.title }}, inputs and ${{ paseo.context }}.",
   "- max_runtime: duration such as 30s, 10m, 1h, 2h (max 24h)",
   "- filters: optional object with pattern?, contains?, exclude_contains?, label?, labels?, repo?, from_users?, author_associations?, inputs?",
   "  - filters.from_users is a non-empty array of GitHub logins, OR filters.author_associations is a non-empty array of OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, MANNEQUIN, NONE. At least one allowlist is REQUIRED for every github.* trigger.",

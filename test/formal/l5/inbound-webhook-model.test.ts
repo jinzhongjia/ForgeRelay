@@ -28,13 +28,13 @@ import {
 //   - Secrets: every created/rotated plaintext secret stays out of the
 //     entire database dump, audit log and ctx.log (only the verifier hash
 //     is stored).
-// Deterministic: fixed seed, 100 runs, <= 16 commands each. Per-step unique
+// Deterministic: fixed seed, 1,000 runs, <= 16 commands each. Per-step unique
 // client IPs keep the pre-auth per-IP limit out of the way; <= 16 accepts
 // stay below the endpoint window limit (60), asserted separately.
 // Checker mirrors formal/tla/InboundWebhook.tla flag structure.
 
 const SEED = 202_612_17;
-const NUM_RUNS = 100;
+const NUM_RUNS = 1_000;
 const MAX_COMMANDS = 16;
 
 const HOOK_YAML = stringify({

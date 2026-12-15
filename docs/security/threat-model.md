@@ -9,14 +9,16 @@ Paseo Hub behavior and the design disagree, the design wins (AGENTS.md rule 8).
 Layers referenced below, per property:
 
 - **L2** — TLA+ state-machine models checked with TLC: `formal/tla/Auth.tla`,
-  `formal/tla/Dispatch.tla`, run by `scripts/formal/tlc.sh`.
+  `formal/tla/Dispatch.tla`, `formal/tla/InboundWebhook.tla`, run by
+  `scripts/formal/tlc.sh`.
 - **L3** — ProVerif protocol models (Dolev–Yao attacker):
-  `formal/proverif/` (webhook HMAC, daemon enrollment/credential auth,
-  completion-token binding, login/MFA/session fixation, API-key auth/scope).
+  `formal/proverif/` (GitHub webhook HMAC, inbound-webhook Bearer auth,
+  daemon enrollment/credential auth, completion-token binding,
+  login/MFA/session fixation, API-key auth/scope).
 - **L4** — Exhaustive checks on the real code (`test/formal/`): authorization
   table over every registered route × principal × CSRF variant, schema
   data-exposure allowlist, secret-canary sweep over endpoints/logs/audit.
-- **L5** — Model-based tests (`test/formal/model-based/`, fast-check):
+- **L5** — Model-based tests (`test/formal/l5/`, fast-check):
   random operation sequences against the real auth/dispatcher code
   (including simulated eviction/reconnect/crashes) asserting the L2
   invariants after every step.
@@ -28,10 +30,12 @@ must prove, not that it already has.
 
 ## 1. System in one paragraph
 
-A stateless Cloudflare Worker verifies GitHub webhooks (HMAC) and panel
-requests, then calls the single `HubDO` Durable Object, which owns all
+A stateless Cloudflare Worker verifies GitHub webhooks (HMAC), inbound
+webhook trigger requests (per-endpoint Bearer secret), and panel requests,
+then calls the single `HubDO` Durable Object, which owns all
 state in SQLite (receipts, runs, routing decisions, executions, persisted
-pending RPCs, daemon registry, token leases, config revisions, audit log)
+pending RPCs, daemon registry, token leases, config revisions, webhook
+endpoint/idempotency tables, audit log)
 and all timers via one Alarm (plus a 10-minute Cron reconcile fallback).
 Owner devices run an unmodified Paseo daemon that dials out over a
 hibernatable WebSocket (Bearer credential, generation-fenced session,
@@ -39,7 +43,8 @@ persisted `pending_rpcs`). The single owner (`jinzhongjia`) uses the panel
 with password + mandatory TOTP sessions; scripts use scoped, expiring,
 revocable API keys for the read-only debug export only. Agents on daemons
 finish via an MCP endpoint authenticated by a per-execution completion
-token, and hold a scoped GitHub App installation token under a lease.
+token; GitHub-triggered agents may also hold a scoped GitHub App
+installation token under a lease, while `webhook.received` runs never mint one.
 
 ## 2. Assets
 
@@ -49,6 +54,7 @@ token, and hold a scoped GitHub App installation token under a lease.
 | TOTP secret, recovery codes | Second factor / account recovery | TOTP secret AES-GCM(pepper-derived); codes only as HMAC(pepper), shown once |
 | Session & MFA-challenge tokens | Authenticated principal | 32 random bytes, only SHA-256 stored; `__Host-` Secure HttpOnly SameSite=Strict cookies |
 | API keys (`frk_…`) | Debug-read principal | Only HMAC(pepper) stored; prefix is display-only; shown once |
+| Inbound webhook endpoint secrets (`frwh_…`) | Capability to launch one configured trigger | 32 random bytes; only HMAC-SHA256(pepper, domain + secret) stored; plaintext shown exactly once on create/rotate |
 | `SETUP_TOKEN`, `PEPPER`, webhook secret, completion secret, GitHub App private key | Root secrets | Cloudflare secrets only, never in DO SQLite, config, logs, or responses |
 | Daemon credentials, enrollment tokens | Device identity | Only HMAC-SHA256(pepper, credential) verifiers stored; enrollment tokens 10-min, single-use, verifier-only |
 | GitHub installation tokens | Repo write access as the App | Scoped to trigger repo × declared permissions, ≤1 h, AES-GCM encrypted in leases, revoked at terminal |
@@ -87,6 +93,12 @@ token, and hold a scoped GitHub App installation token under a lease.
 - **TB9 Operator ↔ Cloudflare secrets.** `SETUP_TOKEN`/`PEPPER`/webhook
   and completion secrets, GitHub App key. Compromise here is out of scope
   (§5); presence/absence of `SETUP_TOKEN` is itself security-relevant (S14).
+- **TB10 External caller → Worker (`POST /webhooks/:endpointId`).** Anyone
+  can send arbitrary bytes; only a request carrying the endpoint's current
+  Bearer secret may enter the accept transaction. Even after authentication,
+  prompt/title/inputs/context are attacker-controlled input to the configured
+  trigger; the secret authorizes launch, it is not evidence that the content
+  is benign or GitHub-authored.
 
 ## 4. Attacker capabilities
 
@@ -126,6 +138,12 @@ token, and hold a scoped GitHub App installation token under a lease.
   to issue requests (forms, fetches) but cannot read responses or set
   cookies for the hub origin. Must not be able to mutate state without
   the CSRF header/Origin (S22) or fixate a session (S15).
+- **C9 Holder of a leaked inbound endpoint secret.** Can invoke only that
+  endpoint's currently configured trigger, within its body/rate limits,
+  until the endpoint is disabled, deleted, or rotated. The secret is not a
+  panel, session, API-key, daemon, or GitHub credential and must never mint
+  a GitHub installation token; containment is per-trigger scope, endpoint
+  limits, and rotation/deletion.
 
 Out of scope: Cloudflare account compromise, owner GitHub account theft,
 a fully compromised owner device *outside* its daemon protocol role
@@ -190,6 +208,10 @@ a fully compromised owner device *outside* its daemon protocol role
 | S26 | **Daemon enrollment & credential authentication.** Enrollment consumes a single-use, 10-min, verifier-only token bound to the panel-approved permission set; the issued credential is 32 random bytes stored only as HMAC(pepper); thereafter WS/PATCH/DELETE authenticate by verifier comparison, and permission changes by the daemon itself cannot grant `hub.execute`. | L3 primary; L5; L4 (enrollment endpoint checks) |
 | S27 | **Config integrity and version pinning.** A run forever uses the config revision and routing decision captured at acceptance (later edits, rollbacks, or simulator runs do not affect it); saves carry `base_version` (stale writers rejected), compile rejects empty allowlists, non-candidate routing, and permissions beyond the App installation. | L4 (compile/store checks); L5; L2 assumes fixed declared allowlist |
 | S28 | **Bounded abuse surface.** Webhook bodies, enroll/login/MFA/setup/debug rates, RPC/process retry counts (process drops after capped backoff attempts), and dispatch concurrency are all bounded so C1/C6 floods cannot starve the single DO or grow state without limit. | L4 (limits exist on every public route); L5 (retry caps); L2 (finite retry/send bounds) |
+| S-WH-1 | **Inbound endpoint Bearer authentication and rotation.** Only the current Bearer secret of an existing, enabled webhook endpoint may enter the accept path; unknown endpoint, missing/malformed secret, and wrong secret have one uniform 401 shape, while disabled/deleted endpoints never accept new work. A rotate/disable/delete that commits before the accepting transaction is re-checked inside that transaction and wins even over an already-authenticated in-flight request or idempotent replay. | L2 `UnauthorizedNeverAccepted`, `InactiveEndpointNeverAccepts`, `RotatedSecretNeverAccepted`; L3 `inbound-webhook.pv`; L4/L5 |
+| S-WH-2 | **Webhook-secret secrecy at rest and in panel flows.** Endpoint secrets are 32 random bytes, are returned only in the create/rotate response, and are stored only as `HMAC-SHA256(pepper, domain + secret)`; plaintext and stored verifiers never appear in logs, audit rows, panel lists, or debug exports, and a database verifier cannot itself be replayed as the Bearer secret. | L3 primary (secrecy and verifier-as-credential broken model); L4 (canary/exposure); L5 |
+| S-WH-3 | **Inbound idempotency and atomic accept.** For each `(endpoint, Idempotency-Key)` at most one run id exists: same-body replay returns that run without another receipt/pending-work row, different-body reuse is rejected, and the receipt, pending work, ledger row, and pre-assigned run id are written in one DO transaction. Requests without a caller key always receive a fresh automatic key. | L2 `LedgerAtMostOneRunPerKey`, `KeyReuseRejected`, `AcceptIsAtomic`; L4/L5 |
+| S-WH-4 | **Inbound abuse and privilege confinement.** Bodies are bounded at 64 KiB, pre-auth requests are IP-limited, accepted requests are endpoint-limited, and compile rejects GitHub-only filters/review dedup/label routing and every `step.github` permission on `webhook.received`; webhook runs therefore carry `installation_id = 0`, mint no installation token, and cannot gain GitHub authority merely because the endpoint secret is valid. | L2 `RateBounded`; L4 (compile/authorization/exposure checks); L5 |
 
 ## 7. Safety / liveness properties (L)
 
