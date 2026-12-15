@@ -20,11 +20,14 @@
   "ai": {
     "binding": "AI"
   },
+  "routes": [
+    { "pattern": "paseo-forge-relay.nvimer.org", "custom_domain": true }
+  ],
   "triggers": {
     "crons": ["*/10 * * * *"]
   },
   "vars": {
-    "PUBLIC_URL": "https://forge-relay.example.com",
+    "PUBLIC_URL": "https://paseo-forge-relay.nvimer.org",
     "ACCESS_TEAM_DOMAIN": "example.cloudflareaccess.com",
     "ACCESS_AUD": "placeholder-access-aud",
     "AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
