@@ -89,6 +89,7 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/configs/starter": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/configs/validate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/configs/save": { access: "session", methods: ["POST"], allow: [400] },
+  "/panel/api/configs/generate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/configs/:projectId": { access: "session", methods: ["GET"], allow: [404] },
   "/panel/api/configs/:projectId/activate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/configs/:projectId/export": { access: "session", methods: ["GET"], allow: [404] },

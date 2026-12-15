@@ -9,6 +9,8 @@ import type {
   ConfigActivateResponse,
   ConfigDetailResponse,
   ConfigDiffResponse,
+  ConfigGenerateRequest,
+  ConfigGenerateResponse,
   ConfigListResponse,
   ConfigSaveConflictResponse,
   ConfigSaveRequest,
@@ -389,6 +391,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       const body: ConfigValidateRequest = { yaml };
       return post("/configs/validate", body);
     },
+    generateConfig: (body: ConfigGenerateRequest): Promise<ConfigGenerateResponse> =>
+      post("/configs/generate", body),
     saveConfig: (body: ConfigSaveRequest): Promise<ConfigSaveResponse> => post("/configs/save", body),
     activateConfig: (projectId: string, version: number): Promise<ConfigActivateResponse> => {
       const body: ConfigActivateRequest = { version };

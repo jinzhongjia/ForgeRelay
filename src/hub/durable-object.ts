@@ -9,6 +9,7 @@ import { runDue, nextAlarmAt } from "./scheduler";
 import { simulate } from "./simulate";
 import { createGitHubClient } from "../github/client";
 import { createWorkersAiClassifier, type WorkersAiLike } from "../ai/classifier";
+import { generateConfigWithWorkersAi } from "../ai/config-generator";
 import {
   authenticateDaemon,
   createEnrollmentToken,
@@ -585,6 +586,16 @@ export class HubDO extends DurableObject<Env> {
       setRepositoryEnabled: async (installationId, repositoryId, enabled, actor) => {
         setGithubRepositoryEnabled(hub, installationId, repositoryId, enabled, actor);
       },
+      generateConfig: (input) =>
+        generateConfigWithWorkersAi({
+          ai:
+            env.AI !== undefined && env.AI !== null
+              ? (env.AI as unknown as WorkersAiLike)
+              : null,
+          primaryModel: env.CONFIG_AI_MODEL,
+          fallbackModel: env.AI_MODEL,
+          ...input,
+        }),
     };
     const isSet = (value: string | undefined): boolean => value !== undefined && value !== "";
     return {

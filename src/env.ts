@@ -14,6 +14,8 @@ export interface Env {
   ASSETS: Fetcher;
   PUBLIC_URL: string;
   AI_MODEL: string;
+  /** Optional model override for AI config generation (default: DeepSeek V4.1 Flash). */
+  CONFIG_AI_MODEL?: string;
   GITHUB_API_BASE?: string;
   // Secrets (`wrangler secret put`, or .dev.vars locally).
   WEBHOOK_SECRET: string;

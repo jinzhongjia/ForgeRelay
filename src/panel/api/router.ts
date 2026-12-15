@@ -55,6 +55,7 @@ import {
   handleActivateConfig,
   handleConfigDiff,
   handleExportConfig,
+  handleGenerateConfig,
   handleGetConfig,
   handleGetRevision,
   handleListConfigs,
@@ -362,6 +363,10 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a === "save" && rest.length === 2) {
         assertMethod(request, "POST");
         return handleSaveConfig(ac, await mutationBody());
+      }
+      if (a === "generate" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleGenerateConfig(ac, await mutationBody());
       }
       if (a !== undefined && rest.length === 2) {
         assertMethod(request, "GET");

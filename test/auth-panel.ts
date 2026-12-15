@@ -55,6 +55,9 @@ export function makeStubServices(ctx: TestContext): StubServices {
       return { ok: true, installations: 0, repositories: 0 };
     },
     async setRepositoryEnabled() {},
+    async generateConfig() {
+      return { ok: false, error: "config AI unavailable in stub", attempts: 0 };
+    },
   };
   return services;
 }

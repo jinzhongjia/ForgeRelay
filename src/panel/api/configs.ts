@@ -23,13 +23,19 @@ import {
   attemptConfigSave,
   getActiveYaml,
   knownActiveDaemonSlugs,
+  listDaemonRows,
   projectUpdatedAt,
 } from "./queries";
 import { panelSecurityHeaders } from "../security-headers";
+import { audit } from "../../hub/audit";
+import { checkRateLimit } from "../../auth/ratelimit";
+import { rateLimitedError } from "./auth";
+import { MAX_CONFIG_DESCRIPTION_CHARS } from "../../ai/config-generator";
 import type {
   ConfigActivateRequest,
   ConfigDetailResponse,
   ConfigDiffResponse,
+  ConfigGenerateResponse,
   ConfigListResponse,
   ConfigSaveConflictResponse,
   ConfigValidateResponse,
@@ -57,6 +63,18 @@ const saveSchema = z.strictObject({
 const activateSchema = z.strictObject({
   version: z.number().int().min(0),
 });
+
+const generateSchema = z.strictObject({
+  description: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_CONFIG_DESCRIPTION_CHARS),
+  currentYaml: z.string().max(YAML_MAX).optional(),
+  projectId: z.string().min(1).max(200).optional(),
+});
+
+const CONFIG_GENERATE_RATE_LIMIT_PER_MIN = 5;
 
 function parseVersionSegment(segment: string): number {
   const parsed = Number(segment);
@@ -172,6 +190,102 @@ export function handleValidateConfig(ac: PanelApiContext, rawBody: unknown): Res
     ...githubPermissionWarnings(ac.ctx.sql, compiled.config),
   ];
   const body: ConfigValidateResponse = { ok: true, errors: [], warnings };
+  return jsonResponse(body);
+}
+
+export async function handleGenerateConfig(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
+  const input = parseWith(generateSchema, rawBody);
+  const rate = checkRateLimit(
+    ac.ctx.sql,
+    `config-ai:${ac.principal.kind === "session" ? ac.principal.accountId : "anonymous"}`,
+    CONFIG_GENERATE_RATE_LIMIT_PER_MIN,
+    60_000,
+    ac.ctx.now(),
+  );
+  if (rate.limited) throw rateLimitedError(rate.retryAfterSeconds);
+
+  let projectId: string | undefined;
+  let repo: string | undefined;
+  let currentYaml = input.currentYaml ?? "";
+  if (input.projectId !== undefined) {
+    const project = getProject(ac.ctx.sql, input.projectId);
+    if (project === undefined) throw notFound("config project not found");
+    projectId = project.id;
+    repo = project.repo;
+    if (input.currentYaml === undefined || input.currentYaml.trim() === "") {
+      currentYaml = getActiveYaml(ac.ctx.sql, project)?.yaml ?? "";
+    }
+  }
+  const daemons = listDaemonRows(ac.ctx.sql)
+    .filter((daemon) => daemon.status === "active")
+    .map((daemon) => ({
+      slug: daemon.slug,
+      name: daemon.name,
+      hostname: daemon.hostname,
+      platform: daemon.platform,
+      status: daemon.status,
+      connected: daemon.connected === 1,
+    }));
+
+  const result = await ac.services.generateConfig({
+    description: input.description,
+    currentYaml,
+    ...(repo !== undefined ? { repo } : {}),
+    daemons,
+  });
+  const target = projectId ?? repo ?? "config";
+  if (!result.ok) {
+    audit(ac.ctx, ac.username, "config.ai_generate", target, {
+      ok: false,
+      error: result.error,
+      attempts: result.attempts,
+      issueCount: result.issues?.length ?? 0,
+    });
+    throw new ApiError(502, "config_generation_failed", result.error, {
+      issues: result.issues ?? [],
+      attempts: result.attempts,
+    });
+  }
+
+  // Defense in depth: the generator already compiled the YAML, but the
+  // handler never trusts a service result without the same validation the
+  // save path uses.
+  const compiled = compileConfig(result.yaml);
+  if (!compiled.ok) {
+    audit(ac.ctx, ac.username, "config.ai_generate", target, {
+      ok: false,
+      error: "AI generated invalid config",
+      attempts: result.attempts,
+      issueCount: compiled.errors.length,
+    });
+    throw new ApiError(502, "config_generation_failed", "AI generated invalid config", {
+      issues: compiled.errors,
+      attempts: result.attempts,
+    });
+  }
+  const warnings = [
+    ...compiled.warnings,
+    ...daemonSlugWarnings(compiled.config, knownActiveDaemonSlugs(ac.ctx.sql)),
+    ...githubPermissionWarnings(ac.ctx.sql, compiled.config),
+  ];
+  audit(ac.ctx, ac.username, "config.ai_generate", target, {
+    ok: true,
+    model: result.model,
+    attempts: result.attempts,
+    ...(projectId !== undefined ? { projectId } : {}),
+  });
+  const body: ConfigGenerateResponse = {
+    ok: true,
+    yaml: result.yaml,
+    explanation: result.explanation,
+    model: result.model,
+    attempts: result.attempts,
+    warnings,
+    diff: diffLines(currentYaml, result.yaml),
+  };
   return jsonResponse(body);
 }
 

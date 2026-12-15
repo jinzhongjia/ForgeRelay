@@ -1,4 +1,8 @@
 import type { HubContext } from "../hub/context";
+import type {
+  ConfigGenerationInput,
+  ConfigGenerationResult,
+} from "../ai/config-generator";
 
 // Panel <-> hub/daemon boundary (task T6a). T4 (src/hub/) and T5
 // (src/daemons/ + src/executions/) run in parallel and do not exist yet, so
@@ -48,6 +52,8 @@ export interface PanelServices {
     enabled: boolean,
     actor: string,
   ): Promise<void>;
+  /** Generate a draft config with Workers AI (never saves it). */
+  generateConfig(input: ConfigGenerationInput): Promise<ConfigGenerationResult>;
 }
 
 /** Minimal fetch shape kept for PanelDeps compatibility (no current use). */

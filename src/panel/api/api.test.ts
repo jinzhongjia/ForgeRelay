@@ -84,9 +84,11 @@ interface FakeServices extends PanelServices {
     syncGitHub: number;
     syncResult: { ok: boolean; installations: number; repositories: number; error?: string };
     setRepositoryEnabled: Array<[number, number, boolean, string]>;
+    generateConfig: Array<Parameters<PanelServices["generateConfig"]>[0]>;
   };
   connectedIds: Set<string>;
   simulateResult: unknown;
+  generateConfigResult: Awaited<ReturnType<PanelServices["generateConfig"]>>;
 }
 
 function makeFakeServices(ctx: TestContext): FakeServices {
@@ -103,12 +105,20 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     syncGitHub: 0,
     syncResult: { ok: true, installations: 2, repositories: 3 },
     setRepositoryEnabled: [],
+    generateConfig: [],
   };
   const connectedIds = new Set<string>();
   const fake: FakeServices = {
     calls,
     connectedIds,
     simulateResult: { matched: true, perTrigger: [{ name: "fix", matched: true, reason: "pattern ok" }] },
+    generateConfigResult: {
+      ok: true,
+      yaml: yamlWithPrompt("generated prompt"),
+      explanation: "added a trigger",
+      model: "test-config-model",
+      attempts: 1,
+    },
     async createEnrollmentToken(options?: { permissions?: string[] }) {
       calls.enrollPermissions.push(options?.permissions);
       return { token: "enroll-token-123", expiresAt: ctx.now() + 600_000 };
@@ -172,6 +182,10 @@ function makeFakeServices(ctx: TestContext): FakeServices {
         repositoryId,
         enabled,
       });
+    },
+    async generateConfig(input) {
+      calls.generateConfig.push(input);
+      return fake.generateConfigResult;
     },
   };
   return fake;
@@ -912,6 +926,118 @@ describe("panel API: configs", () => {
     expect(badSaveBody.error.code).toBe("validation_failed");
     expect(badSaveBody.error.details.errors[0].path).toEqual(["triggers", 0, "filters"]);
     expect(listProjects(ctx.sql)).toHaveLength(1);
+  });
+
+  it("generate calls the AI service with context, returns a draft diff and never saves", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    seedDaemon(ctx, { slug: "linux-box", name: "Linux Box" });
+    const { projectId } = seedProject(ctx, "version one prompt");
+
+    const res = await api(
+      postJson("/panel/api/configs/generate", {
+        description: "改一下 prompt",
+        currentYaml: yamlWithPrompt("edited baseline prompt"),
+        projectId,
+      }),
+      deps,
+    );
+    expect(res.status).toBe(200);
+    expectSecurityHeaders(res);
+    const body = await jsonBody(res);
+    expect(body).toMatchObject({
+      ok: true,
+      explanation: "added a trigger",
+      model: "test-config-model",
+      attempts: 1,
+    });
+    expect(body.yaml).toContain("generated prompt");
+    expect(body.warnings).toEqual(expect.any(Array));
+    expect(body.diff.some((line: any) => line.op === "-" && line.line.includes("edited baseline prompt"))).toBe(true);
+    expect(body.diff.some((line: any) => line.op === "+" && line.line.includes("generated prompt"))).toBe(true);
+
+    expect(services.calls.generateConfig).toHaveLength(1);
+    const input = services.calls.generateConfig[0]!;
+    expect(input.description).toBe("改一下 prompt");
+    expect(input.repo).toBe("owner/repo");
+    expect(input.currentYaml).toContain("edited baseline prompt");
+    expect(input.daemons).toEqual([
+      expect.objectContaining({ slug: "linux-box", name: "Linux Box", connected: true }),
+    ]);
+    expect("credential_verifier" in (input.daemons?.[0] as object)).toBe(false);
+
+    // No config revision is written by generation.
+    expect(getActiveConfig(ctx.sql, projectId)?.version).toBe(1);
+
+    const row = auditRows(ctx).find((entry) => entry.action === "config.ai_generate");
+    expect(row).toMatchObject({ actor: USERNAME, action: "config.ai_generate", target: projectId });
+    expect(row?.detail).toContain("test-config-model");
+    expect(row?.detail).not.toContain("改一下 prompt");
+    expect(row?.detail).not.toContain("generated prompt");
+  });
+
+  it("generate uses the active YAML when currentYaml is omitted and rejects unknown projects", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const { projectId } = seedProject(ctx, "active baseline prompt");
+
+    const res = await api(
+      postJson("/panel/api/configs/generate", { description: "tweak", projectId }),
+      deps,
+    );
+    expect(res.status).toBe(200);
+    expect(services.calls.generateConfig[0]?.currentYaml).toContain("active baseline prompt");
+
+    const missing = await api(
+      postJson("/panel/api/configs/generate", { description: "tweak", projectId: "no-such-project" }),
+      deps,
+    );
+    expect(missing.status).toBe(404);
+    expect(services.calls.generateConfig).toHaveLength(1);
+  });
+
+  it("generate validates input, surfaces service failures, and rate-limits per account", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+
+    const empty = await api(postJson("/panel/api/configs/generate", { description: "   " }), deps);
+    expect(empty.status).toBe(400);
+    expect(services.calls.generateConfig).toHaveLength(0);
+
+    services.generateConfigResult = {
+      ok: false,
+      error: "AI generated invalid config",
+      attempts: 2,
+      issues: [{ path: ["triggers", 0, "filters"], message: "allowlist required" }],
+    };
+    const failed = await api(
+      postJson("/panel/api/configs/generate", { description: "make a trigger" }),
+      deps,
+    );
+    expect(failed.status).toBe(502);
+    const failedBody = await jsonBody(failed);
+    expect(failedBody.error.code).toBe("config_generation_failed");
+    expect(failedBody.error.details.issues[0].message).toBe("allowlist required");
+    expect(auditRows(ctx).some((row) => row.action === "config.ai_generate" && row.detail?.includes('"ok":false'))).toBe(true);
+
+    services.generateConfigResult = {
+      ok: true,
+      yaml: yamlWithPrompt("generated prompt"),
+      explanation: "ok",
+      model: "test-config-model",
+      attempts: 1,
+    };
+    for (let i = 0; i < 4; i += 1) {
+      const res = await api(postJson("/panel/api/configs/generate", { description: `req ${i}` }), deps);
+      expect(res.status).toBe(200);
+    }
+    // 1 failed + 4 successful calls already used the 5/min account bucket.
+    const limited = await api(postJson("/panel/api/configs/generate", { description: "one too many" }), deps);
+    expect(limited.status).toBe(429);
+    expect((await jsonBody(limited)).error.code).toBe("rate_limited");
   });
 
   it("stale baseVersion save returns 409 with the conflict diff and saves nothing", async () => {

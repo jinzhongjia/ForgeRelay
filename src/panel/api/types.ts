@@ -584,6 +584,24 @@ export interface ConfigStarterResponse {
   yaml: string;
 }
 
+export interface ConfigGenerateRequest {
+  description: string;
+  /** Current editor YAML, used as the baseline/reference for generation. */
+  currentYaml?: string;
+  /** Existing project id (resolves repo and falls back to its active YAML). */
+  projectId?: string;
+}
+
+export interface ConfigGenerateResponse {
+  ok: true;
+  yaml: string;
+  explanation: string;
+  model: string;
+  attempts: number;
+  warnings: ConfigIssue[];
+  diff: DiffLine[];
+}
+
 // --- Simulator -------------------------------------------------------------------
 
 export interface SimulateRequest {

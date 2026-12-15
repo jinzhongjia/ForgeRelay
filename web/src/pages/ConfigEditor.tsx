@@ -11,11 +11,12 @@ import {
   Switch,
 } from "solid-js";
 import { A, useNavigate, useParams } from "@solidjs/router";
-import { Download, Upload } from "lucide-solid";
+import { Download, Sparkles, Upload } from "lucide-solid";
 import { api, ApiError, configExportUrl, conflictFromError } from "../api/client";
 import type {
   ConfigConflict,
   ConfigDetailResponse,
+  ConfigGenerateResponse,
   ConfigIssue,
 } from "../../../src/panel/api/types";
 import {
@@ -123,6 +124,12 @@ function EditorForm(props: EditorFormProps) {
   const importPreview = createMemo(() =>
     importFile() !== null ? importFileText() : importText(),
   );
+  const [aiOpen, setAiOpen] = createSignal(false);
+  const [aiDescription, setAiDescription] = createSignal("");
+  const [aiResult, setAiResult] = createSignal<ConfigGenerateResponse | null>(null);
+  const [aiError, setAiError] = createSignal<string | null>(null);
+  const [aiIssues, setAiIssues] = createSignal<ConfigIssue[]>([]);
+  const [aiBusy, setAiBusy] = createSignal(false);
 
   let textareaEl: HTMLTextAreaElement | undefined;
 
@@ -278,6 +285,71 @@ function EditorForm(props: EditorFormProps) {
     void doSave(yaml());
   };
 
+  const openAiDialog = () => {
+    setAiResult(null);
+    setAiError(null);
+    setAiIssues([]);
+    setAiOpen(true);
+  };
+
+  const aiIssuesFromError = (error: unknown): ConfigIssue[] => {
+    if (!(error instanceof ApiError)) return [];
+    const details = error.details;
+    if (details === null || typeof details !== "object" || !("issues" in details)) return [];
+    const raw = (details as { issues?: unknown }).issues;
+    if (!Array.isArray(raw)) return [];
+    const issues: ConfigIssue[] = [];
+    for (const item of raw) {
+      if (item === null || typeof item !== "object") continue;
+      const record = item as { path?: unknown; message?: unknown };
+      if (!Array.isArray(record.path) || typeof record.message !== "string") continue;
+      issues.push({
+        path: record.path.map((part) =>
+          typeof part === "number" || typeof part === "string" ? part : String(part),
+        ),
+        message: record.message,
+      });
+    }
+    return issues;
+  };
+
+  const generateWithAi = async () => {
+    const description = aiDescription().trim();
+    if (description === "") {
+      toast.error("请先描述你想要的配置");
+      return;
+    }
+    setAiBusy(true);
+    setAiError(null);
+    setAiIssues([]);
+    setAiResult(null);
+    try {
+      const result = await api.generateConfig({
+        description,
+        currentYaml: yaml(),
+        ...(props.projectId !== undefined ? { projectId: props.projectId } : {}),
+      });
+      setAiResult(result);
+    } catch (error) {
+      setAiIssues(aiIssuesFromError(error));
+      setAiError(errorMessage(error, "AI 生成失败，请稍后重试"));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const applyAiResult = () => {
+    const result = aiResult();
+    if (result === null) return;
+    setYaml(result.yaml);
+    setMode("yaml");
+    setErrors([]);
+    setWarnings(result.warnings);
+    setConflict(null);
+    setAiOpen(false);
+    toast.success("AI 生成的配置已载入编辑器，请检查后保存。");
+  };
+
   const readImport = async (): Promise<string | null> => {
     const file = importFile();
     if (file !== null) {
@@ -409,6 +481,14 @@ function EditorForm(props: EditorFormProps) {
       <p class="inline-flex">
         <Button
           variant="secondary"
+          disabled={busy() !== null}
+          onClick={openAiDialog}
+        >
+          <Sparkles size={16} />
+          AI 生成
+        </Button>
+        <Button
+          variant="secondary"
           loading={busy() === "validate"}
           disabled={busy() !== null}
           onClick={() => void doValidate()}
@@ -419,6 +499,106 @@ function EditorForm(props: EditorFormProps) {
           保存为新版本
         </Button>
       </p>
+
+      <Dialog
+        open={aiOpen()}
+        title="AI 生成配置"
+        description="描述你想要的配置，由 Workers AI 生成 YAML 草稿。生成内容只载入编辑器，不会自动保存。"
+        wide
+        onClose={() => {
+          if (!aiBusy()) setAiOpen(false);
+        }}
+        footer={
+          <>
+            <Button variant="ghost" disabled={aiBusy()} onClick={() => setAiOpen(false)}>
+              关闭
+            </Button>
+            <Button
+              variant="secondary"
+              loading={aiBusy()}
+              disabled={aiBusy()}
+              onClick={() => void generateWithAi()}
+            >
+              {aiResult() === null ? "生成配置" : "重新生成"}
+            </Button>
+            <Button disabled={aiBusy() || aiResult() === null} onClick={applyAiResult}>
+              载入到编辑器
+            </Button>
+          </>
+        }
+      >
+        <Field
+          label="配置需求"
+          id="ai-config-description"
+          help="用自然语言说明触发条件、仓库、设备、prompt、权限等需求。当前编辑器内容会作为参考发送给模型。"
+        >
+          <Textarea
+            id="ai-config-description"
+            rows={5}
+            value={aiDescription()}
+            placeholder="例如：监听 issue 评论中的 /ask，只允许 jinzhongjia，交给 jin-macbook-pro 上的 claude 只读回答，并在 Paseo 侧边栏隐藏该任务"
+            onInput={(event) => setAiDescription(event.currentTarget.value)}
+          />
+        </Field>
+        <Show when={aiError()}>
+          <p class="banner banner-error" role="alert">
+            {aiError()}
+          </p>
+        </Show>
+        <Show when={aiIssues().length > 0}>
+          <div class="issue-list issue-list-error" role="alert">
+            <strong>生成结果的校验问题</strong>
+            <ul>
+              <For each={aiIssues()}>
+                {(issue) => (
+                  <li>
+                    <code>{issuePathText(issue.path)}</code>：{issue.message}
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
+        </Show>
+        <Show when={aiResult()}>
+          {(result) => (
+            <div class="stack">
+              <p class="muted">
+                模型：{result().model}（第 {result().attempts} 次尝试）
+              </p>
+              <Show when={result().explanation.trim() !== ""}>
+                <p>{result().explanation}</p>
+              </Show>
+              <Show when={result().warnings.length > 0}>
+                <div class="issue-list issue-list-warning">
+                  <strong>警告</strong>
+                  <ul>
+                    <For each={result().warnings}>
+                      {(issue) => (
+                        <li>
+                          <code>{issuePathText(issue.path)}</code>：{issue.message}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </div>
+              </Show>
+              <section class="stack" aria-label="AI 生成差异">
+                <h3 class="section-title">与当前编辑内容的差异</h3>
+                <DiffLines lines={result().diff} />
+              </section>
+              <details class="raw-json">
+                <summary>查看生成 YAML 原文</summary>
+                <CodeBlock
+                  code={result().yaml.replace(/\s+$/, "")}
+                  title="AI 生成的 YAML"
+                  lang="yaml"
+                  wrap
+                />
+              </details>
+            </div>
+          )}
+        </Show>
+      </Dialog>
 
       <Dialog
         open={props.importOpen()}
