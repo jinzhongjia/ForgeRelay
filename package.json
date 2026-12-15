@@ -6,6 +6,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && pnpm web:typecheck",
     "test": "vitest run && pnpm web:test",
+    "test:formal": "vitest run test/formal",
     "web:dev": "vite --config web/vite.config.ts",
     "web:build": "vite build --config web/vite.config.ts",
     "web:typecheck": "tsc -p web/tsconfig.json",
@@ -32,6 +33,7 @@
     "@cloudflare/workers-types": "^5.20261210.1",
     "@solidjs/testing-library": "0.8.10",
     "@types/node": "^26.6.12",
+    "fast-check": "4.11.0",
     "jsdom": "31.3.0",
     "typescript": "^7.0.2",
     "vite": "8.4.2",
