@@ -29,6 +29,7 @@ import {
   RelativeTime,
   StatusPill,
   Table,
+  Tabs,
   Textarea,
   useToast,
   YamlEditor,
@@ -36,6 +37,8 @@ import {
 } from "../ui";
 import { buttonClass } from "../ui/Button";
 import { errorMessage, issuePathText, seg, usePageTitle } from "./format";
+import { ConfigGuiForm } from "./ConfigGuiForm";
+import { formatGuiConfig, parseGuiConfig, type JsonRecord } from "../config/gui";
 
 function DiffLines(props: { lines: readonly { op: " " | "+" | "-"; line: string }[] }) {
   return (
@@ -97,6 +100,14 @@ function EditorForm(props: EditorFormProps) {
   const toast = useToast();
   const navigate = useNavigate();
   const [yaml, setYaml] = createSignal(props.initialYaml);
+  const [mode, setMode] = createSignal<"form" | "yaml">(
+    parseGuiConfig(props.initialYaml).ok ? "form" : "yaml",
+  );
+  const formDoc = createMemo<JsonRecord | null>(() => {
+    if (mode() !== "form") return null;
+    const parsed = parseGuiConfig(yaml());
+    return parsed.ok ? parsed.doc : null;
+  });
   const [note, setNote] = createSignal("");
   const [baseVersion, setBaseVersion] = createSignal<number | null>(props.baseVersion);
   const [errors, setErrors] = createSignal<ConfigIssue[]>([]);
@@ -116,7 +127,7 @@ function EditorForm(props: EditorFormProps) {
   let textareaEl: HTMLTextAreaElement | undefined;
 
   /** Best-effort jump: find the issue path's last segment in the text and select it. */
-  const focusIssue = (issue: ConfigIssue) => {
+  const focusIssueInYaml = (issue: ConfigIssue) => {
     const ta = textareaEl;
     if (ta === undefined) return;
     const segments = issue.path.map((segment) => String(segment));
@@ -141,6 +152,37 @@ function EditorForm(props: EditorFormProps) {
       }
     }
     ta.setSelectionRange(0, 0);
+  };
+
+  const focusIssue = (issue: ConfigIssue) => {
+    if (mode() === "yaml") {
+      focusIssueInYaml(issue);
+      return;
+    }
+    setMode("yaml");
+    setTimeout(() => focusIssueInYaml(issue), 0);
+  };
+
+  const switchMode = (next: "form" | "yaml") => {
+    if (next === "form") {
+      const parsed = parseGuiConfig(yaml());
+      if (!parsed.ok) {
+        toast.error(`YAML 解析失败，无法切换到表单：${parsed.error}`);
+        return;
+      }
+    }
+    setMode(next);
+  };
+
+  const updateGuiDoc = (mutator: (draft: JsonRecord) => void) => {
+    const parsed = parseGuiConfig(yaml());
+    if (!parsed.ok) {
+      toast.error("当前 YAML 无法解析，表单无法修改");
+      return;
+    }
+    const draft = JSON.parse(JSON.stringify(parsed.doc)) as JsonRecord;
+    mutator(draft);
+    setYaml(formatGuiConfig(draft));
   };
 
   const runValidate = async (text: string): Promise<boolean> => {
@@ -257,6 +299,7 @@ function EditorForm(props: EditorFormProps) {
       return;
     }
     setYaml(text);
+    setMode("yaml");
     props.setImportOpen(false);
     toast.success("导入内容已载入编辑器，校验后保存即可。");
   };
@@ -312,17 +355,47 @@ function EditorForm(props: EditorFormProps) {
         {props.repoLabel !== undefined ? `，仓库：${props.repoLabel}` : ""}
       </p>
 
-      <Field label="配置 YAML" id="config-yaml" help="Tab 键插入两个空格。校验错误/警告可点击定位到大致行。">
-        <YamlEditor
-          id="config-yaml"
-          value={yaml()}
-          ariaLabel="配置 YAML"
-          onInput={setYaml}
-          textareaRef={(el) => {
-            textareaEl = el;
-          }}
+      <section class="stack" aria-label="配置编辑">
+        <Tabs
+          tabs={[
+            { id: "form", label: "表单" },
+            { id: "yaml", label: "YAML" },
+          ]}
+          active={mode()}
+          onChange={(id) => switchMode(id === "form" ? "form" : "yaml")}
         />
-      </Field>
+        <Show
+          when={mode() === "form"}
+          fallback={
+            <Field
+              label="配置 YAML"
+              id="config-yaml"
+              help="Tab 键插入两个空格。校验错误/警告可点击定位到大致行。"
+            >
+              <YamlEditor
+                id="config-yaml"
+                value={yaml()}
+                ariaLabel="配置 YAML"
+                onInput={setYaml}
+                textareaRef={(el) => {
+                  textareaEl = el;
+                }}
+              />
+            </Field>
+          }
+        >
+          <Show
+            when={formDoc()}
+            fallback={
+              <p class="banner banner-error" role="alert">
+                当前 YAML 无法解析为对象，请切到 YAML 模式修正后再使用表单。
+              </p>
+            }
+          >
+            {(doc) => <ConfigGuiForm doc={doc()} onChange={updateGuiDoc} />}
+          </Show>
+        </Show>
+      </section>
 
       <Field label="备注（可选）" id="config-note">
         <Input

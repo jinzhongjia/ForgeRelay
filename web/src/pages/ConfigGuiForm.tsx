@@ -1,0 +1,1198 @@
+import type { JSX } from "solid-js";
+import { createEffect, createSignal, For, Index, Show } from "solid-js";
+import { Button, Checkbox, Field, Input, Select, Textarea } from "../ui";
+import {
+  ensureRecord,
+  isRecord,
+  parseCsvList,
+  pruneEmptyRecord,
+  readArray,
+  readBoolean,
+  readNumberString,
+  readRecord,
+  readString,
+  readStringList,
+  setOptionalBoolean,
+  setOptionalNumber,
+  setOptionalString,
+  setRequiredString,
+  setStringList,
+  type JsonRecord,
+} from "../config/gui";
+
+const SEMANTIC_EVENTS = [
+  "github.issue_comment_created",
+  "github.pull_request_comment_created",
+  "github.issue_created",
+  "github.pull_request_created",
+  "github.pull_request_ready_for_review",
+  "github.pull_request_synchronized",
+  "github.issue_label_added",
+  "github.pull_request_label_added",
+] as const;
+
+const PERMISSION_OPTIONS = [
+  "contents",
+  "issues",
+  "pull_requests",
+  "actions",
+  "checks",
+  "deployments",
+  "discussions",
+  "packages",
+  "pages",
+  "statuses",
+  "workflows",
+  "metadata",
+  "environments",
+  "secrets",
+  "security_events",
+  "vulnerability_alerts",
+] as const;
+
+const AUTHOR_ASSOCIATIONS = [
+  "OWNER",
+  "MEMBER",
+  "COLLABORATOR",
+  "CONTRIBUTOR",
+  "FIRST_TIME_CONTRIBUTOR",
+  "FIRST_TIMER",
+  "MANNEQUIN",
+  "NONE",
+] as const;
+
+export interface ConfigGuiFormProps {
+  doc: JsonRecord;
+  onChange: (mutator: (draft: JsonRecord) => void) => void;
+}
+
+function recordArray(parent: JsonRecord, key: string): JsonRecord[] {
+  return readArray(parent, key).map((item) => (isRecord(item) ? item : {}));
+}
+
+function triggerAt(parent: JsonRecord, index: number): JsonRecord | undefined {
+  const raw = readArray(parent, "triggers")[index];
+  return isRecord(raw) ? raw : undefined;
+}
+
+function stepAt(trigger: JsonRecord, index: number): JsonRecord | undefined {
+  const raw = readArray(trigger, "steps")[index];
+  return isRecord(raw) ? raw : undefined;
+}
+
+function numberText(record: JsonRecord, key: string): string {
+  const value = record[key];
+  if (typeof value === "number") return readNumberString(record, key);
+  return readString(record, key);
+}
+
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function promptBlockText(block: () => unknown): string {
+  const value = block();
+  return isRecord(value) ? readString(value, "text") : "";
+}
+
+function CsvField(props: {
+  id: string;
+  label: string;
+  value: readonly string[];
+  onChange: (values: string[]) => void;
+  help?: string;
+  placeholder?: string;
+}): JSX.Element {
+  const [raw, setRaw] = createSignal(props.value.join(", "));
+
+  createEffect(() => {
+    const incoming = props.value;
+    const current = parseCsvList(raw());
+    if (!sameStrings(incoming, current)) {
+      setRaw(incoming.join(", "));
+    }
+  });
+
+  return (
+    <Field label={props.label} id={props.id} help={props.help}>
+      <Input
+        id={props.id}
+        value={raw()}
+        placeholder={props.placeholder ?? "用逗号分隔"}
+        onInput={(event) => {
+          const next = event.currentTarget.value;
+          setRaw(next);
+          props.onChange(parseCsvList(next));
+        }}
+      />
+    </Field>
+  );
+}
+
+function NumberField(props: {
+  id: string;
+  label: string;
+  valueText: string;
+  integer?: boolean;
+  onChange: (raw: string) => void;
+  help?: string;
+  placeholder?: string;
+}): JSX.Element {
+  const [raw, setRaw] = createSignal(props.valueText);
+
+  const numeric = (text: string): number | null => {
+    const trimmed = text.trim();
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return null;
+    if (props.integer === true && !Number.isInteger(parsed)) return null;
+    return parsed;
+  };
+
+  createEffect(() => {
+    const incoming = props.valueText;
+    const incomingNumber = numeric(incoming);
+    const rawNumber = numeric(raw());
+    if (incomingNumber !== rawNumber || (incomingNumber === null && incoming !== raw())) {
+      setRaw(incoming);
+    }
+  });
+
+  return (
+    <Field label={props.label} id={props.id} help={props.help}>
+      <Input
+        id={props.id}
+        type="text"
+        inputMode={props.integer === true ? "numeric" : "decimal"}
+        value={raw()}
+        placeholder={props.placeholder}
+        onInput={(event) => {
+          const next = event.currentTarget.value;
+          setRaw(next);
+          if (next.trim() === "") props.onChange("");
+          else if (numeric(next) !== null) props.onChange(next);
+        }}
+        onChange={(event) => {
+          const next = event.currentTarget.value;
+          setRaw(next);
+          props.onChange(next);
+        }}
+      />
+    </Field>
+  );
+}
+
+function TriggerCard(props: {
+  doc: JsonRecord;
+  trigger: JsonRecord;
+  triggerIndex: number;
+  environmentNames: string[];
+  onChange: ConfigGuiFormProps["onChange"];
+}): JSX.Element {
+  const trigger = () => props.trigger;
+  const filters = () => readRecord(trigger(), "filters");
+  const routing = () => readRecord(trigger(), "routing");
+  const steps = () => recordArray(trigger(), "steps");
+  const triggerName = () => readString(trigger(), "name") || `trigger-${props.triggerIndex + 1}`;
+
+  const mutateTrigger = (fn: (trigger: JsonRecord) => void) => {
+    props.onChange((draft) => {
+      const target = triggerAt(draft, props.triggerIndex);
+      if (target !== undefined) fn(target);
+    });
+  };
+
+  const mutateFilters = (fn: (filters: JsonRecord) => void) => {
+    mutateTrigger((target) => {
+      const targetFilters = ensureRecord(target, "filters");
+      fn(targetFilters);
+    });
+  };
+
+  const mutateRouting = (fn: (routing: JsonRecord) => void) => {
+    mutateTrigger((target) => {
+      const targetRouting = ensureRecord(target, "routing");
+      fn(targetRouting);
+    });
+  };
+
+  const mutateAuto = (fn: (auto: JsonRecord) => void) => {
+    mutateRouting((targetRouting) => {
+      const auto = ensureRecord(targetRouting, "auto");
+      fn(auto);
+      pruneEmptyRecord(targetRouting, "auto");
+    });
+  };
+
+  const mutateStep = (stepIndex: number, fn: (step: JsonRecord) => void) => {
+    props.onChange((draft) => {
+      const target = triggerAt(draft, props.triggerIndex);
+      if (target === undefined) return;
+      const step = stepAt(target, stepIndex);
+      if (step !== undefined) fn(step);
+    });
+  };
+
+  const mutatePrompt = (
+    stepIndex: number,
+    promptIndex: number,
+    fn: (block: JsonRecord, blocks: unknown[]) => void,
+  ) => {
+    mutateStep(stepIndex, (step) => {
+      const blocks = Array.isArray(step.prompt) ? step.prompt : [];
+      const block = blocks[promptIndex];
+      if (isRecord(block)) fn(block, blocks);
+    });
+  };
+
+  const onValue = (key: string, value: string) => {
+    mutateTrigger((target) => setRequiredString(target, key, value));
+  };
+
+  const enabledRouting = () => isRecord(trigger().routing);
+
+  const setRoutingEnabled = (enabled: boolean) => {
+    mutateTrigger((target) => {
+      if (!enabled) {
+        delete target.routing;
+        return;
+      }
+      const targetRouting = ensureRecord(target, "routing");
+      const candidates = readStringList(targetRouting, "candidates");
+      if (candidates.length === 0) {
+        targetRouting.candidates = props.environmentNames.length > 0 ? [props.environmentNames[0]!] : [];
+      }
+      if (readString(targetRouting, "default") === "") {
+        targetRouting.default = props.environmentNames[0] ?? "";
+      }
+      if (readString(targetRouting, "input") === "") {
+        targetRouting.input = "device";
+      }
+    });
+  };
+
+  const routingCandidates = () => {
+    const configured = readStringList(routing(), "candidates");
+    return configured.length > 0 ? configured : props.environmentNames;
+  };
+
+  const onEventOptions = () => {
+    const current = readString(trigger(), "on");
+    return current !== "" && !SEMANTIC_EVENTS.includes(current as (typeof SEMANTIC_EVENTS)[number])
+      ? [current, ...SEMANTIC_EVENTS]
+      : [...SEMANTIC_EVENTS];
+  };
+
+  const envOptions = (current: string) => {
+    const options = [...props.environmentNames];
+    if (current.startsWith("${{") && !options.includes(current)) options.push(current);
+    if (current !== "" && !options.includes(current)) options.push(current);
+    return options;
+  };
+
+  const permissionEntries = (stepIndex: number): Array<[string, string]> => {
+    const step = steps()[stepIndex];
+    if (step === undefined) return [];
+    const github = readRecord(step, "github");
+    const permissions = readRecord(github, "permissions");
+    return Object.entries(permissions)
+      .filter(([, level]) => typeof level === "string")
+      .map(([name, level]) => [name, String(level)]);
+  };
+
+  const mutatePermissions = (
+    stepIndex: number,
+    fn: (permissions: JsonRecord, github: JsonRecord) => void,
+  ) => {
+    mutateStep(stepIndex, (step) => {
+      const github = ensureRecord(step, "github");
+      const permissions = ensureRecord(github, "permissions");
+      fn(permissions, github);
+      pruneEmptyRecord(github, "permissions");
+      if (Object.keys(github).length === 0) delete step.github;
+    });
+  };
+
+  return (
+    <div class="config-array-item stack">
+      <div class="section-head">
+        <strong>触发器 · {triggerName()}</strong>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={recordArray(props.doc, "triggers").length <= 1}
+          onClick={() => {
+            props.onChange((draft) => {
+              const triggers = readArray(draft, "triggers");
+              triggers.splice(props.triggerIndex, 1);
+              draft.triggers = triggers;
+            });
+          }}
+        >
+          删除触发器
+        </Button>
+      </div>
+
+      <div class="field-row">
+        <Field label="名称" id={`gui-trigger-${props.triggerIndex}-name`} required>
+          <Input
+            id={`gui-trigger-${props.triggerIndex}-name`}
+            value={readString(trigger(), "name")}
+            onInput={(event) => onValue("name", event.currentTarget.value)}
+          />
+        </Field>
+        <Field label="触发事件" id={`gui-trigger-${props.triggerIndex}-on`} required>
+          <Select
+            id={`gui-trigger-${props.triggerIndex}-on`}
+            value={readString(trigger(), "on")}
+            onChange={(event) => onValue("on", event.currentTarget.value)}
+          >
+            <For each={onEventOptions()}>
+              {(eventName) => <option value={eventName}>{eventName}</option>}
+            </For>
+          </Select>
+        </Field>
+        <Field label="最大运行时长" id={`gui-trigger-${props.triggerIndex}-max-runtime`} required>
+          <Input
+            id={`gui-trigger-${props.triggerIndex}-max-runtime`}
+            value={readString(trigger(), "max_runtime")}
+            placeholder="2h"
+            onInput={(event) => onValue("max_runtime", event.currentTarget.value)}
+          />
+        </Field>
+      </div>
+
+      <Checkbox
+        id={`gui-trigger-${props.triggerIndex}-review-dedup`}
+        label="Review 去重（同一 PR head SHA 只运行一次）"
+        checked={readBoolean(trigger(), "review_dedup")}
+        onChange={(checked) => mutateTrigger((target) => setOptionalBoolean(target, "review_dedup", checked))}
+      />
+
+      <fieldset class="config-fieldset">
+        <legend>筛选条件</legend>
+        <div class="field-row">
+          <Field
+            label="开头唤醒词（pattern）"
+            id={`gui-trigger-${props.triggerIndex}-pattern`}
+            help="评论必须以这个字符串开头。例如 @forge 或 !ask"
+          >
+            <Input
+              id={`gui-trigger-${props.triggerIndex}-pattern`}
+              value={readString(filters(), "pattern")}
+              placeholder="@forge"
+              onInput={(event) => {
+                const value = event.currentTarget.value;
+                mutateFilters((target) => setOptionalString(target, "pattern", value));
+              }}
+            />
+          </Field>
+          <Field
+            label="包含唤醒词（contains）"
+            id={`gui-trigger-${props.triggerIndex}-contains`}
+            help="评论任意位置包含即可触发；前面的文字也会保留在 paseo.prompt 中"
+          >
+            <Input
+              id={`gui-trigger-${props.triggerIndex}-contains`}
+              value={readString(filters(), "contains")}
+              placeholder="!ask"
+              onInput={(event) => {
+                const value = event.currentTarget.value;
+                mutateFilters((target) => setOptionalString(target, "contains", value));
+              }}
+            />
+          </Field>
+          <Field label="排除包含" id={`gui-trigger-${props.triggerIndex}-exclude-contains`}>
+            <Input
+              id={`gui-trigger-${props.triggerIndex}-exclude-contains`}
+              value={readString(filters(), "exclude_contains")}
+              onInput={(event) => {
+                const value = event.currentTarget.value;
+                mutateFilters((target) => setOptionalString(target, "exclude_contains", value));
+              }}
+            />
+          </Field>
+        </div>
+        <div class="field-row">
+          <CsvField
+            id={`gui-trigger-${props.triggerIndex}-from-users`}
+            label="允许的用户（from_users）"
+            help="GitHub 登录名，逗号分隔；* 表示所有用户"
+            value={readStringList(filters(), "from_users")}
+            onChange={(values) => mutateFilters((target) => setStringList(target, "from_users", values))}
+          />
+          <CsvField
+            id={`gui-trigger-${props.triggerIndex}-author-associations`}
+            label="允许的关联身份（author_associations）"
+            help="OWNER、MEMBER、COLLABORATOR 等，逗号分隔"
+            value={readStringList(filters(), "author_associations")}
+            onChange={(values) =>
+              mutateFilters((target) => setStringList(target, "author_associations", values))
+            }
+          />
+        </div>
+        <div class="field-row">
+          <Field label="标签（label）" id={`gui-trigger-${props.triggerIndex}-label`}>
+            <Input
+              id={`gui-trigger-${props.triggerIndex}-label`}
+              value={readString(filters(), "label")}
+              onInput={(event) => {
+                const value = event.currentTarget.value;
+                mutateFilters((target) => setOptionalString(target, "label", value));
+              }}
+            />
+          </Field>
+          <CsvField
+            id={`gui-trigger-${props.triggerIndex}-labels`}
+            label="必须包含的标签（labels）"
+            value={readStringList(filters(), "labels")}
+            onChange={(values) => mutateFilters((target) => setStringList(target, "labels", values))}
+          />
+          <Field label="仓库（repo）" id={`gui-trigger-${props.triggerIndex}-repo`}>
+            <Input
+              id={`gui-trigger-${props.triggerIndex}-repo`}
+              value={readString(filters(), "repo")}
+              placeholder="owner/name"
+              onInput={(event) => {
+                const value = event.currentTarget.value;
+                mutateFilters((target) => setOptionalString(target, "repo", value));
+              }}
+            />
+          </Field>
+        </div>
+        <p class="field-help">
+          可选关联身份列表：
+          <code>{AUTHOR_ASSOCIATIONS.join(", ")}</code>。未在表单展示的高级字段（<code>filters.inputs</code>、<code>inputs</code>）会保留。
+        </p>
+      </fieldset>
+
+      <Checkbox
+        id={`gui-trigger-${props.triggerIndex}-routing-enabled`}
+        label="启用路由（显式指定设备或 AI 自动选择）"
+        checked={enabledRouting()}
+        onChange={setRoutingEnabled}
+      />
+
+      <Show when={enabledRouting()}>
+        <fieldset class="config-fieldset">
+          <legend>路由</legend>
+          <div class="field-row">
+            <Field label="设备参数名（input）" id={`gui-trigger-${props.triggerIndex}-routing-input`}>
+              <Input
+                id={`gui-trigger-${props.triggerIndex}-routing-input`}
+                value={readString(routing(), "input")}
+                placeholder="device"
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateRouting((target) => setOptionalString(target, "input", value));
+                }}
+              />
+            </Field>
+            <Field label="标签前缀（label_prefix）" id={`gui-trigger-${props.triggerIndex}-label-prefix`}>
+              <Input
+                id={`gui-trigger-${props.triggerIndex}-label-prefix`}
+                value={readString(routing(), "label_prefix")}
+                placeholder="device:"
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateRouting((target) => setOptionalString(target, "label_prefix", value));
+                }}
+              />
+            </Field>
+            <CsvField
+              id={`gui-trigger-${props.triggerIndex}-candidates`}
+              label="候选环境（candidates）"
+              value={readStringList(routing(), "candidates")}
+              placeholder={props.environmentNames.join(", ") || "linux, win"}
+              onChange={(values) => mutateRouting((target) => setStringList(target, "candidates", values))}
+            />
+            <Field label="默认环境（default）" id={`gui-trigger-${props.triggerIndex}-routing-default`}>
+              <Select
+                id={`gui-trigger-${props.triggerIndex}-routing-default`}
+                value={readString(routing(), "default")}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateRouting((target) => setRequiredString(target, "default", value));
+                }}
+              >
+                <option value="">请选择</option>
+                <For each={envOptions(readString(routing(), "default"))}>
+                  {(name) => <option value={name}>{name}</option>}
+                </For>
+              </Select>
+            </Field>
+          </div>
+          <Checkbox
+            id={`gui-trigger-${props.triggerIndex}-routing-auto`}
+            label="启用 AI 自动路由"
+            checked={readBoolean(readRecord(routing(), "auto"), "enabled")}
+            onChange={(checked) => mutateAuto((auto) => setOptionalBoolean(auto, "enabled", checked))}
+          />
+          <div class="field-row">
+            <NumberField
+              id={`gui-trigger-${props.triggerIndex}-routing-confidence`}
+              label="最低置信度（min_confidence）"
+              valueText={numberText(readRecord(routing(), "auto"), "min_confidence")}
+              onChange={(raw) =>
+                mutateAuto((auto) => setOptionalNumber(auto, "min_confidence", raw))
+              }
+              placeholder="0.6"
+            />
+          </div>
+        </fieldset>
+      </Show>
+
+      <div class="stack">
+        <div class="section-head">
+          <strong>步骤</strong>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              props.onChange((draft) => {
+                const target = triggerAt(draft, props.triggerIndex);
+                if (target === undefined) return;
+                const targetSteps = readArray(target, "steps");
+                const firstEnv =
+                  props.environmentNames[0] ??
+                  (enabledRouting() ? "${{ routing.environment }}" : "linux");
+                targetSteps.push({
+                  id: `step-${targetSteps.length + 1}`,
+                  environment: firstEnv,
+                  max_runtime: "1h",
+                  idle_timeout: "10m",
+                  agent: { provider: "claude" },
+                  prompt: [{ text: "${{ paseo.prompt }}" }],
+                });
+                target.steps = targetSteps;
+              });
+            }}
+          >
+            添加步骤
+          </Button>
+        </div>
+
+        <Index each={steps()}>
+          {(step, stepIndex) => {
+            const si = () => stepIndex;
+            const agent = () => readRecord(step(), "agent");
+            const promptBlocks = () => {
+              const blocks = readArray(step(), "prompt");
+              return blocks.length > 0 ? blocks : [];
+            };
+            const envValue = () => readString(step(), "environment");
+            const permissions = () => permissionEntries(si());
+            return (
+              <div class="config-subcard stack">
+                <div class="section-head">
+                  <strong>步骤 · {readString(step(), "id") || `step-${si() + 1}`}</strong>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={steps().length <= 1}
+                    onClick={() => {
+                      props.onChange((draft) => {
+                        const target = triggerAt(draft, props.triggerIndex);
+                        if (target === undefined) return;
+                        const targetSteps = readArray(target, "steps");
+                        targetSteps.splice(si(), 1);
+                        target.steps = targetSteps;
+                      });
+                    }}
+                  >
+                    删除步骤
+                  </Button>
+                </div>
+                <div class="field-row">
+                  <Field label="步骤 ID" id={`gui-step-${props.triggerIndex}-${si()}-id`} required>
+                    <Input
+                      id={`gui-step-${props.triggerIndex}-${si()}-id`}
+                      value={readString(step(), "id")}
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateStep(si(), (target) => setRequiredString(target, "id", value));
+                      }}
+                    />
+                  </Field>
+                  <Field label="环境" id={`gui-step-${props.triggerIndex}-${si()}-env`} required>
+                    <Select
+                      id={`gui-step-${props.triggerIndex}-${si()}-env`}
+                      value={envValue()}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateStep(si(), (target) => setRequiredString(target, "environment", value));
+                      }}
+                    >
+                      <option value="">请选择</option>
+                      <For each={envOptions(envValue())}>
+                        {(name) => <option value={name}>{name}</option>}
+                      </For>
+                    </Select>
+                  </Field>
+                  <Field label="最大运行时长" id={`gui-step-${props.triggerIndex}-${si()}-max`} required>
+                    <Input
+                      id={`gui-step-${props.triggerIndex}-${si()}-max`}
+                      value={readString(step(), "max_runtime")}
+                      placeholder="1h"
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateStep(si(), (target) => setRequiredString(target, "max_runtime", value));
+                      }}
+                    />
+                  </Field>
+                  <Field label="空闲超时" id={`gui-step-${props.triggerIndex}-${si()}-idle`} required>
+                    <Input
+                      id={`gui-step-${props.triggerIndex}-${si()}-idle`}
+                      value={readString(step(), "idle_timeout")}
+                      placeholder="10m"
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateStep(si(), (target) => setRequiredString(target, "idle_timeout", value));
+                      }}
+                    />
+                  </Field>
+                  <Field label="启动超时" id={`gui-step-${props.triggerIndex}-${si()}-startup`}>
+                    <Input
+                      id={`gui-step-${props.triggerIndex}-${si()}-startup`}
+                      value={readString(step(), "startup_timeout")}
+                      placeholder="30m"
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateStep(si(), (target) => setOptionalString(target, "startup_timeout", value));
+                      }}
+                    />
+                  </Field>
+                </div>
+                <Field label="标题（可选）" id={`gui-step-${props.triggerIndex}-${si()}-title`}>
+                  <Input
+                    id={`gui-step-${props.triggerIndex}-${si()}-title`}
+                    value={readString(step(), "title")}
+                    placeholder="Fix #${{ event.number }}"
+                    onInput={(event) => {
+                      const value = event.currentTarget.value;
+                      mutateStep(si(), (target) => setOptionalString(target, "title", value));
+                    }}
+                  />
+                </Field>
+                <fieldset class="config-fieldset">
+                  <legend>Agent</legend>
+                  <div class="field-row">
+                    <Field label="Provider" id={`gui-step-${props.triggerIndex}-${si()}-provider`} required>
+                      <Input
+                        id={`gui-step-${props.triggerIndex}-${si()}-provider`}
+                        value={readString(agent(), "provider")}
+                        placeholder="claude"
+                        onInput={(event) => {
+                          const value = event.currentTarget.value;
+                          mutateStep(si(), (target) => {
+                            const targetAgent = ensureRecord(target, "agent");
+                            setRequiredString(targetAgent, "provider", value);
+                          });
+                        }}
+                      />
+                    </Field>
+                    <Field label="模型（可选）" id={`gui-step-${props.triggerIndex}-${si()}-model`}>
+                      <Input
+                        id={`gui-step-${props.triggerIndex}-${si()}-model`}
+                        value={readString(agent(), "model")}
+                        placeholder="sonnet"
+                        onInput={(event) => {
+                          const value = event.currentTarget.value;
+                          mutateStep(si(), (target) => {
+                            const targetAgent = ensureRecord(target, "agent");
+                            setOptionalString(targetAgent, "model", value);
+                          });
+                        }}
+                      />
+                    </Field>
+                    <Field label="模式（可选）" id={`gui-step-${props.triggerIndex}-${si()}-mode`}>
+                      <Input
+                        id={`gui-step-${props.triggerIndex}-${si()}-mode`}
+                        value={readString(agent(), "mode")}
+                        placeholder="bypassPermissions"
+                        onInput={(event) => {
+                          const value = event.currentTarget.value;
+                          mutateStep(si(), (target) => {
+                            const targetAgent = ensureRecord(target, "agent");
+                            setOptionalString(targetAgent, "mode", value);
+                          });
+                        }}
+                      />
+                    </Field>
+                    <Field
+                      label="Thinking option（可选）"
+                      id={`gui-step-${props.triggerIndex}-${si()}-thinking`}
+                    >
+                      <Input
+                        id={`gui-step-${props.triggerIndex}-${si()}-thinking`}
+                        value={readString(agent(), "thinkingOptionId")}
+                        onInput={(event) => {
+                          const value = event.currentTarget.value;
+                          mutateStep(si(), (target) => {
+                            const targetAgent = ensureRecord(target, "agent");
+                            setOptionalString(targetAgent, "thinkingOptionId", value);
+                          });
+                        }}
+                      />
+                    </Field>
+                  </div>
+                </fieldset>
+
+                <div class="stack">
+                  <div class="section-head">
+                    <strong>Prompt 块</strong>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        mutateStep(si(), (target) => {
+                          const blocks = Array.isArray(target.prompt) ? target.prompt : [];
+                          blocks.push({ text: "" });
+                          target.prompt = blocks;
+                        });
+                      }}
+                    >
+                      添加 Prompt 块
+                    </Button>
+                  </div>
+                  <Index each={promptBlocks()}>
+                    {(block, blockIndex) => (
+                      <div class="field-row config-prompt-row">
+                        <Field
+                          label={`Prompt #${blockIndex + 1}`}
+                          id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}`}
+                        >
+                          <Textarea
+                            id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}`}
+                            rows={2}
+                            class="mono-area"
+                            value={promptBlockText(block)}
+                            onInput={(event) => {
+                              const value = event.currentTarget.value;
+                              mutatePrompt(si(), blockIndex, (target) => {
+                                setRequiredString(target, "text", value);
+                              });
+                            }}
+                          />
+                        </Field>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={promptBlocks().length <= 1}
+                          onClick={() => {
+                            mutateStep(si(), (target) => {
+                              const blocks = readArray(target, "prompt");
+                              blocks.splice(blockIndex, 1);
+                              target.prompt = blocks;
+                            });
+                          }}
+                        >
+                          删除
+                        </Button>
+                      </div>
+                    )}
+                  </Index>
+                </div>
+
+                <Checkbox
+                  id={`gui-step-${props.triggerIndex}-${si()}-background`}
+                  label="在 Paseo 界面中隐藏（background）"
+                  checked={readBoolean(step(), "background")}
+                  onChange={(checked) =>
+                    mutateStep(si(), (target) => setOptionalBoolean(target, "background", checked))
+                  }
+                />
+
+                <fieldset class="config-fieldset">
+                  <legend>GitHub 权限</legend>
+                  <div class="section-head">
+                    <span class="field-help">未设置时默认 contents: read</span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        mutatePermissions(si(), (permissions) => {
+                          const used = new Set(Object.keys(permissions));
+                          const key =
+                            PERMISSION_OPTIONS.find((candidate) => !used.has(candidate)) ?? "contents";
+                          permissions[key] = "read";
+                        });
+                      }}
+                    >
+                      添加权限
+                    </Button>
+                  </div>
+                  <Show when={permissions().length === 0}>
+                    <p class="muted">暂无显式权限设置。</p>
+                  </Show>
+                  <Index each={permissions()}>
+                    {(entry) => {
+                      const name = () => entry()[0];
+                      const level = () => entry()[1];
+                      return (
+                        <div class="field-row">
+                          <Field
+                            label="权限"
+                            id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}`}
+                          >
+                            <Select
+                              id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-key`}
+                              value={name()}
+                              onChange={(event) => {
+                                const nextKey = event.currentTarget.value;
+                                if (nextKey === name()) return;
+                                mutatePermissions(si(), (targetPermissions) => {
+                                  const currentLevel = targetPermissions[name()];
+                                  delete targetPermissions[name()];
+                                  if (typeof currentLevel === "string") {
+                                    targetPermissions[nextKey] = currentLevel;
+                                  }
+                                });
+                              }}
+                            >
+                              <For
+                                each={
+                                  PERMISSION_OPTIONS.includes(
+                                    name() as (typeof PERMISSION_OPTIONS)[number],
+                                  )
+                                    ? [...PERMISSION_OPTIONS]
+                                    : [name(), ...PERMISSION_OPTIONS]
+                                }
+                              >
+                                {(option) => <option value={option}>{option}</option>}
+                              </For>
+                            </Select>
+                          </Field>
+                          <Field
+                            label="级别"
+                            id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-level`}
+                          >
+                            <Select
+                              id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-level`}
+                              value={level()}
+                              onChange={(event) => {
+                                const nextLevel = event.currentTarget.value;
+                                mutatePermissions(si(), (targetPermissions) => {
+                                  targetPermissions[name()] = nextLevel;
+                                });
+                              }}
+                            >
+                              <option value="read">read</option>
+                              <option value="write">write</option>
+                              <option value="admin">admin</option>
+                            </Select>
+                          </Field>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              mutatePermissions(si(), (targetPermissions) => {
+                                delete targetPermissions[name()];
+                              });
+                            }}
+                          >
+                            删除
+                          </Button>
+                        </div>
+                      );
+                    }}
+                  </Index>
+                </fieldset>
+              </div>
+            );
+          }}
+        </Index>
+      </div>
+    </div>
+  );
+}
+
+export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
+  const doc = () => props.doc;
+  const environments = () => recordArray(doc(), "environments");
+  const triggers = () => recordArray(doc(), "triggers");
+  const environmentNames = () =>
+    environments()
+      .map((env) => readString(env, "name"))
+      .filter((name) => name.length > 0);
+
+  const mutateEnvironment = (index: number, fn: (env: JsonRecord) => void) => {
+    props.onChange((draft) => {
+      const raw = readArray(draft, "environments")[index];
+      if (isRecord(raw)) fn(raw);
+    });
+  };
+
+  return (
+    <div class="stack config-gui-form">
+      <Field label="仓库（repo）" id="gui-repo" required help="格式为 owner/name">
+        <Input
+          id="gui-repo"
+          value={readString(doc(), "repo")}
+          onInput={(event) => {
+            const value = event.currentTarget.value;
+            props.onChange((draft) => setRequiredString(draft, "repo", value));
+          }}
+        />
+      </Field>
+
+      <section class="stack">
+        <div class="section-head">
+          <h2 class="section-title">环境</h2>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              props.onChange((draft) => {
+                const list = readArray(draft, "environments");
+                list.push({
+                  name: `env-${list.length + 1}`,
+                  kind: "daemon",
+                  daemon: "",
+                  cwd: "",
+                });
+                draft.environments = list;
+              });
+            }}
+          >
+            添加环境
+          </Button>
+        </div>
+        <Index each={environments()}>
+          {(env, envIndex) => {
+            const ei = () => envIndex;
+            const worktree = () => readRecord(env(), "worktree");
+            const mode = () => readString(worktree(), "mode");
+            const setWorktreeMode = (next: string) => {
+              mutateEnvironment(ei(), (target) => {
+                if (next === "") {
+                  delete target.worktree;
+                  return;
+                }
+                const nextWorktree: JsonRecord = { mode: next };
+                if (next === "branch-off") {
+                  nextWorktree.newBranch = readString(worktree(), "newBranch") || "forge/issue-${{ event.number }}";
+                  const base = readString(worktree(), "base");
+                  if (base !== "") nextWorktree.base = base;
+                } else if (next === "checkout-branch") {
+                  nextWorktree.branch = readString(worktree(), "branch") || "";
+                } else {
+                  nextWorktree.prNumber = 1;
+                }
+                target.worktree = nextWorktree;
+              });
+            };
+            return (
+              <div class="config-array-item stack">
+                <div class="section-head">
+                  <strong>环境 · {readString(env(), "name") || `env-${ei() + 1}`}</strong>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={environments().length <= 1}
+                    onClick={() => {
+                      props.onChange((draft) => {
+                        const list = readArray(draft, "environments");
+                        list.splice(ei(), 1);
+                        draft.environments = list;
+                      });
+                    }}
+                  >
+                    删除环境
+                  </Button>
+                </div>
+                <div class="field-row">
+                  <Field label="名称（name）" id={`gui-env-${ei()}-name`} required>
+                    <Input
+                      id={`gui-env-${ei()}-name`}
+                      value={readString(env(), "name")}
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateEnvironment(ei(), (target) =>
+                          setRequiredString(target, "name", value),
+                        );
+                      }}
+                    />
+                  </Field>
+                  <Field label="设备 slug（daemon）" id={`gui-env-${ei()}-daemon`} required help="从「设备」页复制">
+                    <Input
+                      id={`gui-env-${ei()}-daemon`}
+                      value={readString(env(), "daemon")}
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateEnvironment(ei(), (target) =>
+                          setRequiredString(target, "daemon", value),
+                        );
+                      }}
+                    />
+                  </Field>
+                  <Field label="工作目录（cwd）" id={`gui-env-${ei()}-cwd`} required help="仓库在该设备上的绝对路径">
+                    <Input
+                      id={`gui-env-${ei()}-cwd`}
+                      value={readString(env(), "cwd")}
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        mutateEnvironment(ei(), (target) =>
+                          setRequiredString(target, "cwd", value),
+                        );
+                      }}
+                    />
+                  </Field>
+                </div>
+                <Field label="设备描述（profile，可选）" id={`gui-env-${ei()}-profile`} help="仅用于 AI 路由判断">
+                  <Input
+                    id={`gui-env-${ei()}-profile`}
+                    value={readString(env(), "profile")}
+                    onInput={(event) => {
+                      const value = event.currentTarget.value;
+                      mutateEnvironment(ei(), (target) =>
+                        setOptionalString(target, "profile", value),
+                      );
+                    }}
+                  />
+                </Field>
+                <fieldset class="config-fieldset">
+                  <legend>Worktree（可选）</legend>
+                  <Field label="模式" id={`gui-env-${ei()}-worktree-mode`}>
+                    <Select
+                      id={`gui-env-${ei()}-worktree-mode`}
+                      value={mode()}
+                      onChange={(event) => setWorktreeMode(event.currentTarget.value)}
+                    >
+                      <option value="">不使用 worktree（直接在 cwd 运行）</option>
+                      <option value="branch-off">branch-off（新建分支）</option>
+                      <option value="checkout-branch">checkout-branch（切换已有分支）</option>
+                      <option value="checkout-pr">checkout-pr（检出 PR）</option>
+                    </Select>
+                  </Field>
+                  <Show when={mode() === "branch-off"}>
+                    <div class="field-row">
+                      <Field label="新分支名（newBranch）" id={`gui-env-${ei()}-new-branch`} required>
+                        <Input
+                          id={`gui-env-${ei()}-new-branch`}
+                          value={readString(worktree(), "newBranch")}
+                          placeholder="forge/issue-${{ event.number }}"
+                          onInput={(event) => {
+                            const value = event.currentTarget.value;
+                            mutateEnvironment(ei(), (target) => {
+                              const targetWorktree = ensureRecord(target, "worktree");
+                              setRequiredString(targetWorktree, "newBranch", value);
+                            });
+                          }}
+                        />
+                      </Field>
+                      <Field label="基础分支（base，可选）" id={`gui-env-${ei()}-base`}>
+                        <Input
+                          id={`gui-env-${ei()}-base`}
+                          value={readString(worktree(), "base")}
+                          onInput={(event) => {
+                            const value = event.currentTarget.value;
+                            mutateEnvironment(ei(), (target) => {
+                              const targetWorktree = ensureRecord(target, "worktree");
+                              setOptionalString(targetWorktree, "base", value);
+                            });
+                          }}
+                        />
+                      </Field>
+                    </div>
+                  </Show>
+                  <Show when={mode() === "checkout-branch"}>
+                    <Field label="分支名（branch）" id={`gui-env-${ei()}-branch`} required>
+                      <Input
+                        id={`gui-env-${ei()}-branch`}
+                        value={readString(worktree(), "branch")}
+                        onInput={(event) => {
+                          const value = event.currentTarget.value;
+                          mutateEnvironment(ei(), (target) => {
+                            const targetWorktree = ensureRecord(target, "worktree");
+                            setRequiredString(targetWorktree, "branch", value);
+                          });
+                        }}
+                      />
+                    </Field>
+                  </Show>
+                  <Show when={mode() === "checkout-pr"}>
+                    <NumberField
+                      id={`gui-env-${ei()}-pr-number`}
+                      label="PR 编号（prNumber）"
+                      valueText={numberText(worktree(), "prNumber")}
+                      integer
+                      onChange={(raw) =>
+                        mutateEnvironment(ei(), (target) => {
+                          const targetWorktree = ensureRecord(target, "worktree");
+                          setOptionalNumber(targetWorktree, "prNumber", raw, true);
+                        })
+                      }
+                    />
+                  </Show>
+                </fieldset>
+              </div>
+            );
+          }}
+        </Index>
+      </section>
+
+      <section class="stack">
+        <div class="section-head">
+          <h2 class="section-title">触发器</h2>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              props.onChange((draft) => {
+                const list = readArray(draft, "triggers");
+                let suffix = list.length + 1;
+                const names = new Set(
+                  list.filter(isRecord).map((item) => readString(item, "name")),
+                );
+                while (names.has(`trigger-${suffix}`)) suffix += 1;
+                const firstEnv = environmentNames()[0] ?? "linux";
+                list.push({
+                  name: `trigger-${suffix}`,
+                  on: "github.issue_comment_created",
+                  max_runtime: "2h",
+                  filters: { pattern: "@forge", from_users: ["me"] },
+                  steps: [
+                    {
+                      id: "fix",
+                      environment: firstEnv,
+                      max_runtime: "1h",
+                      idle_timeout: "10m",
+                      agent: { provider: "claude" },
+                      prompt: [
+                        { text: "${{ paseo.prompt }}" },
+                        { text: "${{ paseo.context }}" },
+                      ],
+                    },
+                  ],
+                });
+                draft.triggers = list;
+              });
+            }}
+          >
+            添加触发器
+          </Button>
+        </div>
+        <p class="muted">
+          表单编辑会重新生成 YAML，原有注释和排版不会保留；未在表单展示的高级字段（如
+          <code>inputs</code>、<code>agent.options</code>、<code>step.env</code>）会原样保留，可在 YAML
+          模式编辑。
+        </p>
+        <Show when={triggers().length === 0}>
+          <p class="muted">暂无触发器，点击「添加触发器」创建。</p>
+        </Show>
+        <Index each={triggers()}>
+          {(trigger, index) => (
+            <TriggerCard
+              doc={doc()}
+              trigger={trigger()}
+              triggerIndex={index}
+              environmentNames={environmentNames()}
+              onChange={props.onChange}
+            />
+          )}
+        </Index>
+      </section>
+    </div>
+  );
+}
