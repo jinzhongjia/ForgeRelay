@@ -3,6 +3,7 @@ import { createSignal, For } from "solid-js";
 import { A, useLocation, useNavigate } from "@solidjs/router";
 import {
   Activity,
+  FileText,
   FlaskConical,
   GitBranch,
   House,
@@ -32,6 +33,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/devices", label: "设备", icon: MonitorSmartphone },
   { href: "/github", label: "GitHub", icon: GitBranch },
   { href: "/config", label: "配置", icon: SlidersHorizontal },
+  { href: "/partials", label: "提示词片段", icon: FileText },
   { href: "/simulator", label: "模拟器", icon: FlaskConical },
   { href: "/activity", label: "活动", icon: Activity },
   { href: "/inbox", label: "未匹配", icon: Inbox },

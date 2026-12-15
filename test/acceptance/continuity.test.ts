@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  INSTALLATION_ID,
+  REPO,
   buildConfigYaml,
   createHarness,
   issueCommentPayload,
@@ -534,6 +536,19 @@ describe("conversation continuity", () => {
     const failed = h.executions().find((execution) => execution.run_id === h.runs()[1]?.id);
     expect(failed?.status).toBe("failed");
     expect(failed?.error).toBe("continuation_settings_mismatch");
+
+    // Dispatch-failure reaction lifecycle: the second run's 👀 (second fake
+    // reaction id, 1001) is deleted and replaced with 👎, exactly once.
+    expect(h.githubCalls("deleteReaction")).toEqual([
+      [INSTALLATION_ID, REPO, { kind: "comment", id: 99 }, 1001],
+    ]);
+    expect(
+      h.githubCalls("addReaction").filter((args) => args[3] === "-1"),
+    ).toEqual([[INSTALLATION_ID, REPO, { kind: "comment", id: 99 }, "-1"]]);
+    const secondRunRow = h.ctx.sql.one<{
+      reaction_content: string | null;
+    }>("SELECT reaction_content FROM trigger_runs WHERE id = ?", h.runs()[1]?.id);
+    expect(secondRunRow?.reaction_content).toBe("-1");
 
     // The old session is untouched: no reset, no fresh create, no steer.
     expect(h.count("agent_sessions")).toBe(1);

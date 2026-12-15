@@ -182,7 +182,7 @@ describe("compileConfig: valid documents", () => {
       maxRuntimeMs: 7_200_000,
       idleTimeoutMs: 1_200_000,
       startupTimeoutMs: 1_800_000,
-      prompt: ["Fix ${{ event.title }}"],
+      prompt: [{ kind: "text", value: "Fix ${{ event.title }}" }],
       github: {
         permissions: { contents: "write", issues: "write", pull_requests: "write" },
       },
@@ -199,7 +199,10 @@ describe("compileConfig: valid documents", () => {
   it("compiles from the object-built valid document", () => {
     const result = expectOk(compileDoc(validDoc()));
     expect(result.config.triggers[0]!.steps[0]!.prompt).toEqual([
-      "Fix ${{ event.title }} on ${{ routing.environment }} (${{ routing.daemon }})",
+      {
+        kind: "text",
+        value: "Fix ${{ event.title }} on ${{ routing.environment }} (${{ routing.daemon }})",
+      },
     ]);
   });
 
@@ -925,14 +928,98 @@ describe("compileConfig: unsupported upstream features", () => {
     );
   });
 
-  it("rejects prompt include partials", () => {
+});
+
+describe("compileConfig: prompt include partials", () => {
+  function docWithInclude(include: string): Doc {
     const doc = validDoc();
-    stepsOf(doc)[0]!["prompt"] = [{ include: "partials/fix.md" }];
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 0, "steps", 0, "prompt", 0, "include"],
-      /include partials are not supported/,
+    stepsOf(doc)[0]!["prompt"] = [{ text: "intro" }, { include }];
+    return doc;
+  }
+
+  function compileWithPartials(doc: Doc, partials: ReadonlyMap<string, string>): CompileResult {
+    return compileConfig(stringify(doc), { partials });
+  }
+
+  it("accepts an include present in the partial map and keeps block structure", () => {
+    const partials = new Map([["partials/fix.md", "Do ${{ event.title }}"]]);
+    const result = expectOk(compileWithPartials(docWithInclude("partials/fix.md"), partials));
+    expect(result.config.triggers[0]!.steps[0]!.prompt).toEqual([
+      { kind: "text", value: "intro" },
+      { kind: "include", path: "partials/fix.md" },
+    ]);
+  });
+
+  it("normalizes backslash include paths to the stored relative path", () => {
+    const partials = new Map([["partials/fix.md", "Do it"]]);
+    const result = expectOk(compileWithPartials(docWithInclude("partials\\fix.md"), partials));
+    expect(result.config.triggers[0]!.steps[0]!.prompt[1]).toEqual({
+      kind: "include",
+      path: "partials/fix.md",
+    });
+  });
+
+  it("errors at the exact include path when the partial is missing from the map", () => {
+    const errors = expectErrors(
+      compileWithPartials(docWithInclude("partials/missing.md"), new Map()),
     );
+    expectIssue(
+      errors,
+      ["triggers", 0, "steps", 0, "prompt", 1, "include"],
+      /prompt partial not found: partials\/missing\.md/,
+    );
+  });
+
+  it("rejects unsafe include paths at the include path (with or without a map)", () => {
+    for (const include of ["../secret.md", "/etc/passwd", "partials/./x.md"]) {
+      const errors = expectErrors(
+        compileWithPartials(docWithInclude(include), new Map()),
+      );
+      expectIssue(
+        errors,
+        ["triggers", 0, "steps", 0, "prompt", 1, "include"],
+        /invalid prompt partial/,
+      );
+      expectErrors(compileDoc(docWithInclude(include)));
+    }
+  });
+
+  it("validates templates inside the partial with the step's rules (inputs not declared -> error)", () => {
+    // validDoc's trigger declares no inputs, so inputs.* inside the
+    // partial is unknown here. (Stored partials are additionally
+    // static-only at save time; see partials-store.)
+    const partials = new Map([["partials/fix.md", "on ${{ inputs.device }}"]]);
+    const errors = expectErrors(compileWithPartials(docWithInclude("partials/fix.md"), partials));
+    expectIssue(
+      errors,
+      ["triggers", 0, "steps", 0, "prompt", 1, "include"],
+      /unknown template variable: inputs\.device/,
+    );
+
+    const unknown = new Map([["partials/fix.md", "${{ event.bogus }}"]]);
+    expectIssue(
+      expectErrors(compileWithPartials(docWithInclude("partials/fix.md"), unknown)),
+      ["triggers", 0, "steps", 0, "prompt", 1, "include"],
+      /unknown template variable: event\.bogus/,
+    );
+  });
+
+  it("accepts an include without a partial map (existence is a dispatch-time concern)", () => {
+    const result = expectOk(compileDoc(docWithInclude("partials/anything.md")));
+    expect(result.config.triggers[0]!.steps[0]!.prompt[1]).toEqual({
+      kind: "include",
+      path: "partials/anything.md",
+    });
+  });
+
+  it("text-only configs are unchanged", () => {
+    const result = expectOk(compileDoc(validDoc()));
+    expect(result.config.triggers[0]!.steps[0]!.prompt).toEqual([
+      {
+        kind: "text",
+        value: "Fix ${{ event.title }} on ${{ routing.environment }} (${{ routing.daemon }})",
+      },
+    ]);
   });
 });
 

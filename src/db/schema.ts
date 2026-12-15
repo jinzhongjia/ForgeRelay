@@ -24,6 +24,20 @@ import type { Sql } from "./sql";
 // authorization rows for the agent config API. Only HMAC(pepper, …)
 // hashes of the device/user codes are stored, never the raw codes; rows
 // are single-use (deleted when the token is issued).
+// Schema v8 (additive): trigger_runs reaction lifecycle — comment_kind
+// (which reaction endpoint the triggering comment id belongs to),
+// reaction_id (current GitHub reaction id) and reaction_content
+// ('eyes' | '+1' | '-1'), so the 👀 posted at accept time can be deleted
+// and replaced by 👍/👎 when the run reaches a terminal state (upstream
+// provider.ts reaction lifecycle, per-run here). All nullable integers /
+// text; existing runs simply have no stored reaction.
+// Schema v9 (additive): global prompt partials — prompt_partials (current
+// content per relative path, optimistic-concurrency version, content hash)
+// and prompt_partial_revisions (append-only history incl. deletions), plus
+// executions.prompt_partials (JSON TEXT audit of the partials a dispatch
+// actually used: [{path, contentHash, version}]). Upstream stores partials
+// in the repo; ForgeRelay stores them in the hub (design deviation) and
+// reads them live at dispatch.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -236,7 +250,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 9;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -442,6 +456,63 @@ function migrateV7(sql: Sql): void {
   );
 }
 
+/**
+ * v8 migration (additive only, idempotent): per-run GitHub reaction
+ * lifecycle state on trigger_runs. `comment_kind` records which reaction
+ * endpoint the triggering comment belongs to ('comment' | 'review_comment',
+ * NULL for issue/PR-item reactions); `reaction_id` / `reaction_content`
+ * track the currently posted reaction ('eyes' at accept time, replaced by
+ * '+1' / '-1' at the run's terminal state). Integers/text only, nullable.
+ */
+function migrateV8(sql: Sql): void {
+  if (!columnNames(sql, "trigger_runs").has("comment_kind")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN comment_kind TEXT");
+  }
+  if (!columnNames(sql, "trigger_runs").has("reaction_id")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN reaction_id INTEGER");
+  }
+  if (!columnNames(sql, "trigger_runs").has("reaction_content")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN reaction_content TEXT");
+  }
+}
+
+/**
+ * v9 migration (additive only, idempotent): the global prompt-partial
+ * library. `prompt_partials` holds the current content per relative path
+ * (version = optimistic-concurrency counter, content_hash = SHA-256 hex);
+ * `prompt_partial_revisions` is append-only history including deletions
+ * (a deletion writes the next version with deleted=1, so version numbers
+ * stay monotonic across delete/recreate). `executions.prompt_partials`
+ * records, as JSON TEXT, which partials (path/contentHash/version) a
+ * dispatch used — never partial content, and never part of the
+ * continuation compatibility fingerprint.
+ */
+function migrateV9(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS prompt_partials (" +
+      "path TEXT PRIMARY KEY, " +
+      "content TEXT NOT NULL, " +
+      "content_hash TEXT NOT NULL, " +
+      "version INTEGER NOT NULL, " +
+      "updated_at INTEGER NOT NULL, " +
+      "updated_by TEXT NOT NULL" +
+      ");" +
+      "CREATE TABLE IF NOT EXISTS prompt_partial_revisions (" +
+      "path TEXT, " +
+      "version INTEGER, " +
+      "content TEXT, " +
+      "content_hash TEXT, " +
+      "created_at INTEGER, " +
+      "created_by TEXT, " +
+      "deleted INTEGER NOT NULL DEFAULT 0, " +
+      "PRIMARY KEY(path, version)" +
+      ");",
+  );
+  if (!columnNames(sql, "executions").has("prompt_partials")) {
+    sql.run("ALTER TABLE executions ADD COLUMN prompt_partials TEXT");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -450,6 +521,8 @@ export function migrate(sql: Sql): void {
   migrateV5(sql);
   migrateV6(sql);
   migrateV7(sql);
+  migrateV8(sql);
+  migrateV9(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

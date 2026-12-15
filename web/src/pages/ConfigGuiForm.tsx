@@ -101,6 +101,13 @@ function promptBlockText(block: () => unknown): string {
   return isRecord(value) ? readString(value, "text") : "";
 }
 
+/** The include path when the block is an `{ include }` partial block, else null. */
+function promptBlockInclude(block: () => unknown): string | null {
+  const value = block();
+  if (!isRecord(value)) return null;
+  return typeof value["include"] === "string" ? value["include"] : null;
+}
+
 function CsvField(props: {
   id: string;
   label: string;
@@ -717,23 +724,49 @@ function TriggerCard(props: {
                   <Index each={promptBlocks()}>
                     {(block, blockIndex) => (
                       <div class="field-row config-prompt-row">
-                        <Field
-                          label={`Prompt #${blockIndex + 1}`}
-                          id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}`}
+                        <Show
+                          when={promptBlockInclude(block) !== null}
+                          fallback={
+                            <Field
+                              label={`Prompt #${blockIndex + 1}`}
+                              id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}`}
+                            >
+                              <Textarea
+                                id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}`}
+                                rows={2}
+                                class="mono-area"
+                                value={promptBlockText(block)}
+                                onInput={(event) => {
+                                  const value = event.currentTarget.value;
+                                  mutatePrompt(si(), blockIndex, (target) => {
+                                    delete target["include"];
+                                    setRequiredString(target, "text", value);
+                                  });
+                                }}
+                              />
+                            </Field>
+                          }
                         >
-                          <Textarea
-                            id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}`}
-                            rows={2}
-                            class="mono-area"
-                            value={promptBlockText(block)}
-                            onInput={(event) => {
-                              const value = event.currentTarget.value;
-                              mutatePrompt(si(), blockIndex, (target) => {
-                                setRequiredString(target, "text", value);
-                              });
-                            }}
-                          />
-                        </Field>
+                          <Field
+                            label={`Prompt #${blockIndex + 1}（include 片段）`}
+                            id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}-include`}
+                            help="引用全局提示词片段库中的路径（如 partials/pr-review.md），分发时实时读取最新内容"
+                          >
+                            <Input
+                              id={`gui-step-${props.triggerIndex}-${si()}-prompt-${blockIndex}-include`}
+                              class="mono-area"
+                              value={promptBlockInclude(block) ?? ""}
+                              placeholder="partials/x.md"
+                              onInput={(event) => {
+                                const value = event.currentTarget.value;
+                                mutatePrompt(si(), blockIndex, (target) => {
+                                  delete target["text"];
+                                  setRequiredString(target, "include", value);
+                                });
+                              }}
+                            />
+                          </Field>
+                        </Show>
                         <Button
                           variant="ghost"
                           size="sm"

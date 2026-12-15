@@ -668,6 +668,20 @@ describe("processReceipt: explicit reroute cancels a never-dispatched run (R1)",
     expect(bodies[0]).toContain("cancelled");
     expect(bodies[0]).toContain("已取消");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
+
+    // Reaction lifecycle for the superseded (rejected) run: its 👀 (first
+    // fake reaction id, 1000, on comment 99) is deleted and replaced 👎.
+    expect(githubCalls(ctx, "deleteReaction")).toEqual([
+      [42, "owner/repo", { kind: "comment", id: 99 }, 1000],
+    ]);
+    expect(
+      githubCalls(ctx, "addReaction").filter((args) => args[3] === "-1"),
+    ).toEqual([[42, "owner/repo", { kind: "comment", id: 99 }, "-1"]]);
+    expect(runByCommentId(ctx, 99)).toMatchObject({ status: "rejected" });
+    const superseded = ctx.sql.one<{ reaction_content: string | null }>(
+      "SELECT reaction_content FROM trigger_runs WHERE comment_id = 99",
+    );
+    expect(superseded?.reaction_content).toBe("-1");
   });
 
   it("a repeat explicit comment for the SAME device is a separate queued task, not a reroute", async () => {

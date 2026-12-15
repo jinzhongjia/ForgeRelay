@@ -9,6 +9,7 @@ import { GithubPage } from "./pages/Github";
 import { ConfigListPage } from "./pages/ConfigList";
 import { ConfigEditorPage, ConfigNewPage } from "./pages/ConfigEditor";
 import { ConfigRevisionPage } from "./pages/ConfigRevision";
+import { PartialsPage } from "./pages/Partials";
 import { SimulatorPage } from "./pages/Simulator";
 import { ActivityPage } from "./pages/Activity";
 import { ActivityDetailPage } from "./pages/ActivityDetail";
@@ -52,6 +53,7 @@ export default function App() {
       <Route path="/config/new" component={ConfigNewPage} />
       <Route path="/config/:projectId" component={ConfigEditorPage} />
       <Route path="/config/:projectId/revisions/:version" component={ConfigRevisionPage} />
+      <Route path="/partials" component={PartialsPage} />
       <Route path="/simulator" component={SimulatorPage} />
       <Route path="/activity" component={ActivityPage} />
       <Route path="/activity/:runId" component={ActivityDetailPage} />

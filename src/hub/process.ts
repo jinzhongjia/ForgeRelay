@@ -14,7 +14,7 @@ import { getActiveConfig, getProjectByRepo } from "../config/store";
 import type { CompiledTrigger } from "../config/compile";
 import { executionIdFor } from "./ids";
 import { routeRun, isFallbackDefault, existingDecisionForRun, type RoutingDecision } from "./routing";
-import { HUB_REPLY_MARKER, acknowledge, rejectionNotice, routingNotice, supersededNotice } from "./replies";
+import { HUB_REPLY_MARKER, acknowledge, reactToRunOutcome, rejectionNotice, routingNotice, supersededNotice } from "./replies";
 
 // Receipt processing (design §2.3, plan §7): classify → match → parse
 // invocation → route → accept run in one transaction → reactions/notices.
@@ -466,12 +466,13 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       const prompt = classified.text;
 
       let supersededCount = 0;
+      const supersededRunIds: string[] = [];
       const inserted = ctx.sql.transaction((): boolean => {
         const runInsert = ctx.sql.run(
           "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
-            "review_key, repo_full_name, installation_id, item_number, comment_id, inputs, prompt, context, " +
+            "review_key, repo_full_name, installation_id, item_number, comment_id, comment_kind, inputs, prompt, context, " +
             "error, queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at) " +
-            "VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?) " +
+            "VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?) " +
             "ON CONFLICT DO NOTHING",
           runId,
           receiptId,
@@ -483,6 +484,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
           event.installationId,
           classified.item?.number ?? null,
           classified.commentId,
+          classified.commentKind,
           JSON.stringify(invocation.inputs),
           prompt,
           contextJson,
@@ -556,6 +558,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
             );
             ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", old.id);
             supersededCount += 1;
+            supersededRunIds.push(old.id);
           }
         }
         return true;
@@ -580,7 +583,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       }
 
       anyAccepted = true;
-      await acknowledge(ctx, target);
+      await acknowledge(ctx, target, runId);
       if (decision.source === "ai" || isFallbackDefault(decision)) {
         await routingNotice(ctx, {
           ...target,
@@ -590,6 +593,11 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       }
       if (supersededCount > 0) {
         await supersededNotice(ctx, target);
+        // Superseded runs are terminal (rejected/cancelled): replace their
+        // stored 👀 with 👎 (idempotent helper; failures swallowed there).
+        for (const supersededRunId of supersededRunIds) {
+          await reactToRunOutcome(ctx, supersededRunId, "-1");
+        }
       }
     }
 

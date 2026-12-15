@@ -2,6 +2,10 @@ import { z } from "zod";
 import { compileConfig } from "../../config/compile";
 import { validateAgentsWithDaemons } from "../../daemons/agent-validation";
 import {
+  getPartialContentMap,
+  listPromptPartialPaths,
+} from "../../config/partials-store";
+import {
   activateRevision,
   daemonSlugWarnings,
   diffLines,
@@ -180,7 +184,9 @@ export function handleConfigDiff(ac: PanelApiContext, projectId: string): Respon
 
 export async function handleValidateConfig(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
   const input = parseWith(validateSchema, rawBody);
-  const compiled = compileConfig(input.yaml);
+  const compiled = compileConfig(input.yaml, {
+    partials: getPartialContentMap(ac.ctx.sql),
+  });
   if (!compiled.ok) {
     const body: ConfigValidateResponse = { ok: false, errors: compiled.errors, warnings: compiled.warnings };
     return jsonResponse(body);
@@ -242,6 +248,7 @@ export async function handleGenerateConfig(
     currentYaml,
     ...(repo !== undefined ? { repo } : {}),
     daemons,
+    partialPaths: listPromptPartialPaths(ac.ctx.sql),
   });
   const target = projectId ?? repo ?? "config";
   if (!result.ok) {
@@ -260,7 +267,9 @@ export async function handleGenerateConfig(
   // Defense in depth: the generator already compiled the YAML, but the
   // handler never trusts a service result without the same validation the
   // save path uses.
-  const compiled = compileConfig(result.yaml);
+  const compiled = compileConfig(result.yaml, {
+    partials: getPartialContentMap(ac.ctx.sql),
+  });
   if (!compiled.ok) {
     audit(ac.ctx, ac.username, "config.ai_generate", target, {
       ok: false,
@@ -301,7 +310,7 @@ export async function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): P
   // Daemon agent validation runs before the save transaction: a model /
   // mode the target daemon does not offer blocks the save with field-level
   // errors; an offline or older daemon only adds warnings.
-  const precheck = compileConfig(input.yaml);
+  const precheck = compileConfig(input.yaml, { partials: getPartialContentMap(ac.ctx.sql) });
   const daemonCheck = precheck.ok
     ? await validateAgentsWithDaemons(ac.ctx, precheck.config)
     : { errors: [], warnings: [] };

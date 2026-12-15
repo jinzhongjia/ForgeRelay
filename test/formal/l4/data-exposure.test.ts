@@ -64,10 +64,14 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: ["project_id", "version", "yaml", "compiled", "author", "note", "base_version", "created_at"],
   },
   trigger_runs: {
+    // v8 reaction-lifecycle columns (comment_kind, reaction_id,
+    // reaction_content) are internal hub state: neither panel-API nor
+    // debug-exported (absent from both allowlists below).
     columns: [
       "id", "receipt_id", "project_id", "config_version", "trigger_name", "status", "review_key",
       "repo_full_name", "installation_id", "item_number", "comment_id", "inputs", "prompt",
       "context", "error", "queued_notice_sent", "startup_deadline_at", "deadline_at", "created_at", "updated_at",
+      "comment_kind", "reaction_id", "reaction_content",
     ],
     api: [
       "id", "receipt_id", "project_id", "config_version", "trigger_name", "status",
@@ -100,7 +104,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "id", "run_id", "step_run_id", "daemon_id", "status", "agent_id", "workspace_id",
       "launch_intent", "completion_token_hash", "startup_deadline_at",
       "idle_deadline_at", "hard_deadline_at", "summary", "error", "created_at", "updated_at",
-      "agent_session_id",
+      "agent_session_id", "prompt_partials",
     ],
     api: [
       "id", "daemon_id", "status", "agent_id", "workspace_id", "startup_deadline_at",
@@ -109,8 +113,22 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: [
       "id", "run_id", "step_run_id", "daemon_id", "status", "agent_id", "workspace_id",
       "launch_intent", "startup_deadline_at", "idle_deadline_at", "hard_deadline_at",
-      "summary", "error", "created_at", "updated_at",
+      "summary", "error", "prompt_partials", "created_at", "updated_at",
     ],
+  },
+  // v9 prompt partials: operator-authored content exported like configs;
+  // the panel partials endpoints expose every column of prompt_partials,
+  // and the revision views (?revisions list without content, ?version=N
+  // with content, plus the deleted listing) expose every revision column.
+  prompt_partials: {
+    columns: ["path", "content", "content_hash", "version", "updated_at", "updated_by"],
+    api: ["path", "content", "content_hash", "version", "updated_at", "updated_by"],
+    debug: ["path", "content", "content_hash", "version", "updated_at", "updated_by"],
+  },
+  prompt_partial_revisions: {
+    columns: ["path", "version", "content", "content_hash", "created_at", "created_by", "deleted"],
+    api: ["path", "version", "content", "content_hash", "created_at", "created_by", "deleted"],
+    debug: ["path", "version", "content", "content_hash", "created_at", "created_by", "deleted"],
   },
   pending_rpcs: {
     columns: [
@@ -300,6 +318,7 @@ const PRESENCE_TOKEN: Record<string, { panel?: string; debug?: string }> = {
   "github_installations.suspended": { panel: '"suspended":true', debug: '"suspended":1' },
   "daemons.connected": { panel: '"connected":true', debug: '"connected":1' },
   "trigger_runs.queued_notice_sent": { panel: '"queuedNoticeSent":true', debug: '"queued_notice_sent":1' },
+  "prompt_partial_revisions.deleted": { panel: '"deleted":true', debug: '"deleted":1' },
   "meta.key": { debug: '"schema_version"' },
   "audit_log.id": {},
 };
@@ -427,6 +446,8 @@ async function seedCanaries(ctx: TestContext): Promise<{
     error: C("trigger_runs", "error"), queued_notice_sent: 1,
     startup_deadline_at: N("trigger_runs", "startup_deadline_at"), deadline_at: N("trigger_runs", "deadline_at"),
     created_at: N("trigger_runs", "created_at"), updated_at: N("trigger_runs", "updated_at"),
+    comment_kind: C("trigger_runs", "comment_kind"), reaction_id: N("trigger_runs", "reaction_id"),
+    reaction_content: C("trigger_runs", "reaction_content"),
   });
   ins(ctx, "routing_decisions", {
     run_id: C("trigger_runs", "id"), source: "ai", environment: C("routing_decisions", "environment"),
@@ -453,6 +474,9 @@ async function seedCanaries(ctx: TestContext): Promise<{
     startup_deadline_at: N("executions", "startup_deadline_at"), idle_deadline_at: N("executions", "idle_deadline_at"),
     hard_deadline_at: N("executions", "hard_deadline_at"), summary: C("executions", "summary"),
     error: C("executions", "error"), created_at: N("executions", "created_at"), updated_at: N("executions", "updated_at"),
+    prompt_partials: JSON.stringify([
+      { path: "partials/seeded.md", contentHash: C("executions", "prompt_partials"), version: 3 },
+    ]),
   });
   ins(ctx, "pending_rpcs", {
     request_id: C("pending_rpcs", "request_id"), daemon_id: C("daemons", "id"),
@@ -477,6 +501,22 @@ async function seedCanaries(ctx: TestContext): Promise<{
   ins(ctx, "installation_token_cache", { installation_id: N("installation_token_cache", "installation_id"), token_ciphertext: C("installation_token_cache", "token_ciphertext"), expires_at: N("installation_token_cache", "expires_at") });
   ins(ctx, "delivery_checks", { delivery_guid: C("delivery_checks", "delivery_guid"), checked_at: N("delivery_checks", "checked_at") });
   ins(ctx, "audit_log", { at: N("audit_log", "at"), actor: C("audit_log", "actor"), action: C("audit_log", "action"), target: C("audit_log", "target"), detail: JSON.stringify({ x: C("audit_log", "detail") }) });
+
+  // Prompt-partial canaries: the path canary is a single valid relative
+  // segment so the panel detail endpoint (`/panel/api/partials/<path>`)
+  // resolves it in the sweep below.
+  ins(ctx, "prompt_partials", {
+    path: C("prompt_partials", "path"), content: C("prompt_partials", "content"),
+    content_hash: C("prompt_partials", "content_hash"), version: N("prompt_partials", "version"),
+    updated_at: N("prompt_partials", "updated_at"), updated_by: C("prompt_partials", "updated_by"),
+  });
+  canaryStrings.set("prompt_partial_revisions.deleted", "1");
+  ins(ctx, "prompt_partial_revisions", {
+    path: C("prompt_partial_revisions", "path"), version: N("prompt_partial_revisions", "version"),
+    content: C("prompt_partial_revisions", "content"), content_hash: C("prompt_partial_revisions", "content_hash"),
+    created_at: N("prompt_partial_revisions", "created_at"), created_by: C("prompt_partial_revisions", "created_by"),
+    deleted: 1,
+  });
 
   return {
     sessionCookie: `${sessionCookieName(ctx.publicUrl)}=${token}`,
@@ -520,6 +560,11 @@ describe("L4 data exposure: behavioural sweep", () => {
       `/panel/api/configs/${ids.projectId}/diff?from=${activeVersion}&to=${activeVersion + 1}`,
       `/panel/api/configs/${ids.projectId}/export`,
       "/panel/api/configs/starter",
+      "/panel/api/partials",
+      "/panel/api/partials?includeDeleted=1",
+      `/panel/api/partials/${encodeURIComponent(C("prompt_partials", "path"))}`,
+      `/panel/api/partials/${encodeURIComponent(C("prompt_partial_revisions", "path"))}?revisions`,
+      `/panel/api/partials/${encodeURIComponent(C("prompt_partial_revisions", "path"))}?version=${N("prompt_partial_revisions", "version")}`,
       "/panel/api/account/sessions",
       "/panel/api/account/api-keys",
       "/panel/api/system",

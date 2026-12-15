@@ -148,11 +148,19 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     listInstallationRepos: [],
     listFailedDeliveries: [],
   };
+  // Deterministic reaction ids: the first created reaction is 1000.
+  let nextReactionId = 1000;
   return {
     calls,
     results,
-    async addReaction(installationId, repo, target, content): Promise<void> {
+    async addReaction(installationId, repo, target, content): Promise<number> {
       record("addReaction", [installationId, repo, target, content]);
+      const id = nextReactionId;
+      nextReactionId += 1;
+      return id;
+    },
+    async deleteReaction(installationId, repo, target, reactionId): Promise<void> {
+      record("deleteReaction", [installationId, repo, target, reactionId]);
     },
     async createComment(installationId, repo, issueNumber, body) {
       record("createComment", [installationId, repo, issueNumber, body]);

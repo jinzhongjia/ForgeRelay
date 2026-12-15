@@ -1,5 +1,6 @@
 import type { HubContext } from "./context";
 import { compileConfig, type CompiledConfig, type ConfigIssue } from "../config/compile";
+import { getPartialContentMap } from "../config/partials-store";
 import {
   daemonSlugWarnings,
   getActiveConfig,
@@ -152,7 +153,9 @@ export async function simulate(
   let errors: ConfigIssue[] | undefined;
   let warnings: ConfigIssue[] | undefined;
   if (input.yaml !== undefined) {
-    const compiled = compileConfig(input.yaml);
+    const compiled = compileConfig(input.yaml, {
+      partials: getPartialContentMap(ctx.sql),
+    });
     if (!compiled.ok) {
       errors = compiled.errors;
       warnings = compiled.warnings;

@@ -13,6 +13,7 @@ import {
   type WorktreeTarget,
 } from "./schema";
 import { extractVariables, validateTemplate, type ConfigIssue } from "./template";
+import { validatePromptPartialPath } from "./partials";
 
 export type { ConfigIssue } from "./template";
 
@@ -59,6 +60,18 @@ export interface CompiledGitHubAuthority {
   permissions: Record<string, GitHubPermissionLevel>;
 }
 
+/**
+ * A compiled prompt block. `include` keeps only the (validated, normalized)
+ * hub partial path — never the content: upstream pins partial content into
+ * the compiled config (`.reference/hub/src/config/compiler.ts`
+ * `compilePromptBlocks`), but ForgeRelay partials are hub-stored and read
+ * live at dispatch, so edits take effect without a new config version
+ * (documented deviation).
+ */
+export type CompiledPromptBlock =
+  | { kind: "text"; value: string }
+  | { kind: "include"; path: string };
+
 export interface CompiledStep {
   id: string;
   environment: string;
@@ -68,7 +81,7 @@ export interface CompiledStep {
   agent: AgentConfig;
   continuation?: ContinuationPolicy;
   title?: string;
-  prompt: string[];
+  prompt: CompiledPromptBlock[];
   env?: Record<string, string>;
   /** Upstream step `background` (default false): hide agent in the Paseo UI. */
   background: boolean;
@@ -227,16 +240,8 @@ function findUnsupportedFeatures(raw: unknown): ConfigIssue[] {
           message: 'unsupported feature: step "tools" is not supported',
         });
       }
-      const prompt: unknown = step["prompt"];
-      if (!Array.isArray(prompt)) return;
-      prompt.forEach((block: unknown, blockIndex) => {
-        if (isRecord(block) && "include" in block) {
-          errors.push({
-            path: [...stepPath, "prompt", blockIndex, "include"],
-            message: "unsupported feature: prompt include partials are not supported",
-          });
-        }
-      });
+      // Prompt `{ include }` blocks are supported (hub-stored partials);
+      // they are validated against the partial map in compileConfig below.
     });
   });
   return errors;
@@ -286,7 +291,19 @@ function validateFieldTemplate(
   }
 }
 
-export function compileConfig(yamlText: string): CompileResult {
+export interface CompileConfigOptions {
+  /**
+   * Current hub partial library (path -> content). When given, every
+   * `{ include }` block must resolve in it and the partial's templates are
+   * validated with that step's rules. Callers compiling for validate/save
+   * MUST pass this; callers compiling without a partial source omit it and
+   * includes are accepted on path validity alone (existence is then a
+   * dispatch-time concern, never a load-time failure).
+   */
+  partials?: ReadonlyMap<string, string>;
+}
+
+export function compileConfig(yamlText: string, options?: CompileConfigOptions): CompileResult {
   let raw: unknown;
   try {
     raw = parseYaml(yamlText);
@@ -715,13 +732,39 @@ export function compileConfig(yamlText: string): CompileResult {
         );
       }
       step.prompt.forEach((block, blockIndex) => {
-        validateFieldTemplate(
-          block.text,
-          [...stepPath, "prompt", blockIndex],
-          declaredInputNames,
-          routingAllowed,
-          errors,
-        );
+        const blockPath: (string | number)[] = [...stepPath, "prompt", blockIndex];
+        if ("text" in block) {
+          validateFieldTemplate(block.text, blockPath, declaredInputNames, routingAllowed, errors);
+          return;
+        }
+        // `{ include }`: validate the hub-relative path, then (when the
+        // caller supplied the partial library) require the partial to
+        // exist and validate its templates with this step's text-block
+        // rules. All include errors report at the include path. Stored
+        // partials are static-only (see partials-store), so this is a
+        // second line of defence for this trigger's context.
+        const includePath: (string | number)[] = [...blockPath, "include"];
+        let normalized: string;
+        try {
+          normalized = validatePromptPartialPath(block.include);
+        } catch (error) {
+          errors.push({
+            path: includePath,
+            message: error instanceof Error ? error.message : "invalid prompt partial path",
+          });
+          return;
+        }
+        if (options?.partials !== undefined) {
+          const content = options.partials.get(normalized);
+          if (content === undefined) {
+            errors.push({
+              path: includePath,
+              message: `prompt partial not found: ${normalized}`,
+            });
+          } else {
+            validateFieldTemplate(content, includePath, declaredInputNames, routingAllowed, errors);
+          }
+        }
       });
       for (const [key, value] of Object.entries(step.env ?? {})) {
         validateFieldTemplate(
@@ -889,7 +932,12 @@ export function compileConfig(yamlText: string): CompileResult {
           ? { continuation: cloneJson(step.continuation) as ContinuationPolicy }
           : {}),
         ...(step.title !== undefined ? { title: step.title } : {}),
-        prompt: step.prompt.map((block) => block.text),
+        prompt: step.prompt.map(
+          (block): CompiledPromptBlock =>
+            "text" in block
+              ? { kind: "text", value: block.text }
+              : { kind: "include", path: validatePromptPartialPath(block.include) },
+        ),
         ...(step.env !== undefined ? { env: { ...step.env } } : {}),
         background: step.background ?? false,
         ...(step.github !== undefined

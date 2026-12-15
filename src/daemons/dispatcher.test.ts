@@ -9,6 +9,8 @@ import {
 import { acceptSession, handleFrame } from "./session";
 import { sendCreateAgentRequest } from "./rpc";
 import { saveConfig } from "../config/store";
+import { putPromptPartial } from "../config/partials-store";
+import { hashPromptPartialContent } from "../config/partials";
 import { base64urlEncode, sha256Bytes } from "../security/crypto";
 import { deriveCompletionToken } from "../executions/completion";
 import { handleMcp } from "../executions/mcp";
@@ -1583,4 +1585,184 @@ describe("dispatcher", () => {
       expect(exec.error).toBe("invalid_worktree_pr_number");
     });
   }
+
+  // --- prompt partials (hub-stored, live at dispatch) ----------------------
+
+  function includeYaml(promptLines: string[], extraStepLines: string[] = []): string {
+    return [
+      "repo: owner/repo",
+      "environments:",
+      "  - name: linux",
+      "    kind: daemon",
+      "    daemon: linux-box",
+      "    cwd: /src/repo",
+      '    worktree: { mode: branch-off, newBranch: "forge/${{ event.number }}" }',
+      "triggers:",
+      "  - name: fix",
+      "    on: github.issue_comment_created",
+      "    max_runtime: 2h",
+      '    filters: { pattern: "@forge", from_users: [me] }',
+      "    routing: { input: device, candidates: [linux], default: linux, auto: { enabled: false } }",
+      "    steps:",
+      "      - id: fix",
+      '        environment: "${{ routing.environment }}"',
+      "        max_runtime: 1h",
+      "        idle_timeout: 5m",
+      "        startup_timeout: 30m",
+      "        agent: { provider: claude, model: m1, mode: bypassPermissions }",
+      ...extraStepLines,
+      "        prompt:",
+      ...promptLines,
+      "",
+    ].join("\n");
+  }
+
+  async function seedIncludeProject(
+    ctx: TestContext,
+    promptLines: string[],
+    extraStepLines: string[] = [],
+  ): Promise<{ projectId: string; version: number }> {
+    const result = saveConfig(
+      { sql: ctx.sql, now: ctx.now, uuid: ctx.uuid },
+      { yaml: includeYaml(promptLines, extraStepLines), author: "test", baseVersion: null },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("seed include config failed");
+    return { projectId: result.projectId, version: result.version };
+  }
+
+  async function putPartial(ctx: TestContext, path: string, content: string, baseVersion: number | null): Promise<void> {
+    const res = await putPromptPartial(ctx, { path, content, baseVersion, actor: "test" });
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error("put partial failed");
+  }
+
+  function promptTexts(ctx: TestContext, daemonId: string): string[] {
+    return framesOfType(ctx, daemonId, "send_agent_message_request").map(
+      (m) => String(m["text"] ?? ""),
+    );
+  }
+
+  it("partials: include blocks render live content (edit between runs changes run 2) and are audited on the execution", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    await putPartial(ctx, "partials/shared.md", "Shared v1 for ${{ event.title }}", null);
+    const project = await seedIncludeProject(ctx, [
+      '          - text: "intro"',
+      '          - include: "partials/shared.md"',
+    ]);
+
+    seedRun(ctx, project, { runId: "run-1", steps: [{ stepId: "fix", executionId: "exec-1" }], waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-1");
+    expect(promptTexts(ctx, daemonId).join("\n")).toContain("Shared v1 for Path bug");
+
+    const row1 = ctx.sql.one<{ prompt_partials: string | null }>(
+      "SELECT prompt_partials FROM executions WHERE id = 'exec-1'",
+    );
+    expect(JSON.parse(row1?.prompt_partials ?? "null")).toEqual([
+      {
+        path: "partials/shared.md",
+        contentHash: await hashPromptPartialContent("Shared v1 for ${{ event.title }}"),
+        version: 1,
+      },
+    ]);
+
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    expect((await mcpFinish(ctx, "exec-1", "run one done")).status).toBe(200);
+
+    // Edit the partial; the next run (same config version) uses new content.
+    await putPartial(ctx, "partials/shared.md", "Shared v2 for ${{ event.title }}", 1);
+    seedRun(ctx, project, { runId: "run-2", steps: [{ stepId: "fix", executionId: "exec-2" }], waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-2")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-2", "agent-2");
+    const texts = promptTexts(ctx, daemonId);
+    expect(texts[texts.length - 1]).toContain("Shared v2 for Path bug");
+    expect(texts[texts.length - 1]).not.toContain("Shared v1");
+
+    const row2 = ctx.sql.one<{ prompt_partials: string | null }>(
+      "SELECT prompt_partials FROM executions WHERE id = 'exec-2'",
+    );
+    expect(JSON.parse(row2?.prompt_partials ?? "null")).toEqual([
+      {
+        path: "partials/shared.md",
+        contentHash: await hashPromptPartialContent("Shared v2 for ${{ event.title }}"),
+        version: 2,
+      },
+    ]);
+  });
+
+  it("partials: a missing partial at dispatch fails prompt_partial_missing before send, nothing reaches the daemon, content never logged", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    await putPartial(ctx, "partials/kept.md", "kept block", null);
+    await putPartial(ctx, "partials/gone.md", "GONE_PARTIAL_CANARY content", null);
+    const project = await seedIncludeProject(ctx, [
+      '          - include: "partials/kept.md"',
+      '          - include: "partials/gone.md"',
+    ]);
+    seedRun(ctx, project, { runId: "run-1", steps: [{ stepId: "fix", executionId: "exec-1" }], waitingForDaemonId: daemonId });
+
+    // Simulate the partial disappearing after the config was saved (the
+    // store's delete guard refuses in-use deletes; a row can still vanish
+    // via restore/backup surgery, and dispatch must fail cleanly).
+    ctx.sql.run("DELETE FROM prompt_partials WHERE path = 'partials/gone.md'");
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("failed");
+    expect(frames(ctx, daemonId)).toEqual([]);
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("failed");
+    expect(exec.error).toBe("prompt_partial_missing");
+    expect(JSON.stringify(ctx.fakes.logs)).not.toContain("GONE_PARTIAL_CANARY");
+    // The partial resolved before the missing one is audited on the execution.
+    const row = ctx.sql.one<{ prompt_partials: string | null }>(
+      "SELECT prompt_partials FROM executions WHERE id = 'exec-1'",
+    );
+    expect(JSON.parse(row?.prompt_partials ?? "null")).toEqual([
+      { path: "partials/kept.md", contentHash: await hashPromptPartialContent("kept block"), version: 1 },
+    ]);
+  });
+
+  it("partials: editing a partial does not reset a continuation conversation", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    await putPartial(ctx, "partials/shared.md", "continuation v1 ${{ event.number }}", null);
+    const project = await seedIncludeProject(
+      ctx,
+      ['          - include: "partials/shared.md"'],
+      ["        continuation: { mode: conversation }"],
+    );
+
+    seedRun(ctx, project, { runId: "run-1", steps: [{ stepId: "fix", executionId: "exec-1" }], waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    const finish = await mcpFinish(ctx, "exec-1", "first done");
+    expect(finish.status).toBe(200);
+    expect(runStatus(ctx, "run-1")).toBe("succeeded");
+    const createsBefore = framesOfType(ctx, daemonId, "create_agent_request").length;
+    expect(createsBefore).toBe(1);
+
+    await putPartial(ctx, "partials/shared.md", "continuation v2 ${{ event.number }}", 1);
+    seedRun(ctx, project, { runId: "run-2", steps: [{ stepId: "fix", executionId: "exec-2" }], waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-2")).toBe("dispatched");
+    // No fresh agent: the conversation is reused and steered with the new
+    // live partial content.
+    expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(createsBefore);
+    await driveWatch(ctx, daemonId, generation, "exec-2", "agent-1");
+    const texts = promptTexts(ctx, daemonId);
+    expect(texts[texts.length - 1]).toContain("continuation v2 7");
+    expect(texts[texts.length - 1]).not.toContain("continuation v1");
+    expect(
+      ctx.fakes.logs.filter((l) => l.event === "dispatcher.continuation_reset"),
+    ).toEqual([]);
+    const sessions = ctx.sql.all<{ id: string }>("SELECT id FROM agent_sessions");
+    expect(sessions).toHaveLength(1);
+  });
 });

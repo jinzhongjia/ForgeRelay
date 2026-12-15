@@ -1,6 +1,8 @@
 import type { HubContext } from "../hub/context";
 import type { Dispatcher, DispatchOutcome } from "./types";
 import { getRevision } from "../config/store";
+import { getPromptPartial } from "../config/partials-store";
+import type { CompiledPromptBlock } from "../config/compile";
 import { renderTemplate } from "../config/template";
 import type { WorktreeTarget } from "../config/schema";
 import { getDaemonBySlug, getDaemonRow, rowToDaemon, type DaemonRecord } from "./enrollment";
@@ -254,6 +256,13 @@ function activeExecutionCount(ctx: HubContext, daemonId: string): number {
   return row?.n ?? 0;
 }
 
+/** JSON audit of the partials a dispatch used: [{path, contentHash, version}]. Never content. */
+export interface UsedPromptPartial {
+  path: string;
+  contentHash: string;
+  version: number;
+}
+
 async function insertExecutionRow(
   ctx: HubContext,
   input: {
@@ -267,6 +276,7 @@ async function insertExecutionRow(
     agentSessionId?: string | null;
     agentId?: string | null;
     workspaceId?: string | null;
+    promptPartials?: string | null;
   },
 ): Promise<void> {
   const existing = getExecution(ctx, input.executionId);
@@ -293,14 +303,15 @@ function insertExecutionRowSync(
     agentSessionId?: string | null;
     agentId?: string | null;
     workspaceId?: string | null;
+    promptPartials?: string | null;
   },
   completionHash: string,
   now: number,
 ): void {
   ctx.sql.run(
     "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, agent_session_id, " +
-      "launch_intent, completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, 'spawning', ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?) " +
+      "launch_intent, completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, prompt_partials, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, 'spawning', ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ?) " +
       "ON CONFLICT(id) DO NOTHING",
     input.executionId,
     input.runId,
@@ -313,6 +324,7 @@ function insertExecutionRowSync(
     completionHash,
     input.startupDeadlineAt,
     input.hardDeadlineAt,
+    input.promptPartials ?? null,
     now,
     now,
   );
@@ -329,6 +341,7 @@ async function failBeforeSend(
   stepRun: StepRunRow,
   daemonId: string,
   reason: string,
+  promptPartials?: string | null,
 ): Promise<DispatchOutcome> {
   const executionId =
     stepRun.execution_id !== "" ? stepRun.execution_id : ctx.uuid();
@@ -340,7 +353,12 @@ async function failBeforeSend(
     intent: { runId: run.id, stepRunId: stepRun.id, stepId: stepRun.step_id },
     startupDeadlineAt: run.deadline_at,
     hardDeadlineAt: run.deadline_at,
+    promptPartials: promptPartials ?? null,
   });
+  // failExecution finalizes the run as failed; the terminal 👍/👎 reaction
+  // (👎 here, replacing 👀) is posted by lifecycle.finalizeExecution via
+  // reactToRunOutcome, so dispatch failures react exactly like agent
+  // failures — no separate reaction call on this path.
   await failExecution(ctx, executionId, reason);
   return "failed";
 }
@@ -419,7 +437,61 @@ export async function tryDispatchRun(
   const vars = buildTemplateVars(ctx, run, inputs, decision, environmentName, daemon.slug);
   const title =
     step.title !== undefined ? renderTemplate(step.title, vars) : undefined;
-  const prompt = step.prompt.map((block) => renderTemplate(block, vars)).join("\n\n");
+  // Prompt blocks render exactly like upstream (engine.ts): text blocks
+  // and partial content are template-rendered with the same vars and
+  // joined with "\n\n". Deviation: partial content is read LIVE from the
+  // hub library at dispatch (latest), not pinned to the config version —
+  // an edit between two runs changes the second run's prompt without any
+  // config save. A missing partial fails the run before anything is sent
+  // (no content in logs; only the path is recorded).
+  const renderedBlocks: string[] = [];
+  const usedPartials: UsedPromptPartial[] = [];
+  let missingPartialPath: string | null = null;
+  for (const block of step.prompt as Array<CompiledPromptBlock | string>) {
+    // Legacy pre-v9 compiled configs store prompt blocks as plain strings.
+    if (typeof block === "string") {
+      renderedBlocks.push(renderTemplate(block, vars));
+      continue;
+    }
+    if (block.kind === "text") {
+      renderedBlocks.push(renderTemplate(block.value, vars));
+      continue;
+    }
+    let partial: ReturnType<typeof getPromptPartial>;
+    try {
+      partial = getPromptPartial(ctx.sql, block.path);
+    } catch {
+      partial = undefined;
+    }
+    if (partial === undefined) {
+      missingPartialPath = block.path;
+      break;
+    }
+    usedPartials.push({
+      path: partial.path,
+      contentHash: partial.contentHash,
+      version: partial.version,
+    });
+    renderedBlocks.push(renderTemplate(partial.content, vars));
+  }
+  if (missingPartialPath !== null) {
+    ctx.log("warn", "dispatcher.prompt_partial_missing", {
+      runId: run.id,
+      stepId: step.id,
+      partialPath: missingPartialPath,
+    });
+    return failBeforeSend(
+      ctx,
+      run,
+      stepRun,
+      daemon.id,
+      "prompt_partial_missing",
+      usedPartials.length > 0 ? JSON.stringify(usedPartials) : null,
+    );
+  }
+  const prompt = renderedBlocks.join("\n\n");
+  const promptPartialsJson =
+    usedPartials.length > 0 ? JSON.stringify(usedPartials) : null;
   const authoredEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(step.env ?? {})) {
     authoredEnv[key] = renderTemplate(value, vars);
@@ -454,6 +526,9 @@ export async function tryDispatchRun(
     vars,
   );
   const continuationKey = continuation.key;
+  // Deliberately NOT in the fingerprint: the rendered prompt (and hence
+  // partial content/versions) — live partial edits must not reset
+  // continuation conversations.
   const continuationCompatibility =
     continuationKey === null
       ? null
@@ -671,6 +746,7 @@ export async function tryDispatchRun(
           agentSessionId: sessionId,
           agentId: reused ? sessionAgentId : null,
           workspaceId: reused ? sessionWorkspaceId : null,
+          promptPartials: promptPartialsJson,
         },
         completionHash,
         ctx.now(),

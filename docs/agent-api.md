@@ -89,7 +89,7 @@ curl -s https://hub.example.com/api/v1/projects/<projectId>/config -H "Authoriza
 | Endpoint | Scope | Returns |
 | --- | --- | --- |
 | `GET /api/v1/whoami` | any config scope | `{name, scopes, expiresAt}` |
-| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml}` — the full YAML schema text (including step `continuation`, `title`, `background`), the 8 semantic GitHub events, and a starter config |
+| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including step `continuation`, `title`, `background`, and prompt `include` blocks), the 8 semantic GitHub events, a starter config, and the existing partial paths (`partials: string[]`) |
 | `GET /api/v1/projects` | `config:read` | `{projects:[{id, repo, activeVersion, updatedAt}]}` |
 | `GET /api/v1/projects/:id/config` | `config:read` | `{projectId, repo, version, yaml}` (404 if none) |
 | `GET /api/v1/projects/:id/revisions` | `config:read` | `{revisions:[{version, author, note, createdAt}]}` |
@@ -97,6 +97,39 @@ curl -s https://hub.example.com/api/v1/projects/<projectId>/config -H "Authoriza
 | `GET /api/v1/devices/:slug/projects` | `config:read` | `{projects:[{id, name, rootPath}]}` as known to that daemon |
 | `POST /api/v1/config/validate` `{yaml}` | `config:read` | `{ok, errors, warnings}` (200 even when invalid — check `ok`) |
 | `POST /api/v1/configs` `{yaml, baseVersion, note?, projectId?}` | `config:write` | `200 {projectId, version, warnings}` on save; `409 {error:"conflict", currentVersion, currentYaml}` when `baseVersion` is stale (re-read and retry); `422 {error:"validation_failed", errors, warnings}` when the YAML is invalid |
+| `GET /api/v1/partials` | `config:read` | `{partials:[{path, version, contentHash, updatedAt, bytes}]}`; with `?includeDeleted=1` also `{deleted:[{path, version, contentHash, updatedAt, updatedBy, bytes, deleted:true}]}` (version = deletion revision), so deleted partials can be found and restored |
+| `GET /api/v1/partials/<path>` | `config:read` | `{path, version, content, contentHash, updatedAt}` (404 if missing; 422 if the path is invalid) |
+| `GET /api/v1/partials/<path>?revisions` | `config:read` | `{revisions:[{version, contentHash, createdAt, createdBy, deleted, bytes}]}` newest first, content excluded; 404 if the path never existed |
+| `GET /api/v1/partials/<path>?version=N` | `config:read` | `{path, version, content, contentHash, createdAt, createdBy, deleted}` for revision N; 404 unknown path/version, 400 if N is not a version number |
+| `PUT /api/v1/partials/<path>` `{content, baseVersion, note?}` | `config:write` | `200 {path, version}`; `409 {error:"conflict", currentVersion}` when `baseVersion` is stale (`null` creates); `422 {error:"validation_failed", errors}` when invalid |
+| `POST /api/v1/partials/<path>?restore` `{version, baseVersion, note?}` | `config:write` | `200 {path, version}` (the NEW version); restores revision `version` by writing its content as a new version (live at next dispatch, audited as `prompt_partial.restore` with `{path, fromVersion, version}`); `409 {currentVersion}` on stale `baseVersion` (`null` when the partial is currently deleted); `404` unknown path/version; `422` when the revision is a deletion row or its content fails current validation. A bare `POST` without `?restore` is 405 |
+| `DELETE /api/v1/partials/<path>?baseVersion=N` | `config:write` | `200 {path, deleted:true}`; `409 {error:"partial_in_use", usages:[{projectId, repo, trigger, step}]}` while an active config includes it; `409 {error:"conflict", currentVersion}` on a stale version; 404 if missing |
+
+Revision routing uses **query parameters on the full partial path**,
+never path segments: a partial may itself be named e.g.
+`partials/foo/revisions`. Fetch it plainly
+(`GET /api/v1/partials/partials/foo/revisions`), its history with
+`?revisions` and one revision with `?version=N` appended — unambiguous
+even then. `?revisions` and `?version=N` together are a 400. The panel
+API (`/panel/api/partials`, session + CSRF for mutations) exposes the
+same three operations with the same query scheme.
+
+Prompt partials are a **global, hub-stored library** shared by all
+projects (not files in any repository): a config prompt block
+`{ include: "partials/x.md" }` is resolved live at dispatch, so editing
+a partial takes effect for every project at the next run — no config
+save needed, and no conversation reset. Paths are relative (max 512
+chars, no absolute paths or `.`/`..` segments); content is capped at
+1,000,000 bytes (100 partials, 5,000,000 bytes combined). Partial
+content may use only the static template variables minus `routing.*`
+(no `${{ inputs.* }}`), because partials are shared across triggers.
+`config/validate` and config saves fail when an included partial does
+not exist; a partial deleted after a config was saved fails that run at
+dispatch with `prompt_partial_missing` instead. Writes are audited with
+actor `token:<prefix>`; content is never logged. A deleted partial
+keeps its revision history: list it with `?includeDeleted=1`, read its
+revisions, and bring it back with `POST …?restore` and
+`baseVersion: null` (a deletion revision itself cannot be restored).
 
 `baseVersion` is the project's active version you based the edit on
 (`null` for a brand-new project). Saves are recorded in the audit log

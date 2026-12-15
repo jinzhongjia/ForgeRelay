@@ -3,7 +3,7 @@
 // error handling and token hygiene live in one place. Never logs tokens.
 
 import type { Sql } from "../db/sql";
-import type { GitHubClient } from "./types";
+import type { GitHubClient, ReactionTarget } from "./types";
 import {
   GitHubApiError,
   InstallationTokens,
@@ -16,7 +16,7 @@ import {
 } from "./app-auth";
 import type { FetchLike, NowOption } from "./app-auth";
 
-export type { GitHubClient, RepoRef } from "./types";
+export type { GitHubClient, ReactionTarget, RepoRef } from "./types";
 export { GitHubApiError } from "./app-auth";
 
 export interface CreateGitHubClientOptions {
@@ -129,20 +129,40 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
     return link["next"];
   }
 
+  // Reaction endpoints differ per subject kind (upstream provider.ts
+  // createGitHubReactionClient): issue / issue comment / PR review comment.
+  function reactionBasePath(repo: string, target: ReactionTarget): string {
+    const [owner, name] = splitRepo(repo);
+    const root = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+    if (target.kind === "issue") return `${root}/issues/${target.number}/reactions`;
+    if (target.kind === "review_comment") return `${root}/pulls/comments/${target.id}/reactions`;
+    return `${root}/issues/comments/${target.id}/reactions`;
+  }
+
   return {
-    async addReaction(installationId, repo, target, content): Promise<void> {
-      const [owner, name] = splitRepo(repo);
-      const path =
-        target.kind === "issue"
-          ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${target.number}/reactions`
-          : target.kind === "review_comment"
-            ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/comments/${target.id}/reactions`
-            : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/comments/${target.id}/reactions`;
+    async addReaction(installationId, repo, target, content): Promise<number | null> {
+      const path = reactionBasePath(repo, target);
       try {
-        await installationRequest(installationId, "POST", path, { content });
+        const result = await installationRequest(installationId, "POST", path, { content });
+        const data = recordOf(result.data);
+        const rawId = data["id"];
+        const id = typeof rawId === "number" ? rawId : Number(rawId ?? NaN);
+        return Number.isSafeInteger(id) && id > 0 ? id : null;
       } catch (error) {
         // Upstream provider.ts: a 404 means the reaction target is unavailable
         // (e.g. this installation lost access) — settle it as a no-op.
+        if (isStatus(error, 404)) return null;
+        throw error;
+      }
+    },
+
+    async deleteReaction(installationId, repo, target, reactionId): Promise<void> {
+      const path = `${reactionBasePath(repo, target)}/${reactionId}`;
+      try {
+        await installationRequest(installationId, "DELETE", path);
+      } catch (error) {
+        // Upstream provider.ts: a 404 on delete (target or reaction already
+        // gone / inaccessible) also settles silently, without retrying.
         if (isStatus(error, 404)) return;
         throw error;
       }

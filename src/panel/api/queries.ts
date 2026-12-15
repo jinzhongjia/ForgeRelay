@@ -1,6 +1,7 @@
 import type { Sql } from "../../db/sql";
 import type { HubContext } from "../../hub/context";
 import { compileConfig, type CompiledConfig, type ConfigIssue } from "../../config/compile";
+import { getPartialContentMap } from "../../config/partials-store";
 import {
   getActiveConfig,
   getProject,
@@ -603,7 +604,9 @@ export function attemptConfigSave(
       const active = project !== undefined ? getActiveYaml(ctx.sql, project) : undefined;
       currentYaml = active?.yaml ?? "";
     } else if (result.conflict.currentVersion !== null) {
-      const probe = compileConfig(input.yaml);
+      const probe = compileConfig(input.yaml, {
+        partials: getPartialContentMap(ctx.sql),
+      });
       if (probe.ok) {
         const project = listProjects(ctx.sql).find((entry) => entry.repo === probe.config.repo);
         if (project !== undefined) {
@@ -648,6 +651,8 @@ export const SYSTEM_TABLE_COUNTS: readonly { table: string; alias: string }[] = 
   { table: "installation_token_cache", alias: "installationCache" },
   { table: "delivery_checks", alias: "delivery_checks" },
   { table: "audit_log", alias: "audit_log" },
+  { table: "prompt_partials", alias: "prompt_partials" },
+  { table: "prompt_partial_revisions", alias: "prompt_partial_revisions" },
 ];
 
 export function getSystemCounts(sql: Sql): Record<string, number> {

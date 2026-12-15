@@ -35,6 +35,8 @@ export interface ConfigGenerationInput {
   currentYaml?: string;
   repo?: string;
   daemons?: readonly ConfigGenerationDaemon[];
+  /** Existing hub partial paths the generated config may include. */
+  partialPaths?: readonly string[];
 }
 
 export type ConfigGenerationResult =
@@ -61,6 +63,8 @@ export interface WorkersAiConfigGeneratorOptions {
   primaryModel?: string;
   fallbackModel?: string;
   timeoutMs?: number;
+  /** Current hub partial library (path -> content) for compile validation. */
+  partials?: ReadonlyMap<string, string>;
 }
 
 const generatedEnvelopeSchema = z.object({
@@ -120,8 +124,9 @@ export const CONFIG_SCHEMA_REFERENCE = [
   "- agent: { provider: string (required, e.g. claude, codex, opencode), model?: string, mode?: string, thinkingOptionId?: string, options?: object }",
   "- continuation: optional { mode: \"new\" } | { mode: \"conversation\" } | { mode: \"key\", key: string }; \"new\" (the default when omitted) starts a fresh agent conversation, \"conversation\" continues the previous conversation for this step, \"key\" resumes the agent/workspace stored under `key` for this project (key is 1..512 chars, non-blank, templates allowed)",
   "- title: optional string (templates allowed); becomes the dispatched agent/workspace title in the Paseo UI",
-  "- prompt: non-empty array of { text: string } objects",
+  "- prompt: non-empty array of { text: string } objects and/or { include: \"partials/x.md\" } objects",
   "  - allowed template variables in prompt/title/env: ${{ paseo.prompt }}, ${{ paseo.context }}, ${{ event.repo }}, ${{ event.number }}, ${{ event.title }}, ${{ event.url }}, ${{ event.actor }}, ${{ event.head_sha }}, ${{ routing.environment }}, ${{ routing.daemon }} (routing.* only when trigger has routing), and ${{ inputs.<name> }} for declared trigger inputs.",
+  "  - include: partials are stored in the hub (a global library shared by all projects), not in the repository; edits take effect immediately for every project at the next dispatch. Include paths are relative (e.g. \"partials/x.md\"), max 512 chars, no absolute paths or `.`/`..` segments. Only include paths that already exist (listed in the request context / GET /api/v1/reference `partials` field) — a config referencing a missing partial fails validation. Partial content may use only the static template variables minus routing.* (no ${{ inputs.* }}, no ${{ routing.* }}); partials are rendered at dispatch exactly like text blocks.",
   "- env: optional object of string values; never include secrets/tokens; keys GH_TOKEN, GITHUB_TOKEN, GIT_CONFIG_* are reserved when github is set",
   "- background: optional boolean; true hides the dispatched workspace/agent in the Paseo UI while it still runs",
   "- github: optional { permissions: { <permission>: \"read\"|\"write\"|\"admin\" } }",
@@ -137,7 +142,7 @@ const SYSTEM_PROMPT = [
   "",
   CONFIG_SCHEMA_REFERENCE,
   "",
-  "Supported features only: triggers values, step if/output/tools, and prompt include are NOT supported.",
+  "Supported features only: triggers values and step if/output/tools are NOT supported. Prompt { include: \"partials/x.md\" } IS supported for existing hub partials only.",
   "Unattended runs should set an explicit mode such as bypassPermissions or acceptEdits, otherwise they may block on permission prompts.",
   "When the user asks for Q&A/research/investigation, prefer read-only GitHub permissions and explain that the agent replies through the Hub MCP tools.",
   "When the user asks to hide the task from the Paseo UI/sidebar/sessions, set background: true on the step.",
@@ -181,6 +186,11 @@ export function buildConfigGenerationMessages(
     "",
     "Available daemon slugs:",
     formatDaemons(daemons),
+    "",
+    "Existing hub prompt partials (the only paths an include block may use):",
+    input.partialPaths !== undefined && input.partialPaths.length > 0
+      ? input.partialPaths.map((path) => `- ${path}`).join("\n")
+      : "(none — do not generate include blocks)",
     "",
     "User request:",
     input.description,
@@ -351,7 +361,10 @@ export function createWorkersAiConfigGenerator(
             feedback = { error: lastError };
             continue;
           }
-          const compiled = compileConfig(parsed.yaml);
+          const compiled = compileConfig(
+            parsed.yaml,
+            options.partials !== undefined ? { partials: options.partials } : undefined,
+          );
           if (!compiled.ok) {
             lastError = "AI generated invalid config";
             lastIssues = compiled.errors;

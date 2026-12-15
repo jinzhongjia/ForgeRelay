@@ -183,6 +183,25 @@ describe("scheduler: wakeup dispatch outcomes", () => {
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toContain("启动超时");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
+
+    // Terminal reaction: the 👀 stored at accept time (first fake reaction
+    // id, 1000) is deleted and replaced with 👎.
+    const reactions = ctx.fakes.github.calls.filter(
+      (call) => call.method === "addReaction" || call.method === "deleteReaction",
+    );
+    expect(reactions).toEqual([
+      { method: "addReaction", args: [42, "owner/repo", { kind: "comment", id: 99 }, "eyes"] },
+      {
+        method: "deleteReaction",
+        args: [42, "owner/repo", { kind: "comment", id: 99 }, 1000],
+      },
+      { method: "addReaction", args: [42, "owner/repo", { kind: "comment", id: 99 }, "-1"] },
+    ]);
+    const reacted = ctx.sql.one<{ reaction_id: number | null; reaction_content: string | null }>(
+      "SELECT reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
+      runId,
+    );
+    expect(reacted).toEqual({ reaction_id: 1001, reaction_content: "-1" });
   });
 
   it("processes due pending work on runDue", async () => {

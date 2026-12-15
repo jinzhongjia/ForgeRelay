@@ -25,6 +25,7 @@ import type {
   DeviceProjectsResponse,
   DeviceProvidersResponse,
   DeviceQueueResponse,
+  DeletePartialResponse,
   DevicesResponse,
   GithubResponse,
   InboxResponse,
@@ -35,6 +36,14 @@ import type {
   MfaRequest,
   MfaResponse,
   OverviewResponse,
+  PartialDetailResponse,
+  PartialRevisionResponse,
+  PartialRevisionsResponse,
+  PartialsResponse,
+  PutPartialRequest,
+  PutPartialResponse,
+  RestorePartialRequest,
+  RestorePartialResponse,
   ReceiptDetailResponse,
   ReceiptsResponse,
   RegenerateRecoveryCodesRequest,
@@ -444,6 +453,31 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return post(`/configs/${seg(projectId)}/activate`, body);
     },
     starter: (): Promise<ConfigStarterResponse> => get("/configs/starter"),
+
+    partials: (options: { includeDeleted?: boolean } = {}): Promise<PartialsResponse> =>
+      get(`/partials${buildQuery({ includeDeleted: options.includeDeleted === true ? "1" : undefined })}`),
+    // The path travels as one segment (encodeURIComponent escapes "/").
+    // Revision views are query selectors (?revisions / ?version=N /
+    // ?restore) on that segment, so paths containing "revisions" stay
+    // unambiguous (same scheme as /api/v1).
+    partial: (path: string): Promise<PartialDetailResponse> => get(`/partials/${seg(path)}`),
+    partialRevisions: (path: string): Promise<PartialRevisionsResponse> =>
+      get(`/partials/${seg(path)}?revisions`),
+    partialRevision: (path: string, version: number): Promise<PartialRevisionResponse> =>
+      get(`/partials/${seg(path)}?version=${version}`),
+    restorePartial: (
+      path: string,
+      body: RestorePartialRequest,
+    ): Promise<RestorePartialResponse> => post(`/partials/${seg(path)}?restore`, body),
+    putPartial: (path: string, body: PutPartialRequest): Promise<PutPartialResponse> =>
+      request<PutPartialResponse>("PUT", `/partials/${seg(path)}`, body),
+    deletePartial: (
+      path: string,
+      baseVersion?: number | null,
+    ): Promise<DeletePartialResponse> =>
+      request<DeletePartialResponse>("DELETE", `/partials/${seg(path)}`, {
+        baseVersion: baseVersion ?? null,
+      }),
 
     simulate: (body: SimulateRequest): Promise<SimulateResponse> => post("/simulate", body),
     receipts: (params: { cursor?: string; limit?: number } = {}): Promise<ReceiptsResponse> =>

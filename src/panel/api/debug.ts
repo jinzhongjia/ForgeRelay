@@ -67,7 +67,12 @@ export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
   executions: [
     "id", "run_id", "step_run_id", "daemon_id", "status", "agent_id", "workspace_id",
     "launch_intent", "startup_deadline_at", "idle_deadline_at", "hard_deadline_at",
-    "summary", "error", "created_at", "updated_at",
+    "summary", "error", "prompt_partials", "created_at", "updated_at",
+  ],
+  // Operator-authored prompt content, like config_revisions.yaml: exported.
+  prompt_partials: ["path", "content", "content_hash", "version", "updated_at", "updated_by"],
+  prompt_partial_revisions: [
+    "path", "version", "content", "content_hash", "created_at", "created_by", "deleted",
   ],
   pending_rpcs: [
     "request_id", "daemon_id", "generation", "kind", "execution_id", "status",

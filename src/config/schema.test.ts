@@ -55,6 +55,27 @@ describe("HubConfigSchema", () => {
     expect(HubConfigSchema.safeParse(valid).success).toBe(true);
   });
 
+  it("accepts prompt include blocks (strict union with text blocks)", () => {
+    const doc = structuredClone(valid) as typeof valid;
+    (doc.triggers[0]!.steps[0]!.prompt as unknown[]) = [
+      { text: "fix it" },
+      { include: "partials/shared.md" },
+    ];
+    expect(HubConfigSchema.safeParse(doc).success).toBe(true);
+
+    const mixed = structuredClone(valid) as typeof valid;
+    (mixed.triggers[0]!.steps[0]!.prompt as unknown[]) = [
+      { text: "fix it", include: "partials/shared.md" },
+    ];
+    expect(HubConfigSchema.safeParse(mixed).success).toBe(false);
+
+    const extraKey = structuredClone(valid) as typeof valid;
+    (extraKey.triggers[0]!.steps[0]!.prompt as unknown[]) = [
+      { include: "partials/shared.md", bogus: 1 },
+    ];
+    expect(HubConfigSchema.safeParse(extraKey).success).toBe(false);
+  });
+
   it("is strict: unknown top-level and nested keys are errors", () => {
     const top = HubConfigSchema.safeParse({ ...valid, bogus: 1 });
     expect(top.success).toBe(false);

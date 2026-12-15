@@ -1,5 +1,6 @@
 import type { Sql } from "../db/sql";
 import { compileConfig, type CompiledConfig, type ConfigIssue } from "./compile";
+import { getPartialContentMap } from "./partials-store";
 
 // Revision store over the `projects` / `config_revisions` tables (design
 // §5, §8.1). The YAML text is the source of truth; the compiled JSON is
@@ -297,7 +298,11 @@ export function saveConfig(
   ctx: StoreContext,
   input: SaveConfigInput,
 ): SaveConfigResult {
-  const compiled = compileConfig(input.yaml);
+  // Save-time compilation always resolves includes against the current hub
+  // partial library, so a config can only be saved when every partial it
+  // includes exists right now. (A partial deleted later is a dispatch-time
+  // failure, not a load-time one.)
+  const compiled = compileConfig(input.yaml, { partials: getPartialContentMap(ctx.sql) });
   if (!compiled.ok) {
     return { ok: false, errors: compiled.errors, warnings: compiled.warnings };
   }

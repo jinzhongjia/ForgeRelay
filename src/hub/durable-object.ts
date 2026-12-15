@@ -6,10 +6,12 @@ import { migrate } from "../db/schema";
 import { ingest, type IngestInput, type IngestResult } from "./ingest";
 import { replayReceipt } from "./process";
 import { runDue, nextAlarmAt } from "./scheduler";
+import { reactToRunOutcome } from "./replies";
 import { simulate } from "./simulate";
 import { createGitHubClient } from "../github/client";
 import { createWorkersAiClassifier, type WorkersAiLike } from "../ai/classifier";
 import { generateConfigWithWorkersAi } from "../ai/config-generator";
+import { getPartialContentMap } from "../config/partials-store";
 import {
   authenticateDaemon,
   createEnrollmentToken,
@@ -595,7 +597,9 @@ export class HubDO extends DurableObject<Env> {
         await setDaemonMaxConcurrent(hub, daemonId, n, actor);
       },
       cancelQueuedRun: async (runId, actor) => {
-        cancelQueuedRun(hub, runId, actor);
+        const cancelled = cancelQueuedRun(hub, runId, actor);
+        // Panel-cancelled runs are terminal (rejected): replace 👀 with 👎.
+        if (cancelled) await reactToRunOutcome(hub, runId, "-1");
       },
       replayReceipt: async (receiptId) => {
         replayReceipt(hub, receiptId);
@@ -614,6 +618,7 @@ export class HubDO extends DurableObject<Env> {
               : null,
           primaryModel: env.CONFIG_AI_MODEL,
           fallbackModel: env.AI_MODEL,
+          partials: getPartialContentMap(hub.sql),
           ...input,
         }),
     };
