@@ -20,8 +20,8 @@ import {
   PageHeader,
   Select,
   StatusPill,
-  Textarea,
   useToast,
+  YamlEditor,
 } from "../ui";
 import { cellText, errorMessage, paramText, stringifyUnknown, usePageTitle } from "./format";
 
@@ -278,22 +278,24 @@ export function SimulatorPage() {
           </Field>
         </Show>
         <Field label="事件内容（JSON）" id="sim-payload" required>
-          <Textarea
+          <YamlEditor
             id="sim-payload"
+            lang="json"
             rows={12}
-            class="mono-area"
             value={payloadText()}
             placeholder='{"action":"created", …}'
-            onInput={(event) => setPayloadText(event.currentTarget.value)}
+            ariaLabel="事件内容（JSON）"
+            onInput={setPayloadText}
           />
         </Field>
         <Field label="草稿 YAML（可选，不保存）" id="sim-yaml">
-          <Textarea
+          <YamlEditor
             id="sim-yaml"
             rows={6}
-            class="mono-area"
+            compact
             value={yamlText()}
-            onInput={(event) => setYamlText(event.currentTarget.value)}
+            ariaLabel="草稿 YAML"
+            onInput={setYamlText}
           />
         </Field>
         <Field label="高级选项">
@@ -336,7 +338,7 @@ export function SimulatorPage() {
           </Show>
           <details class="raw-json">
             <summary>原始 JSON</summary>
-            <CodeBlock code={stringifyUnknown(result())} title="模拟结果 JSON" wrap />
+            <CodeBlock code={stringifyUnknown(result())} title="模拟结果 JSON" lang="json" wrap />
           </details>
         </section>
       </Show>

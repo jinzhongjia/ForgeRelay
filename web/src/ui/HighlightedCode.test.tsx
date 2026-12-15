@@ -47,6 +47,21 @@ describe("highlighted YAML safety", () => {
     expect(container.querySelectorAll("button").length).toBeGreaterThanOrEqual(2);
   });
 
+  it("highlights JSON with distinct key/string/literal colors, text-only", async () => {
+    const json = '{\n  "key": "</code><script>x</script>",\n  "n": 1,\n  "ok": false\n}';
+    const { container } = render(() => <CodeBlock code={json} title="j" lang="json" />);
+    await waitFor(() => {
+      expect(container.querySelectorAll('code span[class*="shk-c-"]').length).toBeGreaterThan(0);
+    });
+    expect(container.querySelector("script")).toBeNull();
+    const codeEl = container.querySelector("code")!;
+    expect(codeEl.textContent).toBe(json);
+    const classes = new Set(
+      [...container.querySelectorAll('code span[class*="shk-c-"]')].map((span) => span.className),
+    );
+    expect(classes.size).toBeGreaterThan(2);
+  });
+
   it("shows plain text immediately (progressive enhancement fallback)", () => {
     const { container } = render(() => <HighlightedCode code={"a: 1\nb: 2"} />);
     // Before the async highlighter resolves the exact source is shown as text.

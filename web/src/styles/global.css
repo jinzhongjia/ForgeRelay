@@ -1329,6 +1329,10 @@ a:hover {
   background: #fff;
 }
 
+.yaml-editor-compact .yaml-textarea {
+  min-height: 140px;
+}
+
 .yaml-textarea:focus {
   outline: none;
   box-shadow: var(--focus-ring);
@@ -1352,6 +1356,10 @@ a:hover {
   background: transparent;
   color: transparent;
   caret-color: var(--color-gray-800);
+}
+
+.yaml-textarea-overlay::placeholder {
+  color: var(--color-gray-400);
 }
 
 .yaml-textarea-overlay::selection {

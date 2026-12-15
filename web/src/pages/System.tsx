@@ -259,7 +259,7 @@ export function SystemPage() {
                     <td>
                       <details class="raw-json">
                         <summary>查看详情</summary>
-                        <CodeBlock code={stringifyUnknown(row.detail)} title="审计详情" />
+                        <CodeBlock code={stringifyUnknown(row.detail)} title="审计详情" lang="json" />
                       </details>
                     </td>
                   </tr>

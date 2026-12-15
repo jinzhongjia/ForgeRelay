@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import type { HighlightToken } from "../highlight/highlighter";
-import { isHighlightable, tokenizeYaml } from "../highlight/highlighter";
+import type { HighlightLang, HighlightToken } from "../highlight/highlighter";
+import { isHighlightable, tokenize } from "../highlight/highlighter";
 import { tokenClassName } from "../highlight/tokenClasses";
 
 /**
@@ -33,10 +33,12 @@ export function TokenLines(props: {
 
 export interface HighlightedCodeProps {
   code: string;
+  /** Defaults to "yaml". */
+  lang?: HighlightLang;
 }
 
 /**
- * Read-only YAML with syntax highlighting as progressive enhancement:
+ * Read-only YAML/JSON with syntax highlighting as progressive enhancement:
  * plain text until the lazy highlighter resolves (or forever if it fails /
  * the input exceeds the line budget). Render inside a <code>/<pre>.
  */
@@ -47,13 +49,14 @@ export function HighlightedCode(props: HighlightedCodeProps) {
 
   createEffect(() => {
     const code = props.code;
+    const lang = props.lang ?? "yaml";
     if (!isHighlightable(code)) {
       request += 1;
       setTokens(null);
       return;
     }
     const id = ++request;
-    void tokenizeYaml(code).then((result) => {
+    void tokenize(code, lang).then((result) => {
       if (!disposed && id === request) setTokens(result);
     });
   });
