@@ -85,6 +85,8 @@ export interface CompiledStep {
   env?: Record<string, string>;
   /** Upstream step `background` (default false): hide agent in the Paseo UI. */
   background: boolean;
+  /** Step `auto_archive` (default false when omitted; see schema.ts). */
+  autoArchive: boolean;
   github?: CompiledGitHubAuthority;
 }
 
@@ -940,6 +942,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         ),
         ...(step.env !== undefined ? { env: { ...step.env } } : {}),
         background: step.background ?? false,
+        autoArchive: step.auto_archive ?? false,
         ...(step.github !== undefined
           ? {
               github: {

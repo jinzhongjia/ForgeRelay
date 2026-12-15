@@ -8,6 +8,7 @@ import { reactToRunOutcome } from "../hub/replies";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
 import { sessionActiveExecutionIds, listSessionExecutions } from "./sessions";
+import { planWorkspaceArchive } from "./archive";
 
 // Execution lifecycle (plan §5/§7, design §2.3). Ported from upstream
 // `.reference/hub/src/daemons/lifecycle.ts` handleAgentStatus /
@@ -441,6 +442,7 @@ async function finalizeExecution(
   executionId: string,
   terminalStatus: "succeeded" | "failed",
   fields: { summary?: string | null; error?: string | null },
+  options: { agentReported?: boolean } = {},
 ): Promise<ExecutionRecord | undefined> {
   const existing = getExecution(ctx, executionId);
   if (existing === undefined) return undefined;
@@ -534,6 +536,19 @@ async function finalizeExecution(
     releaseLease(ctx, executionId);
   }
 
+  // Workspace auto-archive (issue #3): record the decision durably; the
+  // request is sent by the dispatcher's archive sweep once the run is
+  // terminal (and, for agent-reported completions, after the agent idles).
+  // Archive problems are logged and never change the run outcome.
+  try {
+    planWorkspaceArchive(ctx, execution, options);
+  } catch (archiveError) {
+    ctx.log("warn", "execution.archive_plan_failed", {
+      executionId: execution.id,
+      error: archiveError instanceof Error ? archiveError.message : String(archiveError),
+    });
+  }
+
   if (runFinal && !outcome.runAlreadyTerminal) {
     const body =
       terminalStatus === "succeeded"
@@ -623,11 +638,15 @@ export async function succeedExecution(
   ctx: HubContext,
   executionId: string,
   summary?: string | null,
+  options: { agentReported?: boolean } = {},
 ): Promise<ExecutionRecord | undefined> {
-  return finalizeExecution(ctx, executionId, "succeeded", {
-    summary: summary ?? null,
-    error: null,
-  });
+  return finalizeExecution(
+    ctx,
+    executionId,
+    "succeeded",
+    { summary: summary ?? null, error: null },
+    options,
+  );
 }
 
 /**
@@ -639,11 +658,15 @@ export async function failExecution(
   executionId: string,
   reason: string,
   summary?: string | null,
+  options: { agentReported?: boolean } = {},
 ): Promise<ExecutionRecord | undefined> {
-  return finalizeExecution(ctx, executionId, "failed", {
-    summary: summary ?? null,
-    error: reason,
-  });
+  return finalizeExecution(
+    ctx,
+    executionId,
+    "failed",
+    { summary: summary ?? null, error: reason },
+    options,
+  );
 }
 
 /** Aliases (upstream naming). */
@@ -661,10 +684,18 @@ export async function finishExecution(
   status: "succeeded" | "failed",
   summary: string,
 ): Promise<ExecutionRecord | undefined> {
+  // agentReported: the agent is still finishing the turn that called the
+  // tool, so a workspace archive waits for its idle update (archive.ts).
   if (status === "succeeded") {
-    return succeedExecution(ctx, executionId, summary);
+    return succeedExecution(ctx, executionId, summary, { agentReported: true });
   }
-  return failExecution(ctx, executionId, summary.trim() !== "" ? summary : "failed", summary);
+  return failExecution(
+    ctx,
+    executionId,
+    summary.trim() !== "" ? summary : "failed",
+    summary,
+    { agentReported: true },
+  );
 }
 
 export function deadlineReasonFor(
