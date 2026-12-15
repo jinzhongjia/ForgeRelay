@@ -575,14 +575,29 @@ export async function tryDispatchRun(
         const currentSession = getAgentSessionByKey(ctx, run.project_id, continuationKey);
         let createNew = true;
         if (currentSession !== undefined) {
-          if (
-            currentSession.compatibility !== continuationCompatibility ||
-            currentSession.daemonId !== fresh.id
-          ) {
-            return "continuation_mismatch";
-          }
           const activeIds = sessionActiveExecutionIds(ctx, currentSession.id);
-          if (activeIds.length > 0) {
+          const daemonChanged = currentSession.daemonId !== fresh.id;
+          const settingsChanged =
+            currentSession.compatibility !== continuationCompatibility;
+          if (settingsChanged || daemonChanged) {
+            if (activeIds.length > 0) {
+              // An agent is still running under the old settings: never
+              // steer it with different settings (or reuse its token lease).
+              return "continuation_mismatch";
+            }
+            // No live execution owns the old agent, so a config/daemon
+            // change must not permanently break this continuation key.
+            // Delete the old session exactly like the finished
+            // temporary-credentials case below (leases are per-execution
+            // and already released with the terminal executions; the old
+            // daemon agent is simply abandoned, never archived/reused)
+            // and fall through to create a fresh session/agent below.
+            deleteAgentSession(ctx, currentSession.id);
+            ctx.log("info", "dispatcher.continuation_reset", {
+              runId: run.id,
+              reason: daemonChanged ? "daemon_changed" : "settings_changed",
+            });
+          } else if (activeIds.length > 0) {
             createNew = false;
             reused = true;
           } else if (currentSession.agentId === null) {

@@ -416,7 +416,7 @@ describe("conversation continuity", () => {
     expect(keys).toEqual(["custom:thread-7", "custom:thread-8"]);
   });
 
-  it("rejects incompatible settings for the same continuation key", async () => {
+  it("resets the continuation session when settings change after the old execution finished", async () => {
     const h = await createHarness({
       connect: ["linux"],
       includeReview: false,
@@ -426,6 +426,98 @@ describe("conversation continuity", () => {
     await deliver(h, "d-1", "@forge first");
     await h.tick();
     expect(h.executions()).toHaveLength(1);
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+    const oldSession = h.ctx.sql.one<{ id: string; compatibility: string }>(
+      "SELECT id, compatibility FROM agent_sessions WHERE id = ?",
+      session.sessionId,
+    );
+    expect(oldSession?.id).toBe(session.sessionId);
+
+    // Finish the first turn so no execution of the old session is active.
+    await h.replyCreateAgent("linux", first.id, "agent-old");
+    await h.replyPrompt("linux", first.id);
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
+        status: "succeeded",
+        summary: "first done",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(h.runs()[0]?.status).toBe("succeeded");
+
+    // Change the compiled config (different provider) for the same key.
+    const changed = buildConfigYaml({
+      includeReview: false,
+      fixGithub: false,
+      fixContinuation: { mode: "key", key: "stable-key" },
+      fixProvider: "codex",
+    });
+    const saved = h.saveConfigYaml(changed, h.configVersion);
+    expect(saved.ok).toBe(true);
+
+    await deliver(h, "d-2", "@forge second");
+    await h.tick();
+
+    const secondRun = h.runs()[1]!;
+    const second = h.executions().find((execution) => execution.run_id === secondRun.id);
+    expect(second?.status).toBe("spawning");
+    expect(second?.error).toBeNull();
+    expect(second?.agent_id).toBeNull();
+
+    // Fresh agent under the new settings, not a steer of the old agent:
+    // a second create_agent_request (with the new provider) and no new
+    // prompt frame for the second run yet.
+    const creates = h.framesOfType("linux", "create_agent_request");
+    expect(creates).toHaveLength(2);
+    const secondConfig = creates[1]?.["config"] as Record<string, unknown>;
+    expect(secondConfig["provider"]).toBe("codex");
+    expect(h.framesOfType("linux", "send_agent_message_request")).toHaveLength(1);
+
+    // Old session row gone; the new session is stored with the new
+    // compatibility fingerprint and owns the new execution.
+    expect(h.count("agent_sessions")).toBe(1);
+    expect(
+      h.ctx.sql.one("SELECT id FROM agent_sessions WHERE id = ?", session.sessionId),
+    ).toBeUndefined();
+    const newSession = h.ctx.sql.one<{
+      id: string;
+      compatibility: string;
+      agent_id: string | null;
+    }>("SELECT id, compatibility, agent_id FROM agent_sessions");
+    expect(newSession?.id).not.toBe(session.sessionId);
+    expect(newSession?.compatibility).not.toBe(oldSession?.compatibility);
+    expect(newSession?.agent_id).toBeNull();
+    const secondRow = h.ctx.sql.one<{ agent_session_id: string | null; agent_id: string | null }>(
+      "SELECT agent_session_id, agent_id FROM executions WHERE id = ?",
+      second!.id,
+    );
+    expect(secondRow).toEqual({ agent_session_id: newSession?.id, agent_id: null });
+
+    const resetLog = h.fakes.logs.find((entry) => entry.event === "dispatcher.continuation_reset");
+    expect(resetLog).toMatchObject({
+      level: "info",
+      fields: { runId: secondRun.id, reason: "settings_changed" },
+    });
+  });
+
+  it("rejects incompatible settings for the same continuation key while the old execution is still active", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixGithub: false,
+      fixContinuation: { mode: "key", key: "stable-key" },
+    });
+    await deliver(h, "d-1", "@forge first");
+    await h.tick();
+    expect(h.executions()).toHaveLength(1);
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+
+    // Leave the first execution active (running): it must not be steered
+    // or replaced under the new settings.
+    await h.replyCreateAgent("linux", first.id, "agent-old");
+    await h.replyPrompt("linux", first.id);
+    expect(h.executions()[0]?.status).toBe("running");
 
     // Change the compiled config (different provider) for the same key.
     const changed = buildConfigYaml({
@@ -442,5 +534,16 @@ describe("conversation continuity", () => {
     const failed = h.executions().find((execution) => execution.run_id === h.runs()[1]?.id);
     expect(failed?.status).toBe("failed");
     expect(failed?.error).toBe("continuation_settings_mismatch");
+
+    // The old session is untouched: no reset, no fresh create, no steer.
+    expect(h.count("agent_sessions")).toBe(1);
+    expect(
+      h.ctx.sql.one("SELECT id FROM agent_sessions WHERE id = ?", session.sessionId),
+    ).toBeDefined();
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
+    expect(h.framesOfType("linux", "send_agent_message_request")).toHaveLength(1);
+    expect(
+      h.fakes.logs.find((entry) => entry.event === "dispatcher.continuation_reset"),
+    ).toBeUndefined();
   });
 });
