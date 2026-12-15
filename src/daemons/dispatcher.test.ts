@@ -559,6 +559,9 @@ describe("dispatcher", () => {
     expect(promptMessage?.["text"]).toContain(
       "You are running as a ForgeRelay Hub task for owner/repo#7",
     );
+    expect(promptMessage?.["text"]).toContain(
+      "Always respond in the same language as the user's request",
+    );
     expect(promptMessage?.["text"]).toContain("`finish_execution`");
     expect(promptMessage?.["text"]).toContain("`reply`");
 
