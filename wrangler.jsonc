@@ -28,8 +28,8 @@
   },
   "vars": {
     "PUBLIC_URL": "https://paseo-forge-relay.nvimer.org",
-    "ACCESS_TEAM_DOMAIN": "example.cloudflareaccess.com",
-    "ACCESS_AUD": "placeholder-access-aud",
+    "ACCESS_TEAM_DOMAIN": "jinzhongjia.cloudflareaccess.com",
+    "ACCESS_AUD": "a7ed9d7a4d399d50bda9903bbb80d1b104fc9fd941c90ace0c3724ee8fc4cef3",
     "AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
     "GITHUB_API_BASE": "",
     "DEV_ALLOW_UNAUTHENTICATED": "0"
