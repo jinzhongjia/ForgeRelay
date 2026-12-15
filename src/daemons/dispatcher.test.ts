@@ -12,6 +12,7 @@ import { saveConfig } from "../config/store";
 import { base64urlEncode, sha256Bytes } from "../security/crypto";
 import { deriveCompletionToken } from "../executions/completion";
 import { handleMcp } from "../executions/mcp";
+import { formatHubComment } from "../hub/comment-format";
 
 const CREDENTIAL = "daemon-secret-1";
 
@@ -842,7 +843,14 @@ describe("dispatcher", () => {
       }),
     );
     expect(reply.status).toBe(200);
-    expect(githubComments(ctx)).toEqual(["verified locally\n\n<!-- forge:reply -->"]);
+    expect(githubComments(ctx)).toEqual([
+      formatHubComment("verified locally", {
+        kind: "in_progress",
+        runId: "run-1",
+        executionId: "exec-2",
+        publicUrl: ctx.publicUrl,
+      }),
+    ]);
 
     const finish2 = await handleMcp(
       ctx,
@@ -987,7 +995,11 @@ describe("dispatcher", () => {
     expect(exec.status).toBe("failed");
     expect(exec.error).toBe("step_idle_timeout");
     expect(runStatus(ctx, "run-1")).toBe("failed");
-    expect(githubComments(ctx)[0]).toContain("step_idle_timeout");
+    const failure = githubComments(ctx)[0] ?? "";
+    expect(failure).toContain("step_idle_timeout");
+    expect(failure).toContain("❌ 执行失败");
+    expect(failure).toContain("[运行 run-1](https://hub.test/panel/activity/run-1)");
+    expect(failure.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
   });
 
   it("F5: stream activity refreshes an armed idle deadline only; running clears it", async () => {
@@ -1084,6 +1096,8 @@ describe("dispatcher", () => {
     expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = 'run-1'")).toBeUndefined();
     const timeoutComments = () => githubComments(ctx).filter((b) => b.includes("run_timeout"));
     expect(timeoutComments()).toHaveLength(1);
+    expect(timeoutComments()[0]).toContain("❌ 执行失败");
+    expect(timeoutComments()[0]).toContain("[运行 run-1](https://hub.test/panel/activity/run-1)");
     expect(timeoutComments()[0]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
 
     await dispatcher.runTimers(ctx);

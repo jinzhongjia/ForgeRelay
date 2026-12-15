@@ -1,0 +1,57 @@
+// Single source of truth for Hub-posted GitHub comments (design §3.5).
+// Every comment carries the hidden marker that process.ts uses for the
+// bot-loop guard, preceded by a visible status footer so GitHub readers can
+// tell final answers, in-progress replies, failures, and system notices apart.
+
+export const HUB_REPLY_MARKER = "<!-- forge:reply -->";
+
+export type HubCommentKind = "completed" | "failed" | "in_progress" | "notice";
+
+const KIND_LABELS: Record<HubCommentKind, string> = {
+  completed: "✅ 已完成",
+  failed: "❌ 执行失败",
+  in_progress: "💬 进行中",
+  notice: "⚙️ 系统通知",
+};
+
+export interface HubCommentMeta {
+  kind: HubCommentKind;
+  runId?: string;
+  executionId?: string;
+  publicUrl?: string;
+}
+
+function panelBaseUrl(publicUrl: string | undefined): string | null {
+  if (publicUrl === undefined) return null;
+  const base = publicUrl.trim().replace(/\/+$/u, "");
+  return /^https?:\/\//iu.test(base) ? base : null;
+}
+
+function runReference(meta: HubCommentMeta): string | null {
+  if (meta.runId !== undefined && meta.runId !== "") {
+    const short = meta.runId.slice(0, 8);
+    const base = panelBaseUrl(meta.publicUrl);
+    if (base === null) return `运行 ${short}`;
+    return `[运行 ${short}](${base}/panel/activity/${encodeURIComponent(meta.runId)})`;
+  }
+  if (meta.executionId !== undefined && meta.executionId !== "") {
+    return `执行 ${meta.executionId.slice(0, 8)}`;
+  }
+  return null;
+}
+
+/**
+ * Append the visible ForgeRelay status footer and the hidden loop-guard marker.
+ * Any trailing marker already present in the body is removed first so the
+ * canonical footer is the only thing the Hub adds.
+ */
+export function formatHubComment(body: string, meta: HubCommentMeta): string {
+  let text = body.trimEnd();
+  if (text.endsWith(HUB_REPLY_MARKER)) {
+    text = text.slice(0, -HUB_REPLY_MARKER.length).trimEnd();
+  }
+  const reference = runReference(meta);
+  const footer = `🤖 ForgeRelay · ${KIND_LABELS[meta.kind]}${reference === null ? "" : ` · ${reference}`}`;
+  const lead = text.length > 0 ? `${text}\n\n---\n\n` : "";
+  return `${lead}${footer}\n\n${HUB_REPLY_MARKER}`;
+}

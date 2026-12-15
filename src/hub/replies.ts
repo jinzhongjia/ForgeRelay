@@ -4,6 +4,7 @@ import {
   formatInvocationRejection,
   type InvocationRejection,
 } from "../github/invocation";
+import { HUB_REPLY_MARKER, formatHubComment } from "./comment-format";
 
 // GitHub feedback (design §3.5, plan §7). Every comment ends with the hidden
 // marker; process.ts drops events whose text contains it before matching, so
@@ -11,7 +12,7 @@ import {
 // All functions swallow/log failures and never throw: a failed reaction or
 // comment must not fail receipt processing.
 
-export const HUB_REPLY_MARKER = "<!-- forge:reply -->";
+export { HUB_REPLY_MARKER };
 
 export interface ReplyTarget {
   installationId: number;
@@ -24,10 +25,6 @@ export interface ReplyTarget {
    * rebuilt from trigger_runs) for issue/PR conversation comments.
    */
   commentKind?: "comment" | "review_comment" | null;
-}
-
-function withMarker(body: string): string {
-  return `${body.trimEnd()}\n\n${HUB_REPLY_MARKER}`;
 }
 
 function logFailure(ctx: HubContext, event: string, error: unknown): void {
@@ -50,7 +47,7 @@ async function postComment(
       target.installationId,
       target.repo,
       target.issueNumber,
-      withMarker(body),
+      formatHubComment(body, { kind: "notice" }),
     );
   } catch (error) {
     logFailure(ctx, "reply_comment_failed", error);

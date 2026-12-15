@@ -1,7 +1,7 @@
 import type { HubContext } from "../hub/context";
+import { formatHubComment } from "../hub/comment-format";
 import { verifyCompletionToken } from "./completion";
 import {
-  ensureReplyMarker,
   finishExecution,
   getExecution,
   isTerminalExecutionStatus,
@@ -95,6 +95,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 interface RunTargetRow {
+  id: string;
   repo_full_name: string;
   installation_id: number;
   item_number: number | null;
@@ -198,7 +199,7 @@ async function callTool(
       );
     }
     const run = ctx.sql.one<RunTargetRow>(
-      "SELECT repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
+      "SELECT id, repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
       execution.runId,
     );
     if (run === undefined || run.item_number === null) {
@@ -209,7 +210,12 @@ async function callTool(
         run.installation_id,
         run.repo_full_name,
         run.item_number,
-        ensureReplyMarker(replyBody),
+        formatHubComment(replyBody, {
+          kind: "in_progress",
+          runId: run.id,
+          executionId,
+          publicUrl: ctx.publicUrl,
+        }),
       );
     } catch {
       return toolFailure("Output delivery failed.");

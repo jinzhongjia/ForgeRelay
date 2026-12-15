@@ -1,4 +1,9 @@
 import type { HubContext } from "../hub/context";
+import {
+  HUB_REPLY_MARKER,
+  formatHubComment,
+  type HubCommentKind,
+} from "../hub/comment-format";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
 
@@ -18,7 +23,7 @@ import { getDaemonRow } from "../daemons/enrollment";
 //     reporting). finish_execution (MCP) is the success path; the hard
 //     deadline still applies.
 
-export const HUB_REPLY_MARKER = "<!-- forge:reply -->";
+export { HUB_REPLY_MARKER };
 export const DEFAULT_IDLE_SUMMARY = "agent finished without calling finish_execution";
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
@@ -150,11 +155,6 @@ export function getExecutionByAgentId(
 
 export function isTerminalExecutionStatus(status: string): boolean {
   return status === "succeeded" || status === "failed";
-}
-
-export function ensureReplyMarker(body: string): string {
-  if (body.trimEnd().endsWith(HUB_REPLY_MARKER)) return body.trimEnd();
-  return `${body}\n\n${HUB_REPLY_MARKER}`;
 }
 
 function updateIntentFlags(
@@ -368,6 +368,7 @@ async function postCommentForRun(
   ctx: HubContext,
   run: RunRow,
   body: string,
+  kind: HubCommentKind,
   executionId?: string,
 ): Promise<void> {
   if (run.item_number === null) return;
@@ -376,7 +377,12 @@ async function postCommentForRun(
       run.installation_id,
       run.repo_full_name,
       run.item_number,
-      ensureReplyMarker(body),
+      formatHubComment(body, {
+        kind,
+        runId: run.id,
+        ...(executionId !== undefined ? { executionId } : {}),
+        publicUrl: ctx.publicUrl,
+      }),
     );
   } catch (error) {
     ctx.log("warn", "execution.comment_failed", {
@@ -391,13 +397,14 @@ async function postRunComment(
   ctx: HubContext,
   execution: ExecutionRecord,
   body: string,
+  kind: HubCommentKind,
 ): Promise<void> {
   const run = ctx.sql.one<RunRow>(
     "SELECT id, status, repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
     execution.runId,
   );
   if (run === undefined) return;
-  await postCommentForRun(ctx, run, body, execution.id);
+  await postCommentForRun(ctx, run, body, kind, execution.id);
 }
 
 const RUN_TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "rejected"]);
@@ -496,7 +503,12 @@ async function finalizeExecution(
       terminalStatus === "succeeded"
         ? (summary !== null && summary.trim() !== "" ? summary : "Completed.")
         : `Execution failed: ${summary !== null && summary.trim() !== "" ? summary : (error ?? "failed")}`;
-    await postRunComment(ctx, execution, body);
+    await postRunComment(
+      ctx,
+      execution,
+      body,
+      terminalStatus === "succeeded" ? "completed" : "failed",
+    );
   }
 
   // Dispatch progression (plan §7: T5 owns everything after dispatch).
@@ -698,7 +710,7 @@ export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
     for (const entry of live) {
       await failExecution(ctx, entry.id, RUN_TIMEOUT_REASON);
     }
-    await postCommentForRun(ctx, run, `Execution failed: ${RUN_TIMEOUT_REASON}`);
+    await postCommentForRun(ctx, run, `Execution failed: ${RUN_TIMEOUT_REASON}`, "failed");
   }
 }
 

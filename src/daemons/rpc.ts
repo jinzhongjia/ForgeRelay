@@ -369,7 +369,7 @@ export function hubToolInstructions(
       : "this task";
   return [
     "---",
-    `You are running as a ForgeRelay Hub task for ${task}. When you are done, call the \`finish_execution\` tool on the \`hub\` MCP server with status "succeeded" or "failed" and a one-paragraph summary (include the PR URL if you opened one). Use the \`reply\` tool only if you need to post an intermediate comment on the issue/PR.`,
+    `You are running as a ForgeRelay Hub task for ${task}. When you are done, call the \`finish_execution\` tool on the \`hub\` MCP server with status "succeeded" or "failed" and a summary of the final answer for the issue/PR (include the PR URL if you opened one). The summary is posted verbatim as a comment and ForgeRelay appends the status footer automatically, so do not add your own signature, status footer, or the \`<!-- forge:reply -->\` marker. Use the \`reply\` tool for intermediate progress or when you want to post additional comments.`,
   ].join("\n");
 }
 

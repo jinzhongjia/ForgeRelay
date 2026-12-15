@@ -10,6 +10,7 @@ import {
   type Harness,
 } from "./harness";
 import { handleMcp } from "../../src/executions/mcp";
+import { formatHubComment } from "../../src/hub/comment-format";
 import { HUB_REPLY_MARKER } from "../../src/hub/replies";
 import { getActiveConfig, getRevision } from "../../src/config/store";
 
@@ -281,7 +282,15 @@ describe("Full happy path", () => {
 
     const bodies = h.commentBodies();
     const completion = bodies[bodies.length - 1];
-    expect(completion).toBe(`Fixed the path bug\n\n${HUB_REPLY_MARKER}`);
+    expect(completion).toBe(
+      formatHubComment("Fixed the path bug", {
+        kind: "completed",
+        runId: run.id,
+        executionId: execution.id,
+        publicUrl: h.ctx.publicUrl,
+      }),
+    );
+    expect(completion?.trimEnd().endsWith(HUB_REPLY_MARKER)).toBe(true);
 
     // The terminal execution's lease is revoked on the next timer pass.
     await h.tick();

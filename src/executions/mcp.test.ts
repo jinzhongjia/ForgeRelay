@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
 import { MCP_MAX_REPLY_CHARS, handleMcp } from "./mcp";
+import { formatHubComment } from "../hub/comment-format";
 import {
   buildExecutionCapabilityMcpServer,
   deriveCompletionToken,
@@ -204,7 +205,17 @@ describe("execution MCP endpoint", () => {
     expect(replyJson.result.isError).toBeUndefined();
     expect(ctx.fakes.github.calls).toContainEqual({
       method: "createComment",
-      args: [42, "owner/repo", 7, "working on it\n\n<!-- forge:reply -->"],
+      args: [
+        42,
+        "owner/repo",
+        7,
+        formatHubComment("working on it", {
+          kind: "in_progress",
+          runId: "run-mcp",
+          executionId,
+          publicUrl: ctx.publicUrl,
+        }),
+      ],
     });
 
     const finish = await handleMcp(
@@ -229,6 +240,17 @@ describe("execution MCP endpoint", () => {
       executionId,
     );
     expect(row).toEqual({ status: "succeeded", summary: "done and dusted" });
+    const finalComment = ctx.fakes.github.calls
+      .filter((call) => call.method === "createComment")
+      .at(-1)?.args[3];
+    expect(finalComment).toBe(
+      formatHubComment("done and dusted", {
+        kind: "completed",
+        runId: "run-mcp",
+        executionId,
+        publicUrl: ctx.publicUrl,
+      }),
+    );
 
     // Terminal executions refuse further tool calls with a tool error.
     const afterTerminal = await handleMcp(
@@ -246,6 +268,37 @@ describe("execution MCP endpoint", () => {
     };
     expect(afterJson.result.isError).toBe(true);
     expect(afterJson.result.content[0]?.text).toContain("not live");
+  });
+
+  it("failed finish_execution posts a failure footer with the run link", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const res = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "finish_execution",
+          arguments: { status: "failed", summary: "could not reproduce" },
+        },
+      }),
+    );
+    const json = (await res.json()) as { result: { content: Array<{ text: string }> } };
+    expect(json.result.content[0]?.text).toBe("Execution finished");
+    const comment = ctx.fakes.github.calls
+      .filter((call) => call.method === "createComment")
+      .at(-1)?.args[3];
+    expect(comment).toBe(
+      formatHubComment("Execution failed: could not reproduce", {
+        kind: "failed",
+        runId: "run-mcp",
+        executionId,
+        publicUrl: ctx.publicUrl,
+      }),
+    );
   });
 
   it("reply limits: 20,000 chars max per body and 5 replies per execution (F22)", async () => {

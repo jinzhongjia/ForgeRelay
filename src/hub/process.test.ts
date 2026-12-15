@@ -395,6 +395,7 @@ describe("processReceipt: happy path and drops", () => {
     expect(bodies[0]).toContain("input device must be one of the declared choices");
     expect(bodies[0]).toContain("linux");
     expect(bodies[0]).toContain("win");
+    expect(bodies[0]).toContain("⚙️ 系统通知");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
     expect(githubCalls(ctx, "addReaction")).toHaveLength(0);
   });
@@ -480,6 +481,7 @@ describe("processReceipt: routing chain", () => {
     expect(bodies[0]).toContain("PowerShell mentioned");
     expect(bodies[0]).toContain("0.9");
     expect(bodies[0]).toContain("device=<name>");
+    expect(bodies[0]).toContain("⚙️ 系统通知");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
   });
 

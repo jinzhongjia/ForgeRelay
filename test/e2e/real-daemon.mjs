@@ -668,10 +668,11 @@ async function main() {
           r.method === "POST" &&
           /\/issues\/1\/comments$/u.test(r.path) &&
           typeof r.body?.body === "string" &&
+          r.body.body.includes("🤖 ForgeRelay · ✅ 已完成") &&
           r.body.body.includes("<!-- forge:reply -->") &&
           !r.body.body.trimStart().startsWith("Execution failed:"),
       );
-      assert(comment !== undefined, "no successful completion comment with <!-- forge:reply --> on fake GitHub");
+      assert(comment !== undefined, "no successful completion comment with visible footer + <!-- forge:reply --> on fake GitHub");
       console.log(`  completion comment: ${String(comment.body.body).slice(0, 300)}`);
     }, { soft: true });
 

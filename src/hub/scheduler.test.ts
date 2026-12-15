@@ -135,6 +135,7 @@ describe("scheduler: wakeup dispatch outcomes", () => {
     const queued = commentBodies(ctx).filter((body) => body.includes("queued"));
     expect(queued).toHaveLength(1);
     expect(queued[0]).toContain("离线");
+    expect(queued[0]).toContain("⚙️ 系统通知");
     expect(queued[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
 
     const run = ctx.sql.one<{ queued_notice_sent: number }>(

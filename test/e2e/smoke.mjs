@@ -666,10 +666,11 @@ async function main() {
               /\/issues\/1\/comments$/u.test(r.path) &&
               typeof r.body?.body === "string" &&
               r.body.body.includes("Fixed it in smoke test") &&
+              r.body.body.includes("🤖 ForgeRelay · ✅ 已完成") &&
               r.body.body.includes("<!-- forge:reply -->"),
           ),
         15_000,
-        "completion comment with finish summary + <!-- forge:reply --> marker",
+        "completion comment with finish summary + visible footer + <!-- forge:reply --> marker",
       );
     });
 
