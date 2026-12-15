@@ -22,6 +22,8 @@ import type {
   CreateApiKeyResponse,
   CreatePairingKeyRequest,
   CreatePairingKeyResponse,
+  CreateWebhookEndpointRequest,
+  DeleteWebhookEndpointResponse,
   DeviceProjectsResponse,
   DeviceQueueResponse,
   DeletePartialResponse,
@@ -63,6 +65,8 @@ import type {
   SetDeviceExecuteResponse,
   SetDeviceMaxConcurrentResponse,
   SetRepositoryEnabledResponse,
+  SetWebhookEnabledRequest,
+  SetWebhookEnabledResponse,
   SimulateRequest,
   SimulateResponse,
   SyncGithubResponse,
@@ -71,6 +75,8 @@ import type {
   TotpResetConfirmResponse,
   TotpResetStartRequest,
   TotpResetStartResponse,
+  WebhookSecretResponse,
+  WebhooksResponse,
 } from "../../../src/panel/api/types";
 import { validateReturnPath } from "../auth/returnPath";
 
@@ -421,6 +427,26 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post(`/github/repositories/${installationId}/${repositoryId}/enabled`, { enabled }),
     replayReceipt: (receiptId: string): Promise<ReplayReceiptResponse> =>
       post(`/receipts/${seg(receiptId)}/replay`, {}),
+
+    webhooks: (): Promise<WebhooksResponse> => get("/webhooks"),
+    createWebhook: (
+      projectId: string,
+      triggerName: string,
+    ): Promise<WebhookSecretResponse> => {
+      const body: CreateWebhookEndpointRequest = { projectId, triggerName };
+      return post("/webhooks", body);
+    },
+    rotateWebhook: (endpointId: string): Promise<WebhookSecretResponse> =>
+      post(`/webhooks/${seg(endpointId)}/rotate`, {}),
+    setWebhookEnabled: (
+      endpointId: string,
+      enabled: boolean,
+    ): Promise<SetWebhookEnabledResponse> => {
+      const body: SetWebhookEnabledRequest = { enabled };
+      return post(`/webhooks/${seg(endpointId)}/enabled`, body);
+    },
+    deleteWebhook: (endpointId: string): Promise<DeleteWebhookEndpointResponse> =>
+      request<DeleteWebhookEndpointResponse>("DELETE", `/webhooks/${seg(endpointId)}`, {}),
 
     configs: (): Promise<ConfigListResponse> => get("/configs"),
     config: (projectId: string): Promise<ConfigDetailResponse> => get(`/configs/${seg(projectId)}`),

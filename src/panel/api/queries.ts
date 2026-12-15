@@ -698,6 +698,9 @@ export function validatePrivateKeyPem(pemRaw: string): { ok: boolean; detail: st
 }
 
 function triggerHasAllowlist(trigger: CompiledConfig["triggers"][number]): boolean {
+  // webhook.received triggers are authorized by their per-trigger endpoint
+  // secret, not a GitHub sender allowlist (src/config/compile.ts).
+  if (trigger.on === "webhook.received") return true;
   const filters = trigger.filters as
     | { from_users?: string[]; author_associations?: string[] }
     | undefined;

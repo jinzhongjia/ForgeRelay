@@ -249,6 +249,24 @@ const EXPECTED: Record<string, TableSpec> = {
     api: ["client_name", "scopes", "client_ip", "created_at", "expires_at"],
     debug: [],
   },
+  // v10 inbound webhook endpoints: GET /panel/api/webhooks exposes the
+  // endpoint id, project/trigger association, enabled flag, last use and
+  // timestamps. secret_hash and the per-endpoint rate window counters are
+  // never returned or debug-exported (the table is a DEBUG_NEVER_TABLES).
+  trigger_webhooks: {
+    columns: [
+      "endpoint_id", "project_id", "trigger_name", "secret_hash", "enabled",
+      "rate_window_start", "rate_window_count", "last_used_at", "created_at", "updated_at",
+    ],
+    api: ["endpoint_id", "project_id", "trigger_name", "enabled", "last_used_at", "created_at", "updated_at"],
+    debug: [],
+  },
+  // Idempotency-Key ledger: internal only (request hash, run/receipt ids).
+  webhook_requests: {
+    columns: ["endpoint_id", "idempotency_key", "request_hash", "run_id", "receipt_id", "created_at"],
+    api: [],
+    debug: [],
+  },
 };
 
 describe("L4 data exposure: classification completeness", () => {
@@ -321,6 +339,7 @@ const PRESENCE_TOKEN: Record<string, { panel?: string; debug?: string }> = {
   "prompt_partial_revisions.deleted": { panel: '"deleted":true', debug: '"deleted":1' },
   "meta.key": { debug: '"schema_version"' },
   "audit_log.id": {},
+  "trigger_webhooks.enabled": { panel: '"enabled":true,"triggerActive"' },
 };
 /** Columns seeded NULL (or otherwise unobservable) — presence checks skipped. */
 const SKIP_PRESENCE = new Set(["sessions.revoked_at", "recovery_codes.used_at", "audit_log.id"]);
@@ -502,6 +521,29 @@ async function seedCanaries(ctx: TestContext): Promise<{
   ins(ctx, "delivery_checks", { delivery_guid: C("delivery_checks", "delivery_guid"), checked_at: N("delivery_checks", "checked_at") });
   ins(ctx, "audit_log", { at: N("audit_log", "at"), actor: C("audit_log", "actor"), action: C("audit_log", "action"), target: C("audit_log", "target"), detail: JSON.stringify({ x: C("audit_log", "detail") }) });
 
+  // v10 inbound webhooks: public view fields are classified api; the
+  // secret verifier / rate windows stay hidden and the ledger is internal.
+  ins(ctx, "trigger_webhooks", {
+    endpoint_id: C("trigger_webhooks", "endpoint_id"),
+    project_id: C("projects", "id"),
+    trigger_name: C("trigger_webhooks", "trigger_name"),
+    secret_hash: C("trigger_webhooks", "secret_hash"),
+    enabled: 1,
+    rate_window_start: N("trigger_webhooks", "rate_window_start"),
+    rate_window_count: N("trigger_webhooks", "rate_window_count"),
+    last_used_at: N("trigger_webhooks", "last_used_at"),
+    created_at: N("trigger_webhooks", "created_at"),
+    updated_at: N("trigger_webhooks", "updated_at"),
+  });
+  ins(ctx, "webhook_requests", {
+    endpoint_id: C("webhook_requests", "endpoint_id"),
+    idempotency_key: C("webhook_requests", "idempotency_key"),
+    request_hash: C("webhook_requests", "request_hash"),
+    run_id: C("webhook_requests", "run_id"),
+    receipt_id: C("webhook_requests", "receipt_id"),
+    created_at: N("webhook_requests", "created_at"),
+  });
+
   // Prompt-partial canaries: the path canary is a single valid relative
   // segment so the panel detail endpoint (`/panel/api/partials/<path>`)
   // resolves it in the sweep below.
@@ -566,6 +608,7 @@ describe("L4 data exposure: behavioural sweep", () => {
       `/panel/api/partials/${encodeURIComponent(C("prompt_partial_revisions", "path"))}?version=${N("prompt_partial_revisions", "version")}`,
       "/panel/api/account/sessions",
       "/panel/api/account/api-keys",
+      "/panel/api/webhooks",
       "/panel/api/system",
       "/panel/api/audit",
     ];

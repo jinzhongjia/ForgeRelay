@@ -43,6 +43,7 @@ import { handlePanel } from "../panel/router";
 import type { PanelDeps, PanelServices } from "../panel/services";
 import { pickCurrentSocket } from "./socket-select";
 import { setRepositoryEnabled as setGithubRepositoryEnabled, syncGitHub } from "./github-sync";
+import { handleInboundWebhook } from "../webhooks/inbound";
 
 // The single HubDO (design §2): SQLite storage, one Alarm driving all timers
 // (§6), hibernatable WebSockets tagged by daemonId. Every entry point ends by
@@ -343,6 +344,14 @@ export class HubDO extends DurableObject<Env> {
         return handleDaemonDelete(this.hub, request, daemonId);
       }
       return Response.json({ error: "method_not_allowed" }, { status: 405 });
+    }
+
+    // Inbound webhook triggers (`webhook.received`): authenticated here in
+    // the DO by per-endpoint Bearer secret (constant-time verifier compare);
+    // the Worker forwards these untouched (no edge HMAC gate applies).
+    const inboundWebhookMatch = /^\/webhooks\/([^/]+)$/u.exec(path);
+    if (inboundWebhookMatch !== null) {
+      return handleInboundWebhook(this.hub, request, decodeSegment(inboundWebhookMatch[1]!));
     }
 
     // Agent execution completion MCP endpoint.

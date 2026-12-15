@@ -76,6 +76,13 @@ import {
 import { handleOverview } from "./session";
 import { handleGetReceipt, handleListReceipts, handleSimulate } from "./simulator";
 import { handleGetSystem, handleListAudit } from "./system";
+import {
+  handleCreateWebhook,
+  handleDeleteWebhook,
+  handleListWebhooks,
+  handleRotateWebhook,
+  handleSetWebhookEnabled,
+} from "./webhooks";
 
 // JSON API router for `/panel/api/*` (§3, security §2; auth model
 // docs/auth-plan.md §5). This entry point owns authentication for the
@@ -448,6 +455,26 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (rest.length !== 1) throw notFound("api route not found");
       assertMethod(request, "GET");
       return handleListInbox(ac);
+    }
+    case "webhooks": {
+      if (rest.length === 1) {
+        if (request.method.toUpperCase() === "GET") return handleListWebhooks(ac);
+        assertMethod(request, "POST");
+        return handleCreateWebhook(ac, await mutationBody());
+      }
+      if (a !== undefined && rest.length === 3 && b === "rotate") {
+        assertMethod(request, "POST");
+        return handleRotateWebhook(ac, a, await mutationBody());
+      }
+      if (a !== undefined && rest.length === 3 && b === "enabled") {
+        assertMethod(request, "POST");
+        return handleSetWebhookEnabled(ac, a, await mutationBody());
+      }
+      if (a !== undefined && rest.length === 2) {
+        assertMethod(request, "DELETE");
+        return handleDeleteWebhook(ac, a, await mutationBody());
+      }
+      throw notFound("api route not found");
     }
     case "system": {
       if (rest.length !== 1) throw notFound("api route not found");

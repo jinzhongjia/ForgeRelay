@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { HubContext } from "../hub/context";
 import { authenticateApiKey, parseScopes, type ApiKeyRow } from "../auth/apikeys";
 import { checkRateLimit, clientIp } from "../auth/ratelimit";
-import { compileConfig, GITHUB_SEMANTIC_EVENTS } from "../config/compile";
+import { compileConfig, SUPPORTED_TRIGGER_EVENTS } from "../config/compile";
 import {
   deletePromptPartial,
   getPartialContentMap,
@@ -302,7 +302,7 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
     case "reference":
       return apiJsonResponse({
         schemaReference: CONFIG_SCHEMA_REFERENCE,
-        events: [...GITHUB_SEMANTIC_EVENTS],
+        events: [...SUPPORTED_TRIGGER_EVENTS],
         starterYaml: STARTER_YAML,
         partials: listPromptPartialPaths(ctx.sql),
       });
