@@ -77,6 +77,48 @@ const DEVICES = [
   },
 ];
 
+const PROVIDER_ENTRIES = [
+  {
+    provider: "claude",
+    label: "Claude",
+    description: null,
+    status: "ready",
+    enabled: true,
+    error: null,
+    defaultModeId: "default",
+    modes: [
+      { id: "default", label: "Default", description: null },
+      { id: "bypassPermissions", label: "Bypass permissions", description: null },
+    ],
+    models: [
+      {
+        id: "opus",
+        label: "Opus",
+        description: null,
+        aliases: [],
+        isDefault: false,
+        isSelectable: true,
+        thinkingOptions: [
+          { id: "low", label: "Low", description: null, isDefault: false },
+          { id: "max", label: "Max", description: null, isDefault: false },
+        ],
+        defaultThinkingOptionId: "max",
+      },
+    ],
+  },
+  {
+    provider: "codex",
+    label: "Codex",
+    description: null,
+    status: "error",
+    enabled: true,
+    error: "codex binary not found",
+    defaultModeId: null,
+    modes: [],
+    models: [],
+  },
+];
+
 beforeEach(() => {
   vi.stubGlobal(
     "fetch",
@@ -106,6 +148,22 @@ beforeEach(() => {
                   rootPath: "/Users/jin/code/other-repo",
                 },
               ],
+            }),
+        } as unknown as Response;
+      }
+      if (
+        String(input) ===
+        `/panel/api/devices/device-1/providers?cwd=${encodeURIComponent("/Users/jin/code/decky-music")}`
+      ) {
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              available: true,
+              reason: null,
+              generatedAt: null,
+              entries: PROVIDER_ENTRIES,
             }),
         } as unknown as Response;
       }
@@ -141,6 +199,49 @@ afterEach(() => {
 });
 
 describe("ConfigGuiForm", () => {
+  it("offers the daemon's providers/models/modes/thinking and keeps free-text editing", async () => {
+    const parsed = parseGuiConfig(YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+    const agentOf = () =>
+      (triggerSteps(doc())[0] as Record<string, unknown>)["agent"] as Record<string, unknown>;
+
+    await waitFor(() => expect(document.getElementById("gui-step-0-0-model-pick")).not.toBeNull());
+    expect(screen.getByText("已从设备加载 1 个可用 provider")).toBeTruthy();
+    const providerPick = document.getElementById("gui-step-0-0-provider-pick") as HTMLSelectElement;
+    expect(Array.from(providerPick.options).map((option) => option.value)).toEqual(["", "claude"]);
+
+    // A model choice re-derives mode (kept: still offered) and thinking (model default).
+    fireEvent.change(document.getElementById("gui-step-0-0-model-pick")!, {
+      target: { value: "opus" },
+    });
+    expect(agentOf()).toMatchObject({
+      provider: "claude",
+      model: "opus",
+      mode: "bypassPermissions",
+      thinkingOptionId: "max",
+    });
+    expect(agentOf()["options"]).toEqual({ fast: true });
+    const thinkingPick = document.getElementById("gui-step-0-0-thinking-pick") as HTMLSelectElement;
+    expect(Array.from(thinkingPick.options).map((option) => option.value)).toEqual([
+      "",
+      "low",
+      "max",
+    ]);
+
+    // Free text stays available for values the daemon does not list.
+    fireEvent.input(inputById("gui-step-0-0-provider"), { target: { value: "codex" } });
+    expect(agentOf()["provider"]).toBe("codex");
+    expect(screen.getByRole("alert").textContent).toBe("Codex: codex binary not found");
+  });
+
   it("renders values from YAML and edits trigger fields while preserving advanced fields", async () => {
     const parsed = parseGuiConfig(YAML);
     expect(parsed.ok).toBe(true);

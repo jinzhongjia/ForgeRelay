@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { audit } from "../../hub/audit";
 import { requestDaemonProjects } from "../../daemons/projects";
+import {
+  MAX_CWD_CHARS,
+  normalizeCwd,
+  refreshProviderSnapshot,
+  requestProviderSnapshot,
+  type ProviderSnapshotOutcome,
+} from "../../daemons/providers";
 import { ApiError, jsonResponse, notFound, parseWith, type PanelApiContext } from "./http";
 import {
   DAEMON_SLUG_PATTERN,
@@ -18,6 +25,7 @@ import type {
   CreatePairingKeyRequest,
   CreatePairingKeyResponse,
   DeviceProjectsResponse,
+  DeviceProvidersResponse,
   DeviceQueueResponse,
   DevicesResponse,
   RenameDeviceResponse,
@@ -56,6 +64,10 @@ const revokeSchema = z.strictObject({
 
 const emptySchema = z.strictObject({});
 
+const refreshProvidersSchema = z.strictObject({
+  cwd: z.string().max(MAX_CWD_CHARS).optional(),
+});
+
 function requireDaemon(ac: PanelApiContext, daemonId: string): DaemonRow {
   const daemon = getDaemonById(ac.ctx.sql, daemonId);
   if (daemon === undefined) throw notFound("device not found");
@@ -70,6 +82,69 @@ export async function handleListDeviceProjects(
   const projects = await requestDaemonProjects(ac.ctx, daemon.id);
   const body: DeviceProjectsResponse = { projects };
   return jsonResponse(body);
+}
+
+function cwdOrThrow(raw: string | null | undefined): string | undefined {
+  const cwd = normalizeCwd(raw);
+  if (cwd === null) {
+    throw new ApiError(400, "validation_failed", "cwd is not a valid path", {
+      issues: [{ path: ["cwd"], message: "must be a path without control characters" }],
+    });
+  }
+  return cwd;
+}
+
+function providersBody(outcome: ProviderSnapshotOutcome): DeviceProvidersResponse {
+  return outcome.ok
+    ? {
+        available: true,
+        reason: null,
+        entries: outcome.snapshot.entries,
+        generatedAt: outcome.snapshot.generatedAt,
+      }
+    : { available: false, reason: outcome.reason, entries: [], generatedAt: null };
+}
+
+/**
+ * The daemon's provider/model/mode catalog for the config editor. Never
+ * fails because of the daemon: offline / legacy / timeout come back as
+ * `available: false` so the editor degrades to free-text fields.
+ */
+export async function handleListDeviceProviders(
+  ac: PanelApiContext,
+  daemonId: string,
+): Promise<Response> {
+  const daemon = requireDaemon(ac, daemonId);
+  const cwd = cwdOrThrow(ac.url.searchParams.get("cwd"));
+  const outcome = await requestProviderSnapshot(
+    ac.ctx,
+    daemon.id,
+    cwd !== undefined ? { cwd } : {},
+  );
+  return jsonResponse(providersBody(outcome));
+}
+
+/** Ask the daemon to re-probe its providers (CSRF-gated mutation, audited). */
+export async function handleRefreshDeviceProviders(
+  ac: PanelApiContext,
+  daemonId: string,
+  rawBody: unknown,
+): Promise<Response> {
+  const daemon = requireDaemon(ac, daemonId);
+  const input = parseWith(refreshProvidersSchema, rawBody);
+  const cwd = cwdOrThrow(input.cwd);
+  const outcome = await refreshProviderSnapshot(
+    ac.ctx,
+    daemon.id,
+    cwd !== undefined ? { cwd } : {},
+  );
+  // The audit row records who asked and the outcome — never daemon output.
+  audit(ac.ctx, ac.username, "daemon.providers.refresh", daemon.id, {
+    slug: daemon.slug,
+    ok: outcome.ok,
+    ...(outcome.ok ? {} : { reason: outcome.reason }),
+  });
+  return jsonResponse(providersBody(outcome));
 }
 
 export function handleListDevices(ac: PanelApiContext): Response {

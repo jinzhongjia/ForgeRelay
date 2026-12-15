@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { compileConfig } from "../../config/compile";
+import { validateAgentsWithDaemons } from "../../daemons/agent-validation";
 import { getPartialContentMap, listPromptPartialPaths } from "../../config/partials-store";
 import {
   activateRevision,
@@ -186,7 +187,10 @@ export function handleConfigDiff(ac: PanelApiContext, projectId: string): Respon
   return jsonResponse(body);
 }
 
-export function handleValidateConfig(ac: PanelApiContext, rawBody: unknown): Response {
+export async function handleValidateConfig(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
   const input = parseWith(validateSchema, rawBody);
   const compiled = compileConfig(input.yaml, {
     partials: getPartialContentMap(ac.ctx.sql),
@@ -199,12 +203,18 @@ export function handleValidateConfig(ac: PanelApiContext, rawBody: unknown): Res
     };
     return jsonResponse(body);
   }
+  const daemonCheck = await validateAgentsWithDaemons(ac.ctx, compiled.config);
   const warnings = [
     ...compiled.warnings,
     ...daemonSlugWarnings(compiled.config, knownActiveDaemonSlugs(ac.ctx.sql)),
     ...githubPermissionWarnings(ac.ctx.sql, compiled.config),
+    ...daemonCheck.warnings,
   ];
-  const body: ConfigValidateResponse = { ok: true, errors: [], warnings };
+  const body: ConfigValidateResponse = {
+    ok: daemonCheck.errors.length === 0,
+    errors: daemonCheck.errors,
+    warnings,
+  };
   return jsonResponse(body);
 }
 
@@ -307,8 +317,21 @@ export async function handleGenerateConfig(
   return jsonResponse(body);
 }
 
-export function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): Response {
+export async function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
   const input = parseWith(saveSchema, rawBody);
+  // Daemon agent validation runs before the save transaction: a model /
+  // mode the target daemon does not offer blocks the save with field-level
+  // errors; an offline or older daemon only adds warnings.
+  const precheck = compileConfig(input.yaml, { partials: getPartialContentMap(ac.ctx.sql) });
+  const daemonCheck = precheck.ok
+    ? await validateAgentsWithDaemons(ac.ctx, precheck.config)
+    : { errors: [], warnings: [] };
+  if (daemonCheck.errors.length > 0) {
+    throw new ApiError(400, "validation_failed", "config validation failed", {
+      errors: daemonCheck.errors,
+      warnings: [...(precheck.ok ? precheck.warnings : []), ...daemonCheck.warnings],
+    });
+  }
   const attempt = attemptConfigSave(ac.ctx, ac.username, {
     yaml: input.yaml,
     note: input.note ?? null,
@@ -320,7 +343,7 @@ export function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): Respons
       ok: true,
       projectId: attempt.projectId,
       version: attempt.version,
-      warnings: attempt.warnings,
+      warnings: [...attempt.warnings, ...daemonCheck.warnings],
     });
   }
   if (attempt.kind === "conflict") {

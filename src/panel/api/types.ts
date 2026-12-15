@@ -354,6 +354,61 @@ export interface DeviceProjectsResponse {
   projects: DeviceProject[];
 }
 
+/** One selectable option (e.g. a thinking level) advertised by a daemon provider. */
+export interface DeviceProviderSelectOption {
+  id: string;
+  label: string;
+  description: string | null;
+  isDefault: boolean;
+}
+
+export interface DeviceProviderModel {
+  id: string;
+  label: string;
+  description: string | null;
+  aliases: string[];
+  isDefault: boolean;
+  isSelectable: boolean;
+  thinkingOptions: DeviceProviderSelectOption[];
+  defaultThinkingOptionId: string | null;
+}
+
+export interface DeviceProviderMode {
+  id: string;
+  label: string;
+  description: string | null;
+}
+
+/** One provider from a daemon's provider snapshot (bounded, metadata dropped). */
+export interface DeviceProviderEntry {
+  provider: string;
+  label: string | null;
+  description: string | null;
+  status: "ready" | "loading" | "error" | "unavailable";
+  enabled: boolean;
+  error: string | null;
+  models: DeviceProviderModel[];
+  modes: DeviceProviderMode[];
+  defaultModeId: string | null;
+}
+
+/**
+ * GET /devices/:id/providers and POST /devices/:id/providers/refresh.
+ * `available: false` means the daemon could not be asked (offline, legacy,
+ * no providersSnapshot feature, timeout, or error) — the editor falls back
+ * to free-text fields; it is never an HTTP error.
+ */
+export interface DeviceProvidersResponse {
+  available: boolean;
+  reason: "offline" | "unsupported" | "not_executable" | "timeout" | "error" | null;
+  entries: DeviceProviderEntry[];
+  generatedAt: string | null;
+}
+
+export interface DeviceProvidersRefreshRequest {
+  cwd?: string;
+}
+
 export interface CreatePairingKeyRequest {
   execute: boolean;
 }

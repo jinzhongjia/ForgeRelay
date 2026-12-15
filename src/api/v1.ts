@@ -25,6 +25,7 @@ import {
 } from "../config/store";
 import { CONFIG_SCHEMA_REFERENCE } from "../ai/config-generator";
 import { requestDaemonProjects } from "../daemons/projects";
+import { validateAgentsWithDaemons } from "../daemons/agent-validation";
 import { BODY_LIMIT_CONFIG, BODY_LIMIT_PARTIAL } from "../panel/api/http";
 import {
   STARTER_YAML,
@@ -642,16 +643,38 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
       if (!compiled.ok) {
         return apiJsonResponse({ ok: false, errors: compiled.errors, warnings: compiled.warnings });
       }
+      const daemonCheck = await validateAgentsWithDaemons(ctx, compiled.config);
       const warnings = [
         ...compiled.warnings,
         ...daemonSlugWarnings(compiled.config, knownActiveDaemonSlugs(ctx.sql)),
         ...githubPermissionWarnings(ctx.sql, compiled.config),
+        ...daemonCheck.warnings,
       ];
-      return apiJsonResponse({ ok: true, errors: [], warnings });
+      return apiJsonResponse({
+        ok: daemonCheck.errors.length === 0,
+        errors: daemonCheck.errors,
+        warnings,
+      });
     }
     case "configs": {
       const body = await readBody(request, saveSchema);
       if (!body.ok) return body.response;
+      // Same daemon agent gate as the panel save (issue #1).
+      const precheck = compileConfig(body.data.yaml, { partials: getPartialContentMap(ctx.sql) });
+      const daemonCheck = precheck.ok
+        ? await validateAgentsWithDaemons(ctx, precheck.config)
+        : { errors: [], warnings: [] };
+      if (daemonCheck.errors.length > 0) {
+        return apiJsonResponse(
+          {
+            error: "validation_failed",
+            message: "config validation failed",
+            errors: daemonCheck.errors,
+            warnings: [...(precheck.ok ? precheck.warnings : []), ...daemonCheck.warnings],
+          },
+          422,
+        );
+      }
       const attempt = attemptConfigSave(ctx, principal.actor, {
         yaml: body.data.yaml,
         note: body.data.note ?? null,
@@ -662,7 +685,7 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
         return apiJsonResponse({
           projectId: attempt.projectId,
           version: attempt.version,
-          warnings: attempt.warnings,
+          warnings: [...attempt.warnings, ...daemonCheck.warnings],
         });
       }
       if (attempt.kind === "conflict") {

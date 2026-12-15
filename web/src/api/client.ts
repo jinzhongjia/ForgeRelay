@@ -23,6 +23,7 @@ import type {
   CreatePairingKeyRequest,
   CreatePairingKeyResponse,
   DeviceProjectsResponse,
+  DeviceProvidersResponse,
   DeviceQueueResponse,
   DeletePartialResponse,
   DevicesResponse,
@@ -418,6 +419,17 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get(`/devices/${seg(deviceId)}/queue`),
     deviceProjects: (deviceId: string): Promise<DeviceProjectsResponse> =>
       get(`/devices/${seg(deviceId)}/projects`),
+    deviceProviders: (deviceId: string, cwd?: string): Promise<DeviceProvidersResponse> =>
+      get(
+        `/devices/${seg(deviceId)}/providers${
+          cwd !== undefined && cwd !== "" ? `?cwd=${encodeURIComponent(cwd)}` : ""
+        }`,
+      ),
+    refreshDeviceProviders: (deviceId: string, cwd?: string): Promise<DeviceProvidersResponse> =>
+      post(
+        `/devices/${seg(deviceId)}/providers/refresh`,
+        cwd !== undefined && cwd !== "" ? { cwd } : {},
+      ),
     cancelRun: (runId: string): Promise<CancelRunResponse> =>
       post(`/runs/${seg(runId)}/cancel`, {}),
 
