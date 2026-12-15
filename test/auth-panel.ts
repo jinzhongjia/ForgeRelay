@@ -290,6 +290,7 @@ export function expectDbStoresOnlyHashes(ctx: TestContext, secrets: Iterable<str
     "mfa_challenges",
     "api_keys",
     "pending_setup",
+    "pending_totp",
   ]) {
     try {
       dump.push(JSON.stringify(ctx.sql.all(`SELECT * FROM ${table}`)));

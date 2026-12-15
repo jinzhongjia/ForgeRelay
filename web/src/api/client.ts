@@ -55,8 +55,10 @@ import type {
   SimulateResponse,
   SyncGithubResponse,
   SystemResponse,
-  TotpResetRequest,
-  TotpResetResponse,
+  TotpResetConfirmRequest,
+  TotpResetConfirmResponse,
+  TotpResetStartRequest,
+  TotpResetStartResponse,
 } from "../../../src/panel/api/types";
 import { validateReturnPath } from "../auth/returnPath";
 
@@ -331,8 +333,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     regenerateRecoveryCodes: (
       body: RegenerateRecoveryCodesRequest,
     ): Promise<RegenerateRecoveryCodesResponse> => post("/account/recovery-codes/regenerate", body),
-    resetTotp: (body: TotpResetRequest): Promise<TotpResetResponse> =>
-      post("/account/totp/reset", body),
+    startTotpReset: (body: TotpResetStartRequest): Promise<TotpResetStartResponse> =>
+      post("/account/totp/reset/start", body),
+    confirmTotpReset: (
+      body: TotpResetConfirmRequest,
+    ): Promise<TotpResetConfirmResponse> => post("/account/totp/reset/confirm", body),
     apiKeys: (): Promise<ApiKeysResponse> => get("/account/api-keys"),
     createApiKey: (body: CreateApiKeyRequest): Promise<CreateApiKeyResponse> =>
       post("/account/api-keys", body),

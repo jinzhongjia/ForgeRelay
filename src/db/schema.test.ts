@@ -19,6 +19,7 @@ const EXPECTED_TABLES = [
   "pairing_keys",
   "pending_rpcs",
   "pending_setup",
+  "pending_totp",
   "pending_work",
   "projects",
   "rate_limits",
@@ -42,7 +43,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 4 (v2+v3+v4)", () => {
+  it("migrate() is idempotent and records schema_version = 5 (v2+v3+v4+v5)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -51,7 +52,7 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("4");
+    expect(meta?.value).toBe("5");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -87,6 +88,12 @@ describe("schema", () => {
     expect(columnsOf("pending_setup")).toEqual(
       expect.arrayContaining([
         "id", "password_hash", "totp_secret_ciphertext", "expires_at", "created_at",
+      ]),
+    );
+    // v5: pending TOTP secret for the two-step reset (ciphertext only).
+    expect(columnsOf("pending_totp")).toEqual(
+      expect.arrayContaining([
+        "account_id", "secret_ciphertext", "expires_at", "created_at",
       ]),
     );
 

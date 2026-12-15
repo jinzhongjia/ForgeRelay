@@ -142,6 +142,7 @@ export function deleteAllAccountData(sql: Sql): void {
     sql.run("DELETE FROM mfa_challenges");
     sql.run("DELETE FROM sessions");
     sql.run("DELETE FROM api_keys");
+    sql.run("DELETE FROM pending_totp");
     sql.run("DELETE FROM accounts");
     sql.run("DELETE FROM pending_setup");
   });

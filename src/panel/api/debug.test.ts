@@ -146,7 +146,7 @@ describe("debug export: allowlist", () => {
 
     for (const never of [
       "accounts", "recovery_codes", "sessions", "mfa_challenges", "api_keys",
-      "rate_limits", "pending_setup", "enrollment_tokens", "pairing_keys",
+      "rate_limits", "pending_setup", "pending_totp", "enrollment_tokens", "pairing_keys",
       "token_leases", "installation_token_cache",
     ]) {
       const res = await client.get(`/panel/api/debug/snapshot?table=${never}`, { cookie });

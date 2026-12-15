@@ -35,7 +35,8 @@ import {
   handleRevokeApiKey,
   handleRevokeOtherSessions,
   handleRevokeSession,
-  handleResetTotp,
+  handleTotpResetConfirm,
+  handleTotpResetStart,
 } from "./account";
 import { handleDebugSnapshot, handleDebugTables } from "./debug";
 import { handleGetRun, handleListRuns } from "./activity";
@@ -231,9 +232,16 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
         assertMethod(request, "POST");
         return handleRegenerateRecoveryCodes(ac, await mutationBody());
       }
-      if (a === "totp" && b === "reset" && rest.length === 3) {
+      // Two-step TOTP reset: start (verify current factors, stage a
+      // pending secret) then confirm (verify a code from the pending
+      // secret). The old one-shot POST /account/totp/reset is gone (404).
+      if (a === "totp" && b === "reset" && c === "start" && rest.length === 4) {
         assertMethod(request, "POST");
-        return handleResetTotp(ac, await mutationBody());
+        return handleTotpResetStart(ac, await mutationBody());
+      }
+      if (a === "totp" && b === "reset" && c === "confirm" && rest.length === 4) {
+        assertMethod(request, "POST");
+        return handleTotpResetConfirm(ac, await mutationBody());
       }
       if (a === "api-keys" && rest.length === 2) {
         if (request.method.toUpperCase() === "GET") return handleListApiKeys(ac);

@@ -189,20 +189,41 @@ export interface RegenerateRecoveryCodesResponse {
   recoveryCodes: string[];
 }
 
-export interface TotpResetRequest {
+export interface TotpResetStartRequest {
   password: string;
   /** Current TOTP code (exactly one of code / recoveryCode). */
   code?: string;
-  /** Single-use recovery code (exactly one of code / recoveryCode). */
+  /** Single-use recovery code (exactly one of code / recoveryCode). Consumed only on a successful start. */
   recoveryCode?: string;
 }
 
-/** New TOTP enrollment material, shown exactly once. */
-export interface TotpResetResponse {
+/**
+ * New PENDING TOTP enrollment material, shown exactly once. It is not
+ * active yet: the current secret keeps working until
+ * `POST /panel/api/account/totp/reset/confirm` verifies a code minted
+ * from this secret (10-minute pending window).
+ */
+export interface TotpResetStartResponse {
   username: string;
   secret: string;
   otpauthUrl: string;
+  /** Epoch ms at which the pending secret expires. */
+  expiresAt: number;
 }
+
+export interface TotpResetConfirmRequest {
+  /** Fresh 6-digit code generated from the PENDING secret. */
+  code: string;
+}
+
+export interface TotpResetConfirmResponse {
+  ok: true;
+  username: string;
+}
+
+/** Legacy one-shot names, kept as aliases of the start step. */
+export type TotpResetRequest = TotpResetStartRequest;
+export type TotpResetResponse = TotpResetStartResponse;
 
 export interface ApiKeyItem {
   id: string;

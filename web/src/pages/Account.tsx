@@ -37,6 +37,7 @@ import { RelativeTime } from "../ui/RelativeTime";
 import { Table } from "../ui/Table";
 import { TotpSecretDisplay } from "../ui/TotpSecret";
 import { useToast } from "../ui/Toast";
+import { formatDateTime } from "../ui/time";
 import { createLastUpdated, errorMessage, trackResourceUpdated, usePageTitle } from "./format";
 
 // 账户与安全 (docs/auth-plan.md §4): password change, recovery-code
@@ -300,14 +301,24 @@ export function AccountPage(props: { client?: ApiClient }) {
   const [regenError, setRegenError] = createSignal<string | null>(null);
   const [newRecoveryCodes, setNewRecoveryCodes] = createSignal<string[]>([]);
 
-  // TOTP reset
+  // TOTP reset (two-step): start verifies the current factors and
+  // stages a PENDING secret; confirm (a code from the new authenticator)
+  // is what actually activates it. Until confirm the old authenticator
+  // keeps working, and cancelling/closing the flow clears the pending
+  // secret from these signals and leaves the old one active.
   const [resetPassword, setResetPassword] = createSignal("");
   const [resetMode, setResetMode] = createSignal<"totp" | "recovery">("totp");
   const [resetCode, setResetCode] = createSignal("");
   const [resetRecoveryCode, setResetRecoveryCode] = createSignal("");
   const [resetPending, setResetPending] = createSignal(false);
   const [resetError, setResetError] = createSignal<string | null>(null);
-  const [resetResult, setResetResult] = createSignal<{ secret: string; otpauthUrl: string } | null>(null);
+  const [resetPendingSecret, setResetPendingSecret] = createSignal<{
+    secret: string;
+    otpauthUrl: string;
+    expiresAt: number;
+  } | null>(null);
+  const [resetConfirmCode, setResetConfirmCode] = createSignal("");
+  const [resetDone, setResetDone] = createSignal(false);
 
   // Sessions
   const [revokeSessionTarget, setRevokeSessionTarget] = createSignal<SessionItem | null>(null);
@@ -329,7 +340,9 @@ export function AccountPage(props: { client?: ApiClient }) {
     setResetPassword("");
     setResetCode("");
     setResetRecoveryCode("");
-    setResetResult(null);
+    setResetPendingSecret(null);
+    setResetConfirmCode("");
+    setResetDone(false);
   });
 
   const refreshAll = async () => {
@@ -383,28 +396,69 @@ export function AccountPage(props: { client?: ApiClient }) {
     }
   };
 
-  const submitTotpReset = async () => {
+  /** Step 1: verify current factors; the server stages a pending secret. */
+  const submitTotpResetStart = async () => {
     if (resetPending()) return;
     setResetError(null);
     setResetPending(true);
     try {
       const result =
         resetMode() === "recovery"
-          ? await client.resetTotp({
+          ? await client.startTotpReset({
               password: resetPassword(),
               recoveryCode: resetRecoveryCode().trim(),
             })
-          : await client.resetTotp({ password: resetPassword(), code: resetCode() });
+          : await client.startTotpReset({ password: resetPassword(), code: resetCode() });
       setResetPassword("");
       setResetCode("");
       setResetRecoveryCode("");
-      setResetResult({ secret: result.secret, otpauthUrl: result.otpauthUrl });
-      void refetchSessions();
+      setResetConfirmCode("");
+      setResetDone(false);
+      setResetPendingSecret({
+        secret: result.secret,
+        otpauthUrl: result.otpauthUrl,
+        expiresAt: result.expiresAt,
+      });
     } catch (caught) {
-      setResetError(authErrorMessage(caught, "重置验证器失败，请稍后重试"));
+      setResetError(authErrorMessage(caught, "开始重置验证器失败，请稍后重试"));
     } finally {
       setResetPending(false);
     }
+  };
+
+  /** Step 2: a code from the NEW authenticator activates the pending secret. */
+  const submitTotpResetConfirm = async () => {
+    if (resetPending() || resetPendingSecret() === null) return;
+    setResetError(null);
+    setResetPending(true);
+    try {
+      await client.confirmTotpReset({ code: resetConfirmCode() });
+      // The pending secret is spent: clear it from signals at once.
+      setResetPendingSecret(null);
+      setResetConfirmCode("");
+      setResetDone(true);
+      toast.success("验证器已重置；旧验证器失效，其他会话已退出登录");
+      void refetchSessions();
+    } catch (caught) {
+      setResetError(authErrorMessage(caught, "确认重置失败，请稍后重试"));
+    } finally {
+      setResetPending(false);
+    }
+  };
+
+  /**
+   * Close/cancel the flow BEFORE confirm: the pending secret is cleared
+   * from signals and the OLD authenticator remains active (the server
+   * never swapped it in). The pending row itself expires server-side.
+   */
+  const cancelTotpReset = () => {
+    setResetPendingSecret(null);
+    setResetConfirmCode("");
+    setResetPassword("");
+    setResetCode("");
+    setResetRecoveryCode("");
+    setResetError(null);
+    setResetDone(false);
   };
 
   const confirmRevokeSession = async () => {
@@ -607,7 +661,7 @@ export function AccountPage(props: { client?: ApiClient }) {
 
       <Card title="重置双因素认证">
         <p class="muted">
-          使用密码与当前验证码（或恢复码）重置验证器。重置后旧密钥立即失效，其他会话会被退出；请立即用验证器 App 扫描新二维码保存。
+          两步重置：先用密码与当前验证码（或恢复码）开始重置并保存新验证器到 App，再输入新验证器显示的验证码确认启用。确认前旧验证器仍有效，关闭/取消流程后旧验证器保持有效；确认后旧密钥失效，其他会话会被退出。
         </p>
         <Show when={resetError() !== null}>
           <p class="banner banner-error" role="alert">
@@ -615,13 +669,16 @@ export function AccountPage(props: { client?: ApiClient }) {
           </p>
         </Show>
         <Show
-          when={resetResult()}
+          when={resetPendingSecret()}
           fallback={
+            <Show
+              when={resetDone()}
+              fallback={
             <form
               class="stack"
               onSubmit={(event) => {
                 event.preventDefault();
-                void submitTotpReset();
+                void submitTotpResetStart();
               }}
             >
               <Field label="密码" id="account-reset-password" required>
@@ -672,7 +729,7 @@ export function AccountPage(props: { client?: ApiClient }) {
               </Show>
               <div class="inline-flex">
                 <Button type="submit" variant="danger" loading={resetPending()} disabled={resetPending()}>
-                  重置验证器
+                  开始重置验证器
                 </Button>
                 <Button
                   variant="ghost"
@@ -687,23 +744,67 @@ export function AccountPage(props: { client?: ApiClient }) {
                 </Button>
               </div>
             </form>
+              }
+            >
+              <div class="stack">
+                <p>
+                  验证器重置完成：新的验证器已生效，旧验证码立即失效，其他会话已退出登录。
+                </p>
+                <div>
+                  <Button onClick={() => setResetDone(false)}>完成</Button>
+                </div>
+              </div>
+            </Show>
           }
         >
-          {(result) => (
+          {(pending) => (
             <div class="stack">
               <p class="banner banner-warning" role="alert">
-                新的验证器密钥已生效，旧验证码立即失效。请立即扫描二维码（或保存手动密钥）到验证器 App。
+                新的验证器尚未生效：确认前旧验证器仍有效。关闭或取消此流程后，旧验证器保持有效，此处显示的新密钥随即失效、需要重新开始。请立即扫描二维码（或保存手动密钥）到验证器
+                App，再输入新验证器显示的验证码确认启用（有效期至{" "}
+                {formatDateTime(pending().expiresAt)}，过期后需重新开始）。
               </p>
-              <TotpSecretDisplay secret={result().secret} otpauthUrl={result().otpauthUrl} />
-              <div>
-                <Button
-                  onClick={() => {
-                    setResetResult(null);
-                  }}
+              <TotpSecretDisplay secret={pending().secret} otpauthUrl={pending().otpauthUrl} />
+              <form
+                class="stack"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitTotpResetConfirm();
+                }}
+              >
+                <Field
+                  label="新验证器验证码"
+                  id="account-reset-confirm-code"
+                  required
+                  help="输入新验证器 App 显示的 6 位验证码以确认启用；确认后旧验证器失效。"
                 >
-                  完成
-                </Button>
-              </div>
+                  <Input
+                    id="account-reset-confirm-code"
+                    name="code"
+                    type="text"
+                    value={resetConfirmCode()}
+                    placeholder="6 位验证码"
+                    autocomplete="one-time-code"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    disabled={resetPending()}
+                    onInput={(event) => setResetConfirmCode(normalizeTotpCode(event.currentTarget.value))}
+                  />
+                </Field>
+                <div class="inline-flex">
+                  <Button type="submit" variant="danger" loading={resetPending()} disabled={resetPending()}>
+                    确认启用新验证器
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={resetPending()}
+                    onClick={() => cancelTotpReset()}
+                  >
+                    取消重置
+                  </Button>
+                </div>
+              </form>
             </div>
           )}
         </Show>

@@ -154,3 +154,107 @@ describe("AccountPage data sections", () => {
     expect(screen.getByText("退出其他所有会话")).not.toBeNull();
   });
 });
+
+describe("AccountPage TOTP reset (two-step)", () => {
+  const NEW_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  const FORMATTED_SECRET = "JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP";
+
+  it("start → QR/secret → confirm code → success; cancelling before confirm clears the secret and keeps the old authenticator flow", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body =
+          init?.body !== undefined && init?.body !== null ? JSON.parse(String(init.body)) : null;
+        calls.push({ url, body });
+        if (url === "/panel/api/account/sessions") return fakeResponse(200, { sessions: [] });
+        if (url === "/panel/api/account/api-keys") return fakeResponse(200, { apiKeys: [] });
+        if (url === "/panel/api/account/totp/reset/start" && init?.method === "POST") {
+          return fakeResponse(200, {
+            username: "jinzhongjia",
+            secret: NEW_SECRET,
+            otpauthUrl: `otpauth://totp/ForgeRelay:jinzhongjia?secret=${NEW_SECRET}&issuer=ForgeRelay&algorithm=SHA1&digits=6&period=30`,
+            expiresAt: now + 600_000,
+          });
+        }
+        if (url === "/panel/api/account/totp/reset/confirm" && init?.method === "POST") {
+          if ((body as { code?: string } | null)?.code === "654321") {
+            return fakeResponse(200, { ok: true, username: "jinzhongjia" });
+          }
+          return fakeResponse(401, {
+            error: { code: "invalid_credentials", message: "用户名、密码或验证码错误" },
+          });
+        }
+        return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
+      }),
+    );
+
+    render(() => <AccountPage />);
+
+    await waitFor(() => {
+      expect(inputById("account-reset-password")).not.toBeNull();
+    });
+    // Start stage explains the old authenticator stays valid until confirm.
+    expect(document.body.textContent).toContain("确认前旧验证器仍有效");
+
+    const fillStartForm = () => {
+      fireEvent.input(inputById("account-reset-password"), { target: { value: "pw-for-test-1234" } });
+      fireEvent.input(inputById("account-reset-code"), { target: { value: "111111" } });
+    };
+    const startCalls = () => calls.filter((c) => c.url === "/panel/api/account/totp/reset/start");
+    const confirmCalls = () =>
+      calls.filter((c) => c.url === "/panel/api/account/totp/reset/confirm");
+
+    // --- Start (1st time), then cancel before confirm. ---
+    fillStartForm();
+    fireEvent.click(screen.getByRole("button", { name: "开始重置验证器" }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(FORMATTED_SECRET);
+    });
+    expect(startCalls()).toHaveLength(1);
+    expect(startCalls()[0]!.body).toEqual({ password: "pw-for-test-1234", code: "111111" });
+    expect(document.body.textContent).toContain("确认前旧验证器仍有效");
+    expect(document.body.textContent).toContain("关闭或取消此流程后，旧验证器保持有效");
+    expect(inputById("account-reset-confirm-code")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "取消重置" }));
+    // Secret cleared from the UI/signals; back at the start form; no confirm sent.
+    expect(document.body.textContent).not.toContain(FORMATTED_SECRET);
+    expect(document.getElementById("account-reset-confirm-code")).toBeNull();
+    expect(inputById("account-reset-password")).not.toBeNull();
+    expect(confirmCalls()).toHaveLength(0);
+
+    // --- Start again, wrong confirm code (secret stays for retry), then correct confirm. ---
+    fillStartForm();
+    fireEvent.click(screen.getByRole("button", { name: "开始重置验证器" }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(FORMATTED_SECRET);
+    });
+    expect(startCalls()).toHaveLength(2);
+
+    fireEvent.input(inputById("account-reset-confirm-code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认启用新验证器" }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("用户名、密码或验证码错误");
+    });
+    expect(confirmCalls()).toHaveLength(1);
+    expect(confirmCalls()[0]!.body).toEqual({ code: "123456" });
+    // Still pending: the secret remains so the user can retry/cancel.
+    expect(document.body.textContent).toContain(FORMATTED_SECRET);
+
+    fireEvent.input(inputById("account-reset-confirm-code"), { target: { value: "654321" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认启用新验证器" }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("验证器重置完成");
+    });
+    expect(confirmCalls()).toHaveLength(2);
+    expect(confirmCalls()[1]!.body).toEqual({ code: "654321" });
+    // Success clears the pending secret from the UI.
+    expect(document.body.textContent).not.toContain(FORMATTED_SECRET);
+    expect(document.body.textContent).toContain("新的验证器已生效，旧验证码立即失效");
+
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(inputById("account-reset-password")).not.toBeNull();
+  });
+});

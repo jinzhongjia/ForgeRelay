@@ -97,7 +97,7 @@ SELECT COUNT(*) FROM receipts WHERE status = 'dropped';
 加进 `src/panel/api/debug.ts` 的白名单才行。以下内容永远不导出：
 
 永远不导出的表：`accounts`、`recovery_codes`、`sessions`、`mfa_challenges`、
-`api_keys`、`rate_limits`、`pending_setup`、`enrollment_tokens`、`pairing_keys`、
+`api_keys`、`rate_limits`、`pending_setup`、`pending_totp`、`enrollment_tokens`、`pairing_keys`、
 `token_leases`、`installation_token_cache`。
 原因：密码哈希、验证码恢复码哈希、会话/MFA 挑战、API Key 哈希是登录凭据材料；
 enrollment/pairing 的校验值与 token 缓存/租约是可被用来冒充设备或 GitHub App

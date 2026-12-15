@@ -11,7 +11,13 @@ import {
 } from "../../auth/apikeys";
 import { hashPassword, validatePasswordPolicy, verifyPassword } from "../../auth/password";
 import { generateRecoveryCodes, hashRecoveryCode } from "../../auth/recovery";
-import { clientIp } from "../../auth/ratelimit";
+import {
+  cleanupExpiredPendingTotp,
+  clearPendingTotp,
+  getPendingTotp,
+  putPendingTotp,
+} from "../../auth/pending-totp";
+import { checkRateLimit, clientIp } from "../../auth/ratelimit";
 import {
   clearSessionCookie,
   getSessionByIdHash,
@@ -19,9 +25,9 @@ import {
   revokeOtherSessions,
   revokeSession,
 } from "../../auth/sessions";
-import { getAccountById, resetAuthFailures } from "../../auth/setup";
-import { generateTotpSecret, otpauthUrl } from "../../auth/totp";
-import { encryptToken } from "../../security/crypto";
+import { getAccountById, isAccountLocked, resetAuthFailures } from "../../auth/setup";
+import { base32Decode, generateTotpSecret, otpauthUrl, verifyTotpCode } from "../../auth/totp";
+import { decryptToken, encryptToken } from "../../security/crypto";
 import { audit } from "../../hub/audit";
 import {
   consumeAccountRecoveryCode,
@@ -29,6 +35,7 @@ import {
   invalidCredentials,
   passwordIterationsOf,
   pepperOf,
+  rateLimitedError,
   verifyAccountTotp,
 } from "./auth";
 import { ApiError, authJsonResponse, jsonResponse, notFound, parseWith, type PanelApiContext } from "./http";
@@ -43,7 +50,8 @@ import type {
   RevokeSessionResponse,
   SessionItem,
   SessionsResponse,
-  TotpResetResponse,
+  TotpResetConfirmResponse,
+  TotpResetStartResponse,
 } from "./types";
 
 // Account endpoints (docs/auth-plan.md §4): everything here requires a
@@ -206,17 +214,62 @@ export async function handleRegenerateRecoveryCodes(
   return jsonResponse(body);
 }
 
-// --- TOTP reset ---------------------------------------------------------------------
+// --- TOTP reset (two-step) --------------------------------------------------------
+//
+// The previous one-shot reset swapped the active secret immediately: an
+// owner who failed to enroll the new secret was locked out of the old
+// authenticator at once. Now:
+//   start   — verify password + current TOTP (or a recovery code), then
+//             store a PENDING secret (encrypted, 10-minute expiry, one
+//             per account; starting again replaces it) and return it
+//             once for enrollment. The ACTIVE secret is untouched, so
+//             the old authenticator keeps working until confirm. A
+//             recovery code is consumed only when every factor checks
+//             out and the pending row is created — a wrong password (or
+//             a wrong recovery code) never burns one.
+//   confirm — verify a code minted from the PENDING secret (±1 window).
+//             On success, atomically swap it in as the active secret
+//             with totp_last_counter = the matched counter (so the
+//             confirm code itself can never be replayed at login),
+//             delete the pending row, revoke all OTHER sessions, and
+//             audit `auth.totp.reset`. Wrong/expired/replayed confirms
+//             leave the active secret exactly as it was.
+// Both steps share the login-factor protections: the MFA per-IP rate
+// limit bucket (`mfa:ip:…`, 10/min — so the reset endpoints cannot be
+// used for TOTP guesses beyond the login MFA budget), the account
+// lockout check up front, and lockout-counted failures via
+// failAccountAuth. Expired pending rows are deleted on read.
 
-const totpResetSchema = z.strictObject({
+const totpResetStartSchema = z.strictObject({
   password: z.string().min(1).max(1024),
   code: z.string().min(1).max(64).optional(),
   recoveryCode: z.string().min(1).max(128).optional(),
 });
 
-export async function handleResetTotp(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
+const totpResetConfirmSchema = z.strictObject({
+  code: z.string().min(1).max(64),
+});
+
+/** Same per-IP budget as the login MFA step (shared bucket, see above). */
+function checkTotpResetRateLimit(ac: PanelApiContext): void {
+  const rate = checkRateLimit(ac.ctx.sql, `mfa:ip:${clientIp(ac.request)}`, 10, 60_000, ac.ctx.now());
+  if (rate.limited) throw rateLimitedError(rate.retryAfterSeconds);
+}
+
+function throwIfAccountLocked(ac: PanelApiContext, accountId: string): void {
+  const account = requireAccount(ac, accountId);
+  if (isAccountLocked(account, ac.ctx.now())) {
+    const retry = Math.max(1, Math.ceil(((account.locked_until as number) - ac.ctx.now()) / 1000));
+    throw rateLimitedError(retry);
+  }
+}
+
+export async function handleTotpResetStart(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
   const { accountId, username } = requireSessionAccount(ac);
-  const input = parseWith(totpResetSchema, rawBody);
+  const input = parseWith(totpResetStartSchema, rawBody);
   const hasCode = input.code !== undefined;
   const hasRecovery = input.recoveryCode !== undefined;
   if (hasCode === hasRecovery) {
@@ -225,6 +278,10 @@ export async function handleResetTotp(ac: PanelApiContext, rawBody: unknown): Pr
     });
   }
   const ip = clientIp(ac.request);
+  const now = ac.ctx.now();
+  checkTotpResetRateLimit(ac);
+  throwIfAccountLocked(ac, accountId);
+  cleanupExpiredPendingTotp(ac.ctx.sql, now);
   const account = requireAccount(ac, accountId);
   const verified = await verifyPassword(
     input.password,
@@ -233,38 +290,108 @@ export async function handleResetTotp(ac: PanelApiContext, rawBody: unknown): Pr
     passwordIterationsOf(ac),
   );
   if (!verified.ok) {
+    // Recovery codes are deliberately NOT touched before this point, so
+    // a wrong password can never burn one.
     failAccountAuth(ac, account, ip, "auth.totp.reset_failure");
     throw invalidCredentials();
   }
+  // Generate + encrypt the pending secret BEFORE the second factor is
+  // checked, so a recovery code is consumed only when the start is
+  // actually about to succeed (its consumption is the last step before
+  // the pending row is written).
+  const { base32 } = generateTotpSecret((n) => ac.ctx.randomBytes(n));
+  const ciphertext = await encryptToken(pepperOf(ac), base32);
   let ok: boolean;
   if (hasCode) {
     ok = await verifyAccountTotp(ac, account, input.code as string);
   } else {
+    // consumeAccountRecoveryCode marks the code used (and audits
+    // auth.recovery.use) only on a match.
     ok = await consumeAccountRecoveryCode(ac, account, input.recoveryCode as string, "totp_reset");
   }
   if (!ok) {
     failAccountAuth(ac, requireAccount(ac, accountId), ip, "auth.totp.reset_failure");
     throw invalidCredentials();
   }
-  const { base32 } = generateTotpSecret((n) => ac.ctx.randomBytes(n));
-  const ciphertext = await encryptToken(pepperOf(ac), base32);
-  const now = ac.ctx.now();
-  ac.ctx.sql.run(
-    "UPDATE accounts SET totp_secret_ciphertext = ?, totp_last_counter = NULL WHERE id = ?",
-    ciphertext,
+  const expiresAt = putPendingTotp(ac.ctx.sql, {
     accountId,
-  );
-  // Hardening beyond the spec's minimum: a TOTP reset also signs out
-  // every other session (the current one stays).
-  const except = ac.principal.kind === "session" ? ac.principal.sessionIdHash : null;
-  const revoked = revokeOtherSessions(ac.ctx.sql, accountId, except, now);
+    secretCiphertext: ciphertext,
+    nowMs: now,
+  });
   resetAuthFailures(ac.ctx.sql, accountId);
-  audit(ac.ctx, username, "auth.totp.reset", accountId, { ip, revokedSessions: revoked });
-  const body: TotpResetResponse = {
+  audit(ac.ctx, username, "auth.totp.reset_start", accountId, { ip, expiresAt });
+  const body: TotpResetStartResponse = {
     username: account.username,
     secret: base32,
     otpauthUrl: otpauthUrl(base32, account.username),
+    expiresAt,
   };
+  return jsonResponse(body);
+}
+
+export async function handleTotpResetConfirm(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
+  const { accountId, username } = requireSessionAccount(ac);
+  const input = parseWith(totpResetConfirmSchema, rawBody);
+  const ip = clientIp(ac.request);
+  const now = ac.ctx.now();
+  checkTotpResetRateLimit(ac);
+  throwIfAccountLocked(ac, accountId);
+  const account = requireAccount(ac, accountId);
+
+  // getPendingTotp deletes (cleans up) an expired row and reports it as
+  // absent, so an expired pending secret can never be confirmed.
+  const pending = getPendingTotp(ac.ctx.sql, accountId, now);
+  if (pending === undefined) {
+    failAccountAuth(ac, account, ip, "auth.totp.reset_failure");
+    throw invalidCredentials();
+  }
+  let matched: number | null;
+  try {
+    const secretBytes = base32Decode(
+      await decryptToken(pepperOf(ac), pending.secret_ciphertext),
+    );
+    // ±1 window against the PENDING secret; replay protection comes
+    // from setting totp_last_counter = matched on swap (below) plus
+    // deleting the pending row, so this code can never be used again.
+    matched = await verifyTotpCode(secretBytes, input.code, now, null);
+  } catch {
+    matched = null;
+  }
+  if (matched === null) {
+    failAccountAuth(ac, requireAccount(ac, accountId), ip, "auth.totp.reset_failure");
+    throw invalidCredentials();
+  }
+
+  // Atomic swap: re-check the pending row inside the transaction (a
+  // concurrent confirm that already swapped it must not re-apply the
+  // same code), promote ciphertext + matched counter, delete the
+  // pending row, revoke every OTHER session, clear lockout state.
+  const except = ac.principal.kind === "session" ? ac.principal.sessionIdHash : null;
+  let revoked = 0;
+  let swapped = false;
+  ac.ctx.sql.transaction(() => {
+    const still = getPendingTotp(ac.ctx.sql, accountId, now);
+    if (still === undefined || still.secret_ciphertext !== pending.secret_ciphertext) return;
+    ac.ctx.sql.run(
+      "UPDATE accounts SET totp_secret_ciphertext = ?, totp_last_counter = ? WHERE id = ?",
+      pending.secret_ciphertext,
+      matched,
+      accountId,
+    );
+    clearPendingTotp(ac.ctx.sql, accountId);
+    revoked = revokeOtherSessions(ac.ctx.sql, accountId, except, now);
+    resetAuthFailures(ac.ctx.sql, accountId);
+    swapped = true;
+  });
+  if (!swapped) {
+    failAccountAuth(ac, requireAccount(ac, accountId), ip, "auth.totp.reset_failure");
+    throw invalidCredentials();
+  }
+  audit(ac.ctx, username, "auth.totp.reset", accountId, { ip, revokedSessions: revoked });
+  const body: TotpResetConfirmResponse = { ok: true, username: account.username };
   return jsonResponse(body);
 }
 

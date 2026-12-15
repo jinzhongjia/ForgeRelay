@@ -12,6 +12,11 @@ import type { Sql } from "./sql";
 // api_keys, rate_limits, plus the 10-minute pending_setup row used by the
 // first-time setup flow (§4). Only hashes/ciphertexts are stored, never
 // passwords, TOTP secrets in plaintext, recovery codes, or tokens.
+// Schema v5 (additive): pending_totp — the 10-minute pending TOTP secret
+// for the two-step TOTP reset (start → confirm). The ACTIVE secret in
+// accounts stays in force until confirm swaps the pending one in, so a
+// failed/abandoned enrollment can never lock the owner out. Ciphertext
+// only, like the active secret.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -224,7 +229,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -350,11 +355,28 @@ function migrateV4(sql: Sql): void {
   );
 }
 
+/**
+ * v5 migration (additive only, idempotent): pending TOTP secret for the
+ * two-step reset. One row per account (account_id PK); starting a reset
+ * again replaces the row. Only the AES-GCM ciphertext is stored.
+ */
+function migrateV5(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS pending_totp (" +
+      "account_id TEXT PRIMARY KEY, " +
+      "secret_ciphertext TEXT NOT NULL, " +
+      "expires_at INTEGER NOT NULL, " +
+      "created_at INTEGER NOT NULL" +
+      ");",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
   migrateV3(sql);
   migrateV4(sql);
+  migrateV5(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

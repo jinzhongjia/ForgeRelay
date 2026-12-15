@@ -52,6 +52,38 @@ async function loginOnly(
   return client.post("/panel/api/auth/login", { username: USERNAME, password }, options);
 }
 
+/** POST totp/reset/start; on 200 register the one-time pending secret for the leak grep. */
+async function startTotpReset(
+  client: AuthClient,
+  cookie: string,
+  body: unknown,
+  label: string,
+  allowedSecrets: string[] = [],
+): Promise<{ status: number; json: any; secret: string }> {
+  const res = await client.post("/panel/api/account/totp/reset/start", body, { cookie });
+  const { json } = await readBody<any>(res, label, allowedSecrets);
+  let secret = "";
+  if (res.status === 200) {
+    secret = json.secret as string;
+    registerSecret(secret);
+    const entry = responseRegistry[responseRegistry.length - 1];
+    entry?.allowed.add(secret);
+    entry?.allowed.add(json.otpauthUrl as string);
+  }
+  return { status: res.status, json, secret };
+}
+
+async function confirmTotpReset(
+  client: AuthClient,
+  cookie: string,
+  code: string,
+  label: string,
+): Promise<{ status: number; json: any }> {
+  const res = await client.post("/panel/api/account/totp/reset/confirm", { code }, { cookie });
+  const { json } = await readBody<any>(res, label);
+  return { status: res.status, json };
+}
+
 describe("auth: first-time setup", () => {
   it("me reports setupRequired before setup; wrong token and weak password are rejected", async () => {
     const ctx = makeTestContext();
@@ -638,44 +670,142 @@ describe("auth: sessions & account", () => {
     expectAuditAndLogsClean(ctx, [TEST_PASSWORD, ...fresh]);
   });
 
-  it("TOTP reset requires password + current TOTP or a recovery code, and rotates the secret", async () => {
+  it("two-step TOTP reset: pending until confirm (old secret + other sessions untouched), wrong confirm keeps old, confirm swaps + revokes others + replay fails, one-shot endpoint 404", async () => {
     const ctx = makeTestContext();
     const { client } = setupClient(ctx);
-    const { secret, recoveryCodes, sessionCookie: cookieA } = await runSetupFlow(client, ctx);
+    const { secret, sessionCookie: cookieA } = await runSetupFlow(client, ctx);
     ctx.clock.advance(30_000);
     const cookieB = await loginWithTotp(client, ctx, secret);
+    const accountBefore = ctx.sql.one<{ totp_secret_ciphertext: string }>(
+      "SELECT totp_secret_ciphertext FROM accounts",
+    );
+    const ciphertextBefore = accountBefore?.totp_secret_ciphertext;
 
-    const wrongPw = await client.post(
+    // The old one-shot endpoint is gone.
+    const oneShot = await client.post(
       "/panel/api/account/totp/reset",
-      { password: "nope-nope-nope", code: await totpFor(secret, ctx.now()) },
+      { password: TEST_PASSWORD, code: await totpFor(secret, ctx.now()) },
       { cookie: cookieB },
+    );
+    expect(oneShot.status).toBe(404);
+    await readBody(oneShot, "totp-reset/one-shot-404");
+
+    ctx.clock.advance(30_000);
+    const wrongPw = await startTotpReset(
+      client,
+      cookieB,
+      { password: "nope-nope-nope", code: await totpFor(secret, ctx.now()) },
+      "totp-reset/start-wrong-pw",
     );
     expect(wrongPw.status).toBe(401);
-    await readBody(wrongPw, "totp-reset/wrong-pw");
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeUndefined();
 
-    const reset = await client.post(
-      "/panel/api/account/totp/reset",
-      { password: TEST_PASSWORD, recoveryCode: recoveryCodes[1] },
-      { cookie: cookieB },
+    ctx.clock.advance(30_000);
+    const started = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      "totp-reset/start-ok",
     );
-    expect(reset.status).toBe(200);
-    const resetBody = (await readBody<any>(reset, "totp-reset/ok", [recoveryCodes[1] as string])).json;
-    const newSecret = resetBody.secret as string;
-    registerSecret(newSecret);
-    const entry = responseRegistry[responseRegistry.length - 1];
-    entry?.allowed.add(newSecret);
-    entry?.allowed.add(resetBody.otpauthUrl as string);
+    expect(started.status).toBe(200);
+    const newSecret = started.secret;
+    expect(started.json.username).toBe(USERNAME);
     expect(newSecret).not.toBe(secret);
-    expect(resetBody.otpauthUrl).toContain("otpauth://totp/ForgeRelay:");
+    expect(newSecret).toMatch(/^[A-Z2-7]{32}$/);
+    expect(started.json.otpauthUrl).toContain("otpauth://totp/ForgeRelay:");
+    expect(started.json.otpauthUrl).toContain(`secret=${newSecret}`);
+    expect(started.json.expiresAt).toBe(ctx.now() + 10 * 60_000);
+
+    // Pending row: ciphertext only; the ACTIVE secret is unchanged.
+    const pending = ctx.sql.one<{ secret_ciphertext: string; expires_at: number }>(
+      "SELECT secret_ciphertext, expires_at FROM pending_totp",
+    );
+    expect(pending).toBeDefined();
+    expect(pending?.secret_ciphertext).not.toContain(newSecret);
+    expect(pending?.expires_at).toBe(ctx.now() + 10 * 60_000);
+    expect(
+      ctx.sql.one<{ totp_secret_ciphertext: string }>("SELECT totp_secret_ciphertext FROM accounts")
+        ?.totp_secret_ciphertext,
+    ).toBe(ciphertextBefore);
+    expect(auditRows(ctx).some((r) => r.action === "auth.totp.reset_start")).toBe(true);
+    expect(auditRows(ctx).some((r) => r.action === "auth.totp.reset")).toBe(false);
+    expectDbStoresOnlyHashes(ctx, [TEST_PASSWORD, secret, newSecret]);
+
+    // Until confirm: the old authenticator still logs in, and start
+    // alone revokes NO session.
+    const meA1 = await client.get("/panel/api/me", { cookie: cookieA });
+    expect(meA1.status).toBe(200);
+    await readBody(meA1, "totp-reset/other-valid-after-start");
+    ctx.clock.advance(30_000);
+    const cookieC = await loginWithTotp(client, ctx, secret);
+
+    // Wrong confirm code: generic 401, counted toward lockout, and
+    // neither the active secret nor the pending row changes.
+    const wrongConfirm = await confirmTotpReset(
+      client,
+      cookieB,
+      await wrongTotpFor(newSecret, ctx.now()),
+      "totp-reset/confirm-wrong",
+    );
+    expect(wrongConfirm.status).toBe(401);
+    expect(wrongConfirm.json).toEqual(GENERIC);
+    expect(
+      ctx.sql.one<{ failed_logins: number }>("SELECT failed_logins FROM accounts")?.failed_logins,
+    ).toBe(1);
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeDefined();
+    expect(
+      ctx.sql.one<{ totp_secret_ciphertext: string }>("SELECT totp_secret_ciphertext FROM accounts")
+        ?.totp_secret_ciphertext,
+    ).toBe(ciphertextBefore);
+
+    // The old secret still works after the failed confirm.
+    ctx.clock.advance(30_000);
+    await loginWithTotp(client, ctx, secret);
+
+    // Correct confirm from the NEW authenticator swaps atomically.
+    const confirmCode = await totpFor(newSecret, ctx.now());
+    const confirmed = await confirmTotpReset(client, cookieB, confirmCode, "totp-reset/confirm-ok");
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.json).toEqual({ ok: true, username: USERNAME });
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeUndefined();
+    const accountAfter = ctx.sql.one<{ totp_secret_ciphertext: string; totp_last_counter: number | null }>(
+      "SELECT totp_secret_ciphertext, totp_last_counter FROM accounts",
+    );
+    expect(accountAfter?.totp_secret_ciphertext).not.toBe(ciphertextBefore);
+    expect(accountAfter?.totp_secret_ciphertext).not.toContain(newSecret);
+    // totp_last_counter is the confirm code's counter (replay anchor).
+    expect(accountAfter?.totp_last_counter).toBe(Math.floor(ctx.now() / 30_000));
     expect(auditRows(ctx).some((r) => r.action === "auth.totp.reset")).toBe(true);
-    expect(auditRows(ctx).some((r) => r.action === "auth.recovery.use")).toBe(true);
 
-    // Other sessions were revoked by the reset hardening.
-    const meA = await client.get("/panel/api/me", { cookie: cookieA });
-    expect(meA.status).toBe(401);
-    await readBody(meA, "totp-reset/other-revoked");
+    // Confirm revoked all OTHER sessions; the confirming session lives.
+    for (const [label, cookie] of [
+      ["totp-reset/other-revoked-a", cookieA],
+      ["totp-reset/other-revoked-c", cookieC],
+    ] as const) {
+      const me = await client.get("/panel/api/me", { cookie });
+      expect(me.status).toBe(401);
+      await readBody(me, label);
+    }
+    const meB = await client.get("/panel/api/me", { cookie: cookieB });
+    expect(meB.status).toBe(200);
+    await readBody(meB, "totp-reset/current-still-valid");
 
-    // Old secret's code no longer works; the new secret's does.
+    // Replayed confirm code: a second confirm (pending gone) and a
+    // login MFA attempt with the very same code both fail.
+    const replayConfirm = await confirmTotpReset(client, cookieB, confirmCode, "totp-reset/confirm-replay");
+    expect(replayConfirm.status).toBe(401);
+    const loginReplay = await loginOnly(client, ctx);
+    await readBody(loginReplay, "totp-reset/login-replay");
+    const mfaReplayCookie = cookieHeaderFor(loginReplay, ctx.publicUrl, "mfa") as string;
+    const replayMfa = await client.post(
+      "/panel/api/auth/mfa",
+      { code: confirmCode },
+      { cookie: mfaReplayCookie },
+    );
+    expect(replayMfa.status).toBe(401);
+    await readBody(replayMfa, "totp-reset/mfa-replay-rejected");
+
+    // Old secret is dead now; the new one works (fresh counter).
     ctx.clock.advance(30_000);
     const loginOld = await loginOnly(client, ctx);
     await readBody(loginOld, "totp-reset/login-old");
@@ -698,6 +828,226 @@ describe("auth: sessions & account", () => {
     );
     expect(tryNew.status).toBe(200);
     await readBody(tryNew, "totp-reset/new-code-works");
+
+    // No secret (old/new TOTP secrets, passwords, confirm code) in audits or logs.
+    expectAuditAndLogsClean(ctx, [TEST_PASSWORD, secret, newSecret]);
+    expect(JSON.stringify(auditRows(ctx))).not.toContain(`"${confirmCode}"`);
+    expect(JSON.stringify(ctx.fakes.logs)).not.toContain(confirmCode);
+    expectDbStoresOnlyHashes(ctx, [TEST_PASSWORD, secret, newSecret]);
+  });
+
+  it("expired pending secret cannot be confirmed, is cleaned up, and the old secret keeps working", async () => {
+    const ctx = makeTestContext();
+    const { client } = setupClient(ctx);
+    const { secret, sessionCookie: cookieB } = await runSetupFlow(client, ctx);
+    const ciphertextBefore = ctx.sql.one<{ totp_secret_ciphertext: string }>(
+      "SELECT totp_secret_ciphertext FROM accounts",
+    )?.totp_secret_ciphertext;
+
+    ctx.clock.advance(30_000);
+    const started = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      "totp-expired/start",
+    );
+    expect(started.status).toBe(200);
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeDefined();
+
+    ctx.clock.advance(10 * 60_000 + 1_000);
+    const expired = await confirmTotpReset(
+      client,
+      cookieB,
+      await totpFor(started.secret, ctx.now()),
+      "totp-expired/confirm-after-expiry",
+    );
+    expect(expired.status).toBe(401);
+    expect(expired.json).toEqual(GENERIC);
+    // Expired row was cleaned up; the active secret never changed.
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeUndefined();
+    expect(
+      ctx.sql.one<{ totp_secret_ciphertext: string }>("SELECT totp_secret_ciphertext FROM accounts")
+        ?.totp_secret_ciphertext,
+    ).toBe(ciphertextBefore);
+
+    // The old authenticator still logs in fine.
+    const cookie = await loginWithTotp(client, ctx, secret);
+    const me = await client.get("/panel/api/me", { cookie });
+    expect(me.status).toBe(200);
+    await readBody(me, "totp-expired/me");
+    expectAuditAndLogsClean(ctx, [TEST_PASSWORD, secret, started.secret]);
+  });
+
+  it("starting again replaces the pending secret (the first pending secret's code no longer confirms)", async () => {
+    const ctx = makeTestContext();
+    const { client } = setupClient(ctx);
+    const { secret, sessionCookie: cookieB } = await runSetupFlow(client, ctx);
+
+    ctx.clock.advance(30_000);
+    const first = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      "totp-replace/start1",
+    );
+    expect(first.status).toBe(200);
+    const firstCiphertext = ctx.sql.one<{ secret_ciphertext: string }>(
+      "SELECT secret_ciphertext FROM pending_totp",
+    )?.secret_ciphertext;
+
+    ctx.clock.advance(30_000);
+    const second = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      "totp-replace/start2",
+    );
+    expect(second.status).toBe(200);
+    expect(second.secret).not.toBe(first.secret);
+    const secondCiphertext = ctx.sql.one<{ secret_ciphertext: string }>(
+      "SELECT secret_ciphertext FROM pending_totp",
+    )?.secret_ciphertext;
+    expect(secondCiphertext).not.toBe(firstCiphertext);
+
+    // The superseded pending secret's code does not confirm.
+    const stale = await confirmTotpReset(
+      client,
+      cookieB,
+      await totpFor(first.secret, ctx.now()),
+      "totp-replace/confirm-stale",
+    );
+    expect(stale.status).toBe(401);
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeDefined();
+
+    ctx.clock.advance(30_000);
+    const confirmed = await confirmTotpReset(
+      client,
+      cookieB,
+      await totpFor(second.secret, ctx.now()),
+      "totp-replace/confirm-second",
+    );
+    expect(confirmed.status).toBe(200);
+    expectAuditAndLogsClean(ctx, [TEST_PASSWORD, secret, first.secret, second.secret]);
+  });
+
+  it("recovery code is consumed only on a successful start (wrong password / wrong code burn nothing; reuse after start fails)", async () => {
+    const ctx = makeTestContext();
+    const { client } = setupClient(ctx);
+    const { secret, recoveryCodes, sessionCookie: cookieB } = await runSetupFlow(client, ctx);
+    const recovery = recoveryCodes[1] as string;
+    const usedCount = () =>
+      ctx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM recovery_codes WHERE used_at IS NOT NULL")?.n;
+    expect(usedCount()).toBe(0);
+
+    ctx.clock.advance(30_000);
+    // Wrong password + valid recovery code: nothing is consumed.
+    const wrongPw = await startTotpReset(
+      client,
+      cookieB,
+      { password: "nope-nope-nope", recoveryCode: recovery },
+      "totp-recovery/wrong-pw",
+      [recovery],
+    );
+    expect(wrongPw.status).toBe(401);
+    expect(usedCount()).toBe(0);
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeUndefined();
+
+    // Correct password + wrong recovery code: still nothing consumed.
+    const wrongRecovery = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, recoveryCode: "AAAAA-AAAAA" },
+      "totp-recovery/wrong-recovery",
+    );
+    expect(wrongRecovery.status).toBe(401);
+    expect(usedCount()).toBe(0);
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeUndefined();
+
+    // Correct password + valid recovery code: consumed exactly now,
+    // at the successful start (and audited as a recovery-code use).
+    const started = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, recoveryCode: recovery },
+      "totp-recovery/start-ok",
+      [recovery],
+    );
+    expect(started.status).toBe(200);
+    expect(usedCount()).toBe(1);
+    const usedRow = ctx.sql.one<{ used_at: number | null }>(
+      "SELECT used_at FROM recovery_codes WHERE used_at IS NOT NULL",
+    );
+    expect(usedRow?.used_at).toBe(ctx.now());
+    expect(auditRows(ctx).some((r) => r.action === "auth.recovery.use")).toBe(true);
+    expect(auditRows(ctx).some((r) => r.action === "auth.totp.reset_start")).toBe(true);
+
+    // Reusing the consumed recovery code fails and does not disturb
+    // the pending secret staged by the successful start.
+    const reuse = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, recoveryCode: recovery },
+      "totp-recovery/reuse",
+      [recovery],
+    );
+    expect(reuse.status).toBe(401);
+    expect(usedCount()).toBe(1);
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeDefined();
+
+    const confirmed = await confirmTotpReset(
+      client,
+      cookieB,
+      await totpFor(started.secret, ctx.now()),
+      "totp-recovery/confirm-ok",
+    );
+    expect(confirmed.status).toBe(200);
+    expect(auditRows(ctx).some((r) => r.action === "auth.totp.reset")).toBe(true);
+    expectAuditAndLogsClean(ctx, [TEST_PASSWORD, secret, started.secret, recovery]);
+    expectDbStoresOnlyHashes(ctx, [TEST_PASSWORD, secret, started.secret, recovery]);
+  });
+
+  it("reset/start shares the login-factor lockout: 10 failures lock the account (429 even with correct factors)", async () => {
+    const ctx = makeTestContext();
+    const { client } = setupClient(ctx);
+    const { secret, sessionCookie: cookieB } = await runSetupFlow(client, ctx);
+    const t0 = ctx.now();
+
+    // Distinct IPs so the per-IP MFA bucket (10/min) does not mask the
+    // account lockout, which is what is under test here.
+    for (let i = 0; i < 10; i += 1) {
+      const res = await client.post(
+        "/panel/api/account/totp/reset/start",
+        { password: `wrong-password-${i}`, code: "123456" },
+        { cookie: cookieB, ip: `203.0.113.${i + 1}` },
+      );
+      expect(res.status, `attempt ${i + 1}`).toBe(401);
+      await readBody(res, "totp-lockout/failure");
+    }
+    const account = ctx.sql.one<{ failed_logins: number; locked_until: number | null }>(
+      "SELECT failed_logins, locked_until FROM accounts",
+    );
+    expect(account?.failed_logins).toBe(10);
+    expect(account?.locked_until).toBe(t0 + 60_000);
+    expect(auditRows(ctx).some((r) => r.action === "auth.lockout")).toBe(true);
+
+    const locked = await client.post(
+      "/panel/api/account/totp/reset/start",
+      { password: TEST_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      { cookie: cookieB, ip: "203.0.113.99" },
+    );
+    expect(locked.status).toBe(429);
+    expect((await readBody(locked, "totp-lockout/locked")).json.error.code).toBe("rate_limited");
+    expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeUndefined();
+
+    ctx.clock.advance(61_000);
+    const started = await startTotpReset(
+      client,
+      cookieB,
+      { password: TEST_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      "totp-lockout/after",
+    );
+    expect(started.status).toBe(200);
+    expectAuditAndLogsClean(ctx, [TEST_PASSWORD, secret, started.secret]);
   });
 });
 
