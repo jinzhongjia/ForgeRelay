@@ -438,6 +438,9 @@ export async function handleCreateApiKey(ac: PanelApiContext, rawBody: unknown):
     failAccountAuth(ac, requireAccount(ac, accountId), clientIp(ac.request), "auth.apikey.create_failure");
     throw invalidCredentials();
   }
+  // Explicitly debug:read ONLY (spec §1): config:read/config:write keys
+  // must never be minted from the account page — they exist only via the
+  // human-approved device flow (POST /api/device/token).
   const created = await createApiKey(ac.ctx.sql, {
     accountId,
     name: input.name.trim(),
@@ -446,6 +449,7 @@ export async function handleCreateApiKey(ac: PanelApiContext, rawBody: unknown):
     pepper: pepperOf(ac),
     uuid: () => ac.ctx.uuid(),
     randomBytes: (n) => ac.ctx.randomBytes(n),
+    scopes: ["debug:read"],
   });
   resetAuthFailures(ac.ctx.sql, accountId);
   audit(ac.ctx, username, "auth.apikey.create", created.row.id, {

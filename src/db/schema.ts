@@ -20,6 +20,10 @@ import type { Sql } from "./sql";
 // Schema v6 (additive): agent_sessions (conversation continuity) and
 // executions.agent_session_id. Stores only a hash of the session-scoped
 // MCP capability token, never the token itself.
+// Schema v7 (additive): device_authorizations — RFC 8628-style device
+// authorization rows for the agent config API. Only HMAC(pepper, …)
+// hashes of the device/user codes are stored, never the raw codes; rows
+// are single-use (deleted when the token is issued).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -232,7 +236,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -407,6 +411,37 @@ function migrateV6(sql: Sql): void {
   );
 }
 
+/**
+ * v7 migration (additive only, idempotent): device_authorizations for
+ * the device authorization flow (agent config API). device_code_hash /
+ * user_code_hash hold HMAC-SHA256(pepper, code) hex — the raw codes are
+ * never stored. `status` is pending | approved | denied; a row is
+ * deleted when its access token is issued (single use) and expired rows
+ * are swept opportunistically / by retention.
+ */
+function migrateV7(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS device_authorizations (" +
+      "id TEXT PRIMARY KEY, " +
+      "device_code_hash TEXT NOT NULL UNIQUE, " +
+      "user_code_hash TEXT NOT NULL UNIQUE, " +
+      "client_name TEXT NOT NULL, " +
+      "scopes TEXT NOT NULL, " +
+      "status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied')), " +
+      "account_id TEXT, " +
+      "client_ip TEXT, " +
+      "interval_ms INTEGER NOT NULL, " +
+      "last_poll_at INTEGER, " +
+      "created_at INTEGER NOT NULL, " +
+      "expires_at INTEGER NOT NULL, " +
+      "decided_at INTEGER" +
+      ");",
+  );
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_device_authorizations_expires_at ON device_authorizations(expires_at);",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -414,6 +449,7 @@ export function migrate(sql: Sql): void {
   migrateV4(sql);
   migrateV5(sql);
   migrateV6(sql);
+  migrateV7(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

@@ -47,6 +47,8 @@ const SENTINELS = {
   cacheCiphertext: "SENTINEL_CACHE_CIPHERTEXT_9f27",
   metaSecret: "SENTINEL_META_SECRET_9f27",
   metaDaemon: "SENTINEL_META_DAEMON_ROW_9f27",
+  deviceCodeHash: "SENTINEL_DEVICE_CODE_HASH_9f27",
+  userCodeHash: "SENTINEL_USER_CODE_HASH_9f27",
 } as const;
 
 function allSentinelValues(): string[] {
@@ -114,6 +116,14 @@ function seedSentinels(ctx: TestContext): void {
     SENTINELS.cacheCiphertext,
     now + 1000,
   );
+  ctx.sql.run(
+    "INSERT INTO device_authorizations (id, device_code_hash, user_code_hash, client_name, scopes, status, interval_ms, created_at, expires_at) " +
+      "VALUES ('dev-auth-1', ?, ?, 'agent', '[\"config:read\"]', 'pending', 5000, ?, ?)",
+    SENTINELS.deviceCodeHash,
+    SENTINELS.userCodeHash,
+    now,
+    now + 600_000,
+  );
   ctx.sql.run("INSERT INTO meta (key, value) VALUES ('some_secret_setting', ?)", SENTINELS.metaSecret);
   ctx.sql.run("INSERT INTO meta (key, value) VALUES ('daemon_features:daemon-1', ?)", SENTINELS.metaDaemon);
 }
@@ -146,7 +156,7 @@ describe("debug export: allowlist", () => {
 
     for (const never of [
       "accounts", "recovery_codes", "sessions", "mfa_challenges", "api_keys",
-      "rate_limits", "pending_setup", "pending_totp", "agent_sessions", "enrollment_tokens", "pairing_keys",
+      "rate_limits", "pending_setup", "pending_totp", "agent_sessions", "device_authorizations", "enrollment_tokens", "pairing_keys",
       "token_leases", "installation_token_cache",
     ]) {
       const res = await client.get(`/panel/api/debug/snapshot?table=${never}`, { cookie });

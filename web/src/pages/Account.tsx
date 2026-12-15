@@ -871,7 +871,9 @@ export function AccountPage(props: { client?: ApiClient }) {
 
       <Card title="API 密钥">
         <p class="muted">
-          API 密钥仅用于本机只读拉取调试数据（debug:read，Authorization: Bearer），不能登录面板或修改数据。密钥仅在创建时显示一次。
+          在本页创建的账户 API 密钥仍然只能获得 debug:read 作用域，仅用于本机只读拉取调试数据（Authorization:
+          Bearer），不能登录面板或修改任何数据。通过设备授权签发的令牌（名称以 “device: ” 开头）可获得 config:read /
+          config:write 作用域；其中 config:write 令牌可以读取并修改项目配置，保存后立即生效。这类设备令牌同样可在此吊销，密钥本身仅在创建/签发时显示一次。
         </p>
         <Switch>
           <Match when={apiKeysRes.loading && apiKeysRes.latest === undefined}>
@@ -895,14 +897,29 @@ export function AccountPage(props: { client?: ApiClient }) {
               <For each={apiKeys()}>
                 {(key) => (
                   <tr>
-                    <td>{key.name}</td>
+                    <td>
+                      <span class="cell-stack">
+                        <span>{key.name}</span>
+                        <Show when={key.name.startsWith("device: ")}>
+                          <span>
+                            <span class="pill pill-warning">设备令牌</span>
+                          </span>
+                        </Show>
+                      </span>
+                    </td>
                     <td>
                       <IdText value={key.prefix} />
                     </td>
                     <td>
                       <span class="inline-flex">
                         <For each={key.scopes}>
-                          {(scope) => <span class="pill pill-info">{scope}</span>}
+                          {(scope) => (
+                            <span
+                              class={scope === "config:write" ? "pill pill-danger" : "pill pill-info"}
+                            >
+                              {scope}
+                            </span>
+                          )}
                         </For>
                       </span>
                     </td>
@@ -988,7 +1005,7 @@ export function AccountPage(props: { client?: ApiClient }) {
         title="吊销 API 密钥"
         description={
           revokeKeyTarget() !== null
-            ? `吊销“${revokeKeyTarget()!.name}”（${revokeKeyTarget()!.prefix}…）后，该密钥立即失效，无法继续拉取调试数据。`
+            ? `吊销“${revokeKeyTarget()!.name}”（${revokeKeyTarget()!.prefix}…）后，该密钥立即失效，无法再用于调用 API。`
             : ""
         }
         confirmLabel="确认吊销"

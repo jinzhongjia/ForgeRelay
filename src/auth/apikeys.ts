@@ -3,15 +3,19 @@ import type { Sql } from "../db/sql";
 
 // Per-account API keys (docs/auth-plan.md §3): `frk_` + 32 random bytes
 // base64url, stored as HMAC-SHA256(pepper, key). `prefix` (first 12
-// chars) is display-only. Scopes are a fixed enum — initially only
-// `debug:read` — and expiry is required (1–90 days, default 30). Keys are
-// shown once at creation and accepted ONLY as Authorization: Bearer on
-// GET /panel/api/debug/* (enforced by the API router).
+// chars) is display-only. Scopes are a fixed enum and expiry is required
+// (1–90 days, default 30). `debug:read` keys are accepted ONLY as
+// Authorization: Bearer on GET /panel/api/debug/* (enforced by the panel
+// router); `config:read`/`config:write` keys are minted ONLY by the
+// device authorization flow and accepted on /api/v1/* — the account-page
+// create path always mints `debug:read` only (see createApiKey default).
 
 export const API_KEY_PREFIX = "frk_";
 export const API_KEY_TOKEN_BYTES = 32;
 export const API_KEY_PREFIX_CHARS = 12;
-export const API_KEY_SCOPES = ["debug:read"] as const;
+export const API_KEY_SCOPES = ["debug:read", "config:read", "config:write"] as const;
+/** Scopes minted by the account-page create path (debug pull only). */
+export const ACCOUNT_API_KEY_SCOPES: readonly ApiKeyScope[] = ["debug:read"];
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 export const API_KEY_DEFAULT_EXPIRY_DAYS = 30;
 export const API_KEY_MIN_EXPIRY_DAYS = 1;
@@ -51,18 +55,42 @@ export interface CreatedApiKey {
   row: ApiKeyRow;
 }
 
-export async function createApiKey(
-  sql: Sql,
-  input: {
-    accountId: string;
-    name: string;
-    expiresInDays: number;
-    nowMs: number;
-    pepper: string;
-    uuid: () => string;
-    randomBytes?: (n: number) => Uint8Array;
-  },
-): Promise<CreatedApiKey> {
+export interface MintApiKeyInput {
+  accountId: string;
+  name: string;
+  expiresInDays: number;
+  nowMs: number;
+  pepper: string;
+  uuid: () => string;
+  randomBytes?: (n: number) => Uint8Array;
+  /**
+   * Scopes to grant. Defaults to ACCOUNT_API_KEY_SCOPES (debug:read
+   * only) — config scopes are granted ONLY by callers that obtained them
+   * through the device flow, after human approval. Every entry must be
+   * a known scope; duplicates collapse, preserving first-seen order.
+   */
+  scopes?: readonly ApiKeyScope[];
+}
+
+export function normalizeApiKeyScopes(
+  scopes: readonly ApiKeyScope[] | undefined,
+): ApiKeyScope[] {
+  const wanted = [...new Set(scopes ?? ACCOUNT_API_KEY_SCOPES)];
+  for (const scope of wanted) {
+    if (!isApiKeyScope(scope)) throw new Error(`unknown api key scope: ${scope}`);
+  }
+  return wanted;
+}
+
+/**
+ * Generate a fresh key + its row WITHOUT inserting it. Split from
+ * createApiKey so callers that must insert atomically with other rows
+ * (the device token exchange: api_keys insert + device-row delete in
+ * one transaction) can mint first (the HMAC is async) and insert inside
+ * their own transaction via insertApiKeyRow.
+ */
+export async function mintApiKey(input: MintApiKeyInput): Promise<CreatedApiKey> {
+  const scopes = normalizeApiKeyScopes(input.scopes);
   const bytes =
     input.randomBytes !== undefined
       ? input.randomBytes(API_KEY_TOKEN_BYTES)
@@ -75,13 +103,18 @@ export async function createApiKey(
     name: input.name,
     prefix: key.slice(0, API_KEY_PREFIX_CHARS),
     key_hash: keyHash,
-    scopes: JSON.stringify([...API_KEY_SCOPES]),
+    scopes: JSON.stringify(scopes),
     expires_at: input.nowMs + input.expiresInDays * DAY_MS,
     last_used_at: null,
     last_used_ip: null,
     created_at: input.nowMs,
     revoked_at: null,
   };
+  return { key, row };
+}
+
+/** Insert a previously minted row (see mintApiKey). */
+export function insertApiKeyRow(sql: Sql, row: ApiKeyRow): void {
   sql.run(
     "INSERT INTO api_keys (id, account_id, name, prefix, key_hash, scopes, expires_at, last_used_at, last_used_ip, created_at, revoked_at) " +
       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -97,7 +130,12 @@ export async function createApiKey(
     row.created_at,
     row.revoked_at,
   );
-  return { key, row };
+}
+
+export async function createApiKey(sql: Sql, input: MintApiKeyInput): Promise<CreatedApiKey> {
+  const created = await mintApiKey(input);
+  insertApiKeyRow(sql, created.row);
+  return created;
 }
 
 export function listApiKeys(sql: Sql, accountId: string): ApiKeyRow[] {

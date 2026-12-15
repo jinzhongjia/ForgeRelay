@@ -39,6 +39,7 @@ import {
   handleTotpResetStart,
 } from "./account";
 import { handleDebugSnapshot, handleDebugTables } from "./debug";
+import { handleDeviceApprove, handleDeviceDeny, handleDeviceLookup } from "./device";
 import { handleGetRun, handleListRuns } from "./activity";
 import {
   handleCancelRun,
@@ -264,6 +265,25 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a === "snapshot" && rest.length === 2) {
         assertMethod(request, "GET");
         return handleDebugSnapshot(ac);
+      }
+      throw notFound("api route not found");
+    }
+    case "device": {
+      // Device authorization approval (spec §3): session + CSRF are
+      // enforced by the router/mutation gate; approve additionally
+      // requires a fresh TOTP inside the handler. Bearer API keys are
+      // rejected with 401 by resolvePrincipal (non-debug route).
+      if (a === "lookup" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleDeviceLookup(ac, await mutationBody());
+      }
+      if (a === "approve" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleDeviceApprove(ac, await mutationBody());
+      }
+      if (a === "deny" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleDeviceDeny(ac, await mutationBody());
       }
       throw notFound("api route not found");
     }

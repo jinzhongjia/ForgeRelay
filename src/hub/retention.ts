@@ -80,6 +80,9 @@ export async function runRetention(ctx: HubContext): Promise<void> {
     );
     ctx.sql.run("DELETE FROM delivery_checks WHERE checked_at < ?", deliveryCheckCutoff);
     ctx.sql.run("DELETE FROM enrollment_tokens WHERE expires_at <= ?", now);
+    // Device authorizations: expired rows (pending/approved/denied alike)
+    // are dead — tokens are issued exactly once before expiry or never.
+    ctx.sql.run("DELETE FROM device_authorizations WHERE expires_at <= ?", now);
 
     // F17: terminal RPCs older than 7 days (still-'sent' rows are kept —
     // they may belong to a live execution), and token leases whose token

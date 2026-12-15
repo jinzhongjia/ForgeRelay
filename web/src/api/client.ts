@@ -76,6 +76,23 @@ import { validateReturnPath } from "../auth/returnPath";
 // for 429s, the Retry-After delay. The client keeps nothing in browser
 // storage and never logs response bodies.
 
+/** Panel device-approval lookup result (POST /panel/api/device/lookup). */
+export interface DeviceLookupResponse {
+  clientName: string;
+  scopes: string[];
+  clientIp: string | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface DeviceApproveResponse {
+  ok: true;
+}
+
+export interface DeviceDenyResponse {
+  ok: true;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -176,6 +193,10 @@ function parseErrorEnvelope(status: number, data: unknown, retryAfterSeconds?: n
       const message = typeof err.message === "string" ? err.message : "request failed";
       return new ApiError(status, code, message, err.details, data, retryAfterSeconds);
     }
+    // Plain-string errors (`{ "error": "not_found" }`) carry the code directly.
+    if (typeof err === "string" && err !== "") {
+      return new ApiError(status, err, err, undefined, data, retryAfterSeconds);
+    }
   }
   return new ApiError(status, `http_${status}`, "request failed", undefined, data, retryAfterSeconds);
 }
@@ -185,6 +206,7 @@ function errorCodeOf(data: unknown): string | null {
   if (data !== null && typeof data === "object" && "error" in data) {
     const err = (data as ApiErrorBody).error;
     if (err !== null && typeof err === "object" && typeof err.code === "string") return err.code;
+    if (typeof err === "string" && err !== "") return err;
   }
   return null;
 }
@@ -264,7 +286,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       // and account-security flows) stay on the page with the server's
       // generic message. Everything else is a session expiry: hand off to
       // the auth gate, which routes to /panel/login (never a reload loop).
-      if (options.suppressUnauthorized === true || code === "invalid_credentials") {
+      if (
+        options.suppressUnauthorized === true ||
+        code === "invalid_credentials" ||
+        code === "invalid_totp"
+      ) {
         throw parseErrorEnvelope(401, data, retryAfterSeconds);
       }
       onUnauthorized();
@@ -346,6 +372,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post("/account/api-keys", body),
     revokeApiKey: (apiKeyId: string): Promise<RevokeApiKeyResponse> =>
       post(`/account/api-keys/${seg(apiKeyId)}/revoke`, {}),
+
+    lookupDevice: (userCode: string): Promise<DeviceLookupResponse> =>
+      post("/device/lookup", { userCode }),
+    approveDevice: (userCode: string, totpCode: string): Promise<DeviceApproveResponse> =>
+      post("/device/approve", { userCode, totpCode }),
+    denyDevice: (userCode: string): Promise<DeviceDenyResponse> =>
+      post("/device/deny", { userCode }),
 
     overview: (): Promise<OverviewResponse> => get("/overview"),
 

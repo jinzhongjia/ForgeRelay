@@ -35,6 +35,8 @@ import {
 } from "../daemons/session";
 import { createDispatcher } from "../daemons/dispatcher";
 import { handleMcp, handleSessionMcp } from "../executions/mcp";
+import { handleDeviceRequest } from "../api/device";
+import { handleV1Request } from "../api/v1";
 import { handlePanel } from "../panel/router";
 import type { PanelDeps, PanelServices } from "../panel/services";
 import { pickCurrentSocket } from "./socket-select";
@@ -318,6 +320,17 @@ export class HubDO extends DurableObject<Env> {
       }
       return handleIssueEnrollmentToken(this.hub, request);
     }
+    // Device authorization + agent config API (spec §2/§4): public /
+    // Bearer-authenticated JSON APIs handled before the panel. The
+    // /api/v1/daemons/enrollment-tokens exchange above keeps priority
+    // over the generic /api/v1/* handler.
+    if (path === "/api/device/code" || path === "/api/device/token") {
+      return handleDeviceRequest(this.hub, request);
+    }
+    if (path.startsWith("/api/v1/")) {
+      return handleV1Request(this.hub, request);
+    }
+
     const daemonMatch = /^\/api\/daemons\/([^/]+)$/u.exec(path);
     if (daemonMatch !== null) {
       const daemonId = decodeSegment(daemonMatch[1]!);

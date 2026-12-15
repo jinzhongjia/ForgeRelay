@@ -61,6 +61,9 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/account/totp/reset/confirm": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/account/api-keys": { access: "session", methods: ["GET", "POST"], allow: [200, 400] },
   "/panel/api/account/api-keys/:sessionOrKeyId/revoke": { access: "session", methods: ["POST"], allow: [404] },
+  "/panel/api/device/lookup": { access: "session", methods: ["POST"], allow: [400] },
+  "/panel/api/device/approve": { access: "session", methods: ["POST"], allow: [400] },
+  "/panel/api/device/deny": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/debug/tables": { access: "debug", methods: ["GET"], allow: [200] },
   // Bare snapshot (no ?table=) is a handler-level 404 once authorized.
   "/panel/api/debug/snapshot": { access: "debug", methods: ["GET"], allow: [404] },

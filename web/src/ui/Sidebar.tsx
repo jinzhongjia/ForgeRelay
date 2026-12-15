@@ -7,6 +7,7 @@ import {
   GitBranch,
   House,
   Inbox,
+  KeyRound,
   LogOut,
   MonitorSmartphone,
   ServerCog,
@@ -36,6 +37,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/inbox", label: "未匹配", icon: Inbox },
   { href: "/system", label: "系统", icon: ServerCog },
   { href: "/account", label: "账户与安全", icon: ShieldCheck },
+  { href: "/device", label: "设备授权", icon: KeyRound },
 ];
 
 /** Strip the /panel base when present so active-state checks work either way. */

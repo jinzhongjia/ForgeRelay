@@ -1,0 +1,107 @@
+# Agent API: device authorization + config API
+
+An AI agent (Claude Code, etc.) gets a scoped Bearer token through an
+RFC 8628-style device flow approved by the human in the panel, then
+reads/validates/saves ForgeRelay project configs over JSON. Saved
+configs take effect immediately (same semantics as a panel save).
+
+All times below are seconds in the public device/token responses,
+epoch milliseconds in the `/api/v1` payloads. Errors on `/api/v1` are
+`{"error": "...", "message": "..."}`; errors on `/api/device/token` are
+RFC 8628 `{"error": "...", "error_description": "..."}` with HTTP 400.
+
+## 1. Get a token (device flow)
+
+### Request a device code
+
+```bash
+curl -s -X POST https://hub.example.com/api/device/code \
+  -H 'content-type: application/json' \
+  -d '{"client_name":"claude-code","scopes":["config:read","config:write"]}'
+```
+
+`scopes` must be `["config:read"]` or `["config:read","config:write"]`
+(`config:write` without `config:read`, and `debug:read`, are rejected).
+Rate limit: 10/min per IP; at most 20 pending authorizations at once.
+
+```json
+{
+  "device_code": "frd_...",
+  "user_code": "XXXX-XXXX",
+  "verification_uri": "https://hub.example.com/panel/device",
+  "expires_in": 600,
+  "interval": 5
+}
+```
+
+Show the user the `user_code` and `verification_uri` (there is
+deliberately no `verification_uri_complete` — the user must type the
+code into the panel themselves). The code expires after 600 seconds.
+
+### Poll for the token
+
+```bash
+curl -s -X POST https://hub.example.com/api/device/token \
+  -H 'content-type: application/json' \
+  -d '{"device_code":"frd_..."}'
+```
+
+Poll at most once every `interval` seconds (raise the wait after a
+`slow_down`). Responses:
+
+| Situation | Body `error` |
+| --- | --- |
+| Waiting for the human | `authorization_pending` |
+| Polled too early (interval increased by 5s) | `slow_down` |
+| Human denied it in the panel | `access_denied` |
+| 600s elapsed | `expired_token` |
+| Unknown or already-used code | `invalid_grant` |
+| Approved | `200 {"access_token":"frk_...", "token_type":"Bearer", "expires_in":2592000, "scope":"config:read config:write"}` |
+
+The token is issued **exactly once**: a second poll with the same
+`device_code` returns `invalid_grant`. It expires after 30 days and can
+be revoked from the panel account page (like any API key). Store it in
+the agent's secret store — it is shown only once.
+
+## 2. Human approval (panel)
+
+In the panel the operator opens `/panel/device`, enters the 8-character
+code, inspects the requesting client (name, scopes, IP, expiry), and
+approves with a fresh TOTP code — or denies. Approval requires a panel
+session, the CSRF header, and a valid, unreplayed TOTP code.
+
+## 3. Config API (`/api/v1/*`, Bearer only)
+
+All endpoints require `Authorization: Bearer frk_...`. Cookies are
+ignored. Missing/invalid/expired/revoked tokens get
+`401 {"error":"unauthorized"}` (+ `www-authenticate: Bearer`); a token
+without the needed scope gets `403 {"error":"insufficient_scope","required":"..."}`.
+Rate limit: 120/min per token. A `debug:read` key (minted from the
+account page) is refused on every `/api/v1` route.
+
+```bash
+TOKEN=frk_...
+curl -s https://hub.example.com/api/v1/whoami -H "Authorization: Bearer $TOKEN"
+curl -s https://hub.example.com/api/v1/projects -H "Authorization: Bearer $TOKEN"
+curl -s https://hub.example.com/api/v1/projects/<projectId>/config -H "Authorization: Bearer $TOKEN"
+```
+
+| Endpoint | Scope | Returns |
+| --- | --- | --- |
+| `GET /api/v1/whoami` | any config scope | `{name, scopes, expiresAt}` |
+| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml}` — the full YAML schema text (including step `continuation`, `title`, `background`), the 8 semantic GitHub events, and a starter config |
+| `GET /api/v1/projects` | `config:read` | `{projects:[{id, repo, activeVersion, updatedAt}]}` |
+| `GET /api/v1/projects/:id/config` | `config:read` | `{projectId, repo, version, yaml}` (404 if none) |
+| `GET /api/v1/projects/:id/revisions` | `config:read` | `{revisions:[{version, author, note, createdAt}]}` |
+| `GET /api/v1/devices` | `config:read` | `{devices:[{slug, name, connected, status, lastSeenAt}]}` |
+| `GET /api/v1/devices/:slug/projects` | `config:read` | `{projects:[{id, name, rootPath}]}` as known to that daemon |
+| `POST /api/v1/config/validate` `{yaml}` | `config:read` | `{ok, errors, warnings}` (200 even when invalid — check `ok`) |
+| `POST /api/v1/configs` `{yaml, baseVersion, note?, projectId?}` | `config:write` | `200 {projectId, version, warnings}` on save; `409 {error:"conflict", currentVersion, currentYaml}` when `baseVersion` is stale (re-read and retry); `422 {error:"validation_failed", errors, warnings}` when the YAML is invalid |
+
+`baseVersion` is the project's active version you based the edit on
+(`null` for a brand-new project). Saves are recorded in the audit log
+with actor `token:<prefix>` and take effect immediately.
+
+Typical agent loop: `reference` → `projects` → `projects/:id/config` →
+edit YAML locally → `config/validate` → `configs` with the version you
+read → on 409, re-read `currentYaml`, merge, retry.

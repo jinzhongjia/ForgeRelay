@@ -24,6 +24,8 @@
 //   (p) debug:read API key: 200 on GET /panel/api/debug/tables, 401 on
 //       /panel/api/overview and on a POST mutation,
 //   (q) debug snapshot contains no excluded columns/values,
+//   (t) device authorization code issuance + authorization_pending
+//       poll; /api/v1/whoami is 401 anonymous and cookie-only,
 //   (s) pnpm data:pull with a fresh debug key writes snapshot.json +
 //       hub.sqlite with no excluded tables/columns,
 //   (r) logout kills the session cookie (executed last: (p)/(q)/(s)
@@ -996,6 +998,42 @@ async function main() {
       } finally {
         rmSync(pullRoot, { recursive: true, force: true });
       }
+    });
+
+    // (t) device authorization + agent API gates -------------------------
+    await step("(t) device code issuance, authorization_pending poll, /api/v1/whoami 401 without Bearer", async () => {
+      const codeRes = await fetch(`${base}/api/device/code`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_name: "e2e-agent", scopes: ["config:read"] }),
+      });
+      const codeText = await codeRes.text();
+      assert(codeRes.status === 200, `device code request failed: ${codeRes.status} ${codeText.slice(0, 300)}`);
+      const code = JSON.parse(codeText);
+      assert(typeof code.device_code === "string" && code.device_code.startsWith("frd_"), `no frd_ device_code: ${codeText.slice(0, 300)}`);
+      assert(/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/u.test(code.user_code ?? ""), `unexpected user_code shape: ${codeText.slice(0, 300)}`);
+      assert(code.verification_uri === `${base}/panel/device`, `unexpected verification_uri: ${codeText.slice(0, 300)}`);
+      assert(code.verification_uri_complete === undefined, "device code response must not carry verification_uri_complete");
+      assert(code.expires_in === 600 && code.interval === 5, `unexpected expires_in/interval: ${codeText.slice(0, 300)}`);
+      assert((codeRes.headers.get("cache-control") ?? "").includes("no-store"), "device code response must be no-store");
+
+      const pollRes = await fetch(`${base}/api/device/token`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ device_code: code.device_code }),
+      });
+      const pollText = await pollRes.text();
+      assert(pollRes.status === 400, `token poll before approval: expected 400, got ${pollRes.status}: ${pollText.slice(0, 300)}`);
+      assert(JSON.parse(pollText).error === "authorization_pending", `expected authorization_pending: ${pollText.slice(0, 300)}`);
+
+      const anonWhoami = await fetch(`${base}/api/v1/whoami`);
+      const anonText = await anonWhoami.text();
+      assert(anonWhoami.status === 401, `/api/v1/whoami without token: expected 401, got ${anonWhoami.status}: ${anonText.slice(0, 300)}`);
+      assert((anonWhoami.headers.get("www-authenticate") ?? "").includes("Bearer"), "whoami 401 must carry www-authenticate: Bearer");
+
+      const cookieWhoami = await fetch(`${base}/api/v1/whoami`, { headers: { cookie: sessionCookie } });
+      const cookieText = await cookieWhoami.text();
+      assert(cookieWhoami.status === 401, `/api/v1/whoami with session cookie only: expected 401 (cookies ignored), got ${cookieWhoami.status}: ${cookieText.slice(0, 300)}`);
     });
 
     // (r) logout ----------------------------------------------------------

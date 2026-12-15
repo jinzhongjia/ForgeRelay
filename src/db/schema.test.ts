@@ -10,6 +10,7 @@ const EXPECTED_TABLES = [
   "config_revisions",
   "daemons",
   "delivery_checks",
+  "device_authorizations",
   "enrollment_tokens",
   "executions",
   "github_installations",
@@ -44,7 +45,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 6 (v2..v6)", () => {
+  it("migrate() is idempotent and records schema_version = 7 (v2..v7)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -53,7 +54,7 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("6");
+    expect(meta?.value).toBe("7");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -106,6 +107,20 @@ describe("schema", () => {
       ]),
     );
     expect(columnsOf("executions")).toContain("agent_session_id");
+    // v7: device authorizations (hashes only, never raw codes).
+    expect(columnsOf("device_authorizations")).toEqual(
+      expect.arrayContaining([
+        "id", "device_code_hash", "user_code_hash", "client_name", "scopes",
+        "status", "account_id", "client_ip", "interval_ms", "last_poll_at",
+        "created_at", "expires_at", "decided_at",
+      ]),
+    );
+    const deviceIndexes = sql.all<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'device_authorizations'",
+    );
+    expect(deviceIndexes.map((row) => row.name)).toContain(
+      "idx_device_authorizations_expires_at",
+    );
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
     const pairingCols = sql

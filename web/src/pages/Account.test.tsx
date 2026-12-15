@@ -155,6 +155,90 @@ describe("AccountPage data sections", () => {
   });
 });
 
+describe("AccountPage device-issued tokens", () => {
+  it("shows device: tokens with scopes, danger pill for config:write, updated text, and revokes them here", async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, method: init?.method ?? "GET" });
+        if (url === "/panel/api/account/sessions") return fakeResponse(200, { sessions: [] });
+        if (url === "/panel/api/account/api-keys") {
+          return fakeResponse(200, {
+            apiKeys: [
+              {
+                id: "key-debug",
+                name: "本机调试",
+                prefix: "frk_debug_sec",
+                scopes: ["debug:read"],
+                expiresAt: now + 30 * 86_400_000,
+                lastUsedAt: null,
+                lastUsedIp: null,
+                createdAt: now - 86_400_000,
+                revokedAt: null,
+              },
+              {
+                id: "key-device",
+                name: "device: Claude Code",
+                prefix: "frk_device_se",
+                scopes: ["config:read", "config:write"],
+                expiresAt: now + 30 * 86_400_000,
+                lastUsedAt: now - 60_000,
+                lastUsedIp: "203.0.113.7",
+                createdAt: now - 3_600_000,
+                revokedAt: null,
+              },
+            ],
+          });
+        }
+        if (url === "/panel/api/account/api-keys/key-device/revoke") {
+          return fakeResponse(200, { ok: true, id: "key-device", revokedAt: now });
+        }
+        return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
+      }),
+    );
+
+    render(() => <AccountPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("device: Claude Code")).not.toBeNull();
+    });
+    // Device-issued tokens are labelled as such and keep their scopes.
+    expect(screen.getByText("设备令牌")).not.toBeNull();
+    expect(screen.getByText("config:read")).not.toBeNull();
+    const writePill = screen.getByText("config:write");
+    expect(writePill.className).toContain("pill-danger");
+
+    // Updated explanatory text: account-created keys stay debug:read only,
+    // device tokens may carry config scopes and are revocable here.
+    const body = document.body.textContent ?? "";
+    expect(body).toContain("仍然只能获得 debug:read 作用域");
+    expect(body).toContain("device: ");
+    expect(body).toContain("可获得 config:read");
+    expect(body).toContain("同样可在此吊销");
+    expect(body).not.toContain(
+      "API 密钥仅用于本机只读拉取调试数据（debug:read，Authorization: Bearer），不能登录面板或修改数据。",
+    );
+
+    // Revoke the device token from this page (two keys => two 吊销 buttons).
+    const revokeButtons = screen.getAllByRole("button", { name: "吊销" });
+    expect(revokeButtons).toHaveLength(2);
+    fireEvent.click(revokeButtons[1]!);
+    await waitFor(() => {
+      expect(screen.getByText("吊销 API 密钥")).not.toBeNull();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "确认吊销" }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) => c.url === "/panel/api/account/api-keys/key-device/revoke" && c.method === "POST",
+        ),
+      ).toBe(true);
+    });
+  });
+});
+
 describe("AccountPage TOTP reset (two-step)", () => {
   const NEW_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
   const FORMATTED_SECRET = "JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP";

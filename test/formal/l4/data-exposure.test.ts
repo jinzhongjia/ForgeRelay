@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../helpers";
 import { liveColumns, liveTables } from "../helpers";
 import { DEBUG_EXPORT_COLUMNS, DEBUG_NEVER_TABLES } from "../../../src/panel/api/debug";
-import { sha256Hex } from "../../../src/security/crypto";
+import { hmacSha256Hex, sha256Hex } from "../../../src/security/crypto";
 import { sessionCookieName } from "../../../src/auth/sessions";
 import { compileConfig } from "../../../src/config/compile";
 import { buildConfigYaml } from "../../acceptance/harness";
@@ -218,6 +218,19 @@ const EXPECTED: Record<string, TableSpec> = {
     api: [],
     debug: [],
   },
+  // Device authorizations (v7): credential table — never debug-exported.
+  // The panel device-lookup endpoint intentionally returns client_name,
+  // scopes, client_ip and the created/expires timestamps (and nothing
+  // else); the code hashes, internal ids and poll state never appear.
+  device_authorizations: {
+    columns: [
+      "id", "device_code_hash", "user_code_hash", "client_name", "scopes",
+      "status", "account_id", "client_ip", "interval_ms", "last_poll_at",
+      "created_at", "expires_at", "decided_at",
+    ],
+    api: ["client_name", "scopes", "client_ip", "created_at", "expires_at"],
+    debug: [],
+  },
 };
 
 describe("L4 data exposure: classification completeness", () => {
@@ -350,6 +363,28 @@ async function seedCanaries(ctx: TestContext): Promise<{
     capability_token_hash: C("agent_sessions", "capability_token_hash"),
     created_at: N("agent_sessions", "created_at"), updated_at: N("agent_sessions", "updated_at"),
   });
+  // Device authorization seeded for the panel lookup call in the sweep:
+  // its user_code_hash is the real HMAC of the known code BCDF-GHJK so
+  // POST /panel/api/device/lookup finds it (pending, unexpired).
+  const deviceUserCodeHash = await hmacSha256Hex(ctx.secrets.pepper, "BCDFGHJK");
+  canaryStrings.set("device_authorizations.user_code_hash", deviceUserCodeHash);
+  ins(ctx, "device_authorizations", {
+    id: C("device_authorizations", "id"),
+    device_code_hash: C("device_authorizations", "device_code_hash"),
+    user_code_hash: deviceUserCodeHash,
+    client_name: C("device_authorizations", "client_name"),
+    scopes: JSON.stringify([C("device_authorizations", "scopes"), "config:read"]),
+    status: "pending",
+    account_id: C("device_authorizations", "account_id"),
+    client_ip: C("device_authorizations", "client_ip"),
+    interval_ms: N("device_authorizations", "interval_ms"),
+    last_poll_at: N("device_authorizations", "last_poll_at"),
+    created_at: now - 5000,
+    expires_at: now + 600_000,
+    decided_at: N("device_authorizations", "decided_at"),
+  });
+  canaryStrings.set("device_authorizations.created_at", String(now - 5000));
+  canaryStrings.set("device_authorizations.expires_at", String(now + 600_000));
 
   // meta: allowlisted key carries the value canary; a secret key must never export.
   ctx.sql.run("UPDATE meta SET value = ? WHERE key = 'schema_version'", C("meta", "value"));
@@ -494,6 +529,24 @@ describe("L4 data exposure: behavioural sweep", () => {
       const res = await call(path, sessionCookie);
       panelBodies.push(await res.text());
     }
+    // Device lookup is a POST panel endpoint (not in the GET sweep
+    // above): include it so the device_authorizations api/debug
+    // classification is verified behaviourally too.
+    const deviceLookupRes = await handlePanelApi(
+      new Request(`${ctx.publicUrl}/panel/api/device/lookup`, {
+        method: "POST",
+        headers: {
+          cookie: sessionCookie,
+          "content-type": "application/json",
+          "x-forge-csrf": "1",
+          Origin: ctx.publicUrl,
+        },
+        body: JSON.stringify({ userCode: "BCDF-GHJK" }),
+      }),
+      deps as PanelApiDeps,
+    );
+    expect(deviceLookupRes.status, "device lookup for seeded authorization").toBe(200);
+    panelBodies.push(await deviceLookupRes.text());
     const panelText = panelBodies.join("\n");
 
     const debugByTable: Record<string, string> = {};

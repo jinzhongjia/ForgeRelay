@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildConfigGenerationMessages,
+  CONFIG_SCHEMA_REFERENCE,
   createWorkersAiConfigGenerator,
   DEFAULT_CONFIG_AI_MODEL,
   generateConfigWithWorkersAi,
@@ -76,6 +77,7 @@ describe("config generator prompt", () => {
     expect(messages.map((message) => message.role)).toEqual(["system", "user"]);
     const system = messages[0]!.content;
     expect(system).toContain("background");
+    expect(system).toContain(CONFIG_SCHEMA_REFERENCE);
     expect(system).toContain("filters.from_users");
     expect(system).toContain("github.issue_comment_created");
     expect(system).toContain("Never include passwords");
@@ -86,6 +88,16 @@ describe("config generator prompt", () => {
     expect(user).toContain("在 issue 评论里用 /ask 触发只读回答，隐藏侧边栏");
     expect(user).toContain("Current YAML");
     expect(user).toContain("daemon: linux-box");
+  });
+
+  it("the shared schema reference documents continuation, title and background", () => {
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("continuation");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain('"new"');
+    expect(CONFIG_SCHEMA_REFERENCE).toContain('"conversation"');
+    expect(CONFIG_SCHEMA_REFERENCE).toContain('"key"');
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("- title:");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("- background:");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("github.issue_comment_created");
   });
 
   it("truncates an oversized current YAML and notes the truncation", () => {

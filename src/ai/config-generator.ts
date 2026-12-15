@@ -78,12 +78,13 @@ const GENERATED_CONFIG_JSON_SCHEMA: Record<string, unknown> = {
   additionalProperties: false,
 };
 
-const SYSTEM_PROMPT = [
-  "You generate ForgeRelay Hub configuration YAML from a user's natural-language request.",
-  "Return ONLY JSON matching the response schema: {\"yaml\": string, \"explanation\": string}.",
-  "The yaml field must be a complete, valid ForgeRelay configuration document (not markdown-fenced).",
-  "explanation is a short plain-language summary of what changed or what the operator should review.",
-  "",
+/**
+ * The ForgeRelay YAML schema reference, shared verbatim with external
+ * agents via GET /api/v1/reference (`schemaReference`). Keep it in sync
+ * with src/config/schema.ts — every step field the compiler accepts
+ * (including `continuation`, `title` and `background`) is documented.
+ */
+export const CONFIG_SCHEMA_REFERENCE = [
   "ForgeRelay YAML schema (all objects are strict; unknown keys are errors):",
   "Top level:",
   "- repo: \"owner/name\" (required)",
@@ -117,7 +118,8 @@ const SYSTEM_PROMPT = [
   "- idle_timeout: duration; must be <= max_runtime",
   "- startup_timeout: optional duration",
   "- agent: { provider: string (required, e.g. claude, codex, opencode), model?: string, mode?: string, thinkingOptionId?: string, options?: object }",
-  "- title: optional string",
+  "- continuation: optional { mode: \"new\" } | { mode: \"conversation\" } | { mode: \"key\", key: string }; \"new\" (the default when omitted) starts a fresh agent conversation, \"conversation\" continues the previous conversation for this step, \"key\" resumes the agent/workspace stored under `key` for this project (key is 1..512 chars, non-blank, templates allowed)",
+  "- title: optional string (templates allowed); becomes the dispatched agent/workspace title in the Paseo UI",
   "- prompt: non-empty array of { text: string } objects",
   "  - allowed template variables in prompt/title/env: ${{ paseo.prompt }}, ${{ paseo.context }}, ${{ event.repo }}, ${{ event.number }}, ${{ event.title }}, ${{ event.url }}, ${{ event.actor }}, ${{ event.head_sha }}, ${{ routing.environment }}, ${{ routing.daemon }} (routing.* only when trigger has routing), and ${{ inputs.<name> }} for declared trigger inputs.",
   "- env: optional object of string values; never include secrets/tokens; keys GH_TOKEN, GITHUB_TOKEN, GIT_CONFIG_* are reserved when github is set",
@@ -125,6 +127,15 @@ const SYSTEM_PROMPT = [
   "- github: optional { permissions: { <permission>: \"read\"|\"write\"|\"admin\" } }",
   "  - permission names are GitHub App permissions such as contents, issues, pull_requests, actions, checks, deployments, discussions, packages, pages, statuses, workflows, metadata, environments, secrets, security_events, vulnerability_alerts",
   "  - default when omitted is contents: read. Use issues: write and/or pull_requests: write only when the agent needs to modify issues/PRs.",
+].join("\n");
+
+const SYSTEM_PROMPT = [
+  "You generate ForgeRelay Hub configuration YAML from a user's natural-language request.",
+  "Return ONLY JSON matching the response schema: {\"yaml\": string, \"explanation\": string}.",
+  "The yaml field must be a complete, valid ForgeRelay configuration document (not markdown-fenced).",
+  "explanation is a short plain-language summary of what changed or what the operator should review.",
+  "",
+  CONFIG_SCHEMA_REFERENCE,
   "",
   "Supported features only: triggers values, step if/output/tools, and prompt include are NOT supported.",
   "Unattended runs should set an explicit mode such as bypassPermissions or acceptEdits, otherwise they may block on permission prompts.",

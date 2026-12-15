@@ -17,6 +17,7 @@ import { SystemPage } from "./pages/System";
 import { LoginPage } from "./pages/Login";
 import { SetupPage } from "./pages/Setup";
 import { AccountPage } from "./pages/Account";
+import { DeviceApprovePage } from "./pages/DeviceApprove";
 import { usePageTitle } from "./pages/format";
 
 // Router root is the auth gate: it probes /panel/api/auth/me, renders the
@@ -57,6 +58,7 @@ export default function App() {
       <Route path="/inbox" component={InboxPage} />
       <Route path="/system" component={SystemPage} />
       <Route path="/account" component={AccountPage} />
+      <Route path="/device" component={DeviceApprovePage} />
       <Route path="*" component={NotFoundPage} />
     </Router>
   );

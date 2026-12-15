@@ -149,6 +149,22 @@ describe("api client 401 handling", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a 401 invalid_totp on the page (credential failure, not session expiry)", async () => {
+    const fetchFn = (async () =>
+      fakeResponse(401, {
+        error: { code: "invalid_totp", message: "动态验证码错误" },
+      })) as typeof fetch;
+    const onUnauthorized = vi.fn();
+    const client = createApiClient({ fetchFn, onUnauthorized });
+
+    await expect(client.approveDevice("BCDF-GHJK", "000000")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 401,
+      code: "invalid_totp",
+    });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it("without a registered handler, navigates to /panel/login preserving the path", async () => {
     const fetchFn = (async () =>
       fakeResponse(401, { error: { code: "unauthorized", message: "authentication required" } })) as typeof fetch;
@@ -169,5 +185,66 @@ describe("api client 401 handling", () => {
         configurable: true,
       });
     }
+  });
+});
+
+describe("api client device approval", () => {
+  it("posts lookup/approve/deny to the panel device endpoints with CSRF and JSON bodies", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      if (String(input).endsWith("/device/lookup")) {
+        return fakeResponse(200, {
+          clientName: "Claude Code",
+          scopes: ["config:read", "config:write"],
+          clientIp: "203.0.113.7",
+          createdAt: 1000,
+          expiresAt: 601000,
+        });
+      }
+      return fakeResponse(200, { ok: true });
+    }) as typeof fetch;
+    const client = createApiClient({ fetchFn, onUnauthorized: () => undefined });
+
+    const looked = await client.lookupDevice("BCDF-GHJK");
+    expect(looked).toEqual({
+      clientName: "Claude Code",
+      scopes: ["config:read", "config:write"],
+      clientIp: "203.0.113.7",
+      createdAt: 1000,
+      expiresAt: 601000,
+    });
+    await expect(client.approveDevice("BCDF-GHJK", "123456")).resolves.toEqual({ ok: true });
+    await expect(client.denyDevice("BCDF-GHJK")).resolves.toEqual({ ok: true });
+
+    expect(calls.map((c) => c.url)).toEqual([
+      "/panel/api/device/lookup",
+      "/panel/api/device/approve",
+      "/panel/api/device/deny",
+    ]);
+    for (const call of calls) {
+      expect(call.init.method).toBe("POST");
+      expect(call.init.credentials).toBe("same-origin");
+      const headers = call.init.headers as Record<string, string>;
+      expect(headers["content-type"]).toBe("application/json");
+      expect(headers["x-forge-csrf"]).toBe("1");
+    }
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ userCode: "BCDF-GHJK" });
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({
+      userCode: "BCDF-GHJK",
+      totpCode: "123456",
+    });
+    expect(JSON.parse(String(calls[2]!.init.body))).toEqual({ userCode: "BCDF-GHJK" });
+  });
+
+  it("surfaces a plain-string error code ({error: \"not_found\"}) as the ApiError code", async () => {
+    const fetchFn = (async () => fakeResponse(404, { error: "not_found" })) as typeof fetch;
+    const client = createApiClient({ fetchFn, onUnauthorized: () => undefined });
+
+    await expect(client.lookupDevice("BCDF-GHJK")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 404,
+      code: "not_found",
+    });
   });
 });
