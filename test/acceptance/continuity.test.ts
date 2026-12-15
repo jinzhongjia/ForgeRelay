@@ -1,0 +1,446 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildConfigYaml,
+  createHarness,
+  issueCommentPayload,
+  type Harness,
+} from "./harness";
+import { handleSessionMcp } from "../../src/executions/mcp";
+
+async function deliver(
+  h: Harness,
+  deliveryId: string,
+  body: string,
+): Promise<void> {
+  const result = await h.deliverWebhook({
+    deliveryId,
+    eventName: "issue_comment",
+    payload: issueCommentPayload({ body, issueNumber: 7 }),
+  });
+  expect(result).toMatchObject({ ok: true, status: "accepted" });
+}
+
+function sessionInfoFromCreateFrame(
+  h: Harness,
+  daemonSlug: string,
+): { sessionId: string; token: string; url: string } {
+  const frames = h.framesOfType(daemonSlug, "create_agent_request");
+  const frame = frames[frames.length - 1];
+  if (frame === undefined) throw new Error("no create_agent_request frame");
+  const config = frame["config"] as Record<string, unknown>;
+  const hub = (config["mcpServers"] as Record<string, Record<string, unknown>>)["hub"]!;
+  const url = String(hub["url"]);
+  const match = /\/agent-sessions\/([^/]+)\/mcp$/u.exec(url);
+  if (match === null) throw new Error(`not a session MCP url: ${url}`);
+  const headers = hub["headers"] as Record<string, string>;
+  const auth = headers["Authorization"] ?? "";
+  return {
+    sessionId: decodeURIComponent(match[1]!),
+    token: auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : auth,
+    url,
+  };
+}
+
+async function callSessionTool(
+  h: Harness,
+  sessionId: string,
+  token: string,
+  executionId: string,
+  tool: string,
+  args: Record<string, unknown> = {},
+): Promise<{ text: string; isError?: boolean }> {
+  const res = await handleSessionMcp(
+    h.ctx,
+    sessionId,
+    new Request(`https://hub.test/agent-sessions/${sessionId}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: tool, arguments: { executionId, ...args } },
+      }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const json = (await res.json()) as {
+    result: { content: Array<{ text: string }>; isError?: boolean };
+  };
+  return {
+    text: json.result.content[0]?.text ?? "",
+    ...(json.result.isError === true ? { isError: true } : {}),
+  };
+}
+
+async function answerWatch(
+  h: Harness,
+  daemonSlug: string,
+  executionId: string,
+  agentId: string,
+): Promise<void> {
+  for (let i = 0; i < 10; i += 1) {
+    let progressed = false;
+    for (const kind of ["fetch_agents", "timeline_subscription", "fetch_agent"]) {
+      let requestId: string;
+      try {
+        requestId = h.pendingRequestId(executionId, kind);
+      } catch {
+        continue;
+      }
+      await h.reply(
+        daemonSlug,
+        requestId,
+        {
+          accepted: true,
+          ...(kind === "fetch_agent"
+            ? { agent: { id: agentId, workspaceId: `ws-${agentId}`, status: "idle" } }
+            : {}),
+        },
+        `${kind}_response`,
+      );
+      progressed = true;
+      break;
+    }
+    if (!progressed) return;
+  }
+}
+
+describe("conversation continuity", () => {
+  it("reuses one agent for follow-ups in the same issue and routes session MCP tools by executionId", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixGithub: false,
+      fixContinuation: { mode: "conversation" },
+    });
+    await deliver(h, "d-1", "@forge first question");
+    await h.tick();
+
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+    expect(session.url).toContain(`/agent-sessions/${session.sessionId}/mcp`);
+    expect(h.count("agent_sessions")).toBe(1);
+    await h.replyCreateAgent("linux", first.id, "agent-shared");
+    await h.replyPrompt("linux", first.id);
+    await h.sendAgentUpdate("linux", "agent-shared", "running");
+
+    const prompt1 = h
+      .framesOfType("linux", "send_agent_message_request")
+      .at(-1)?.["text"] as string;
+    expect(prompt1).toContain(`Hub execution: ${first.id}`);
+
+    // Session MCP requires the executionId argument in tools/list.
+    const listRes = await handleSessionMcp(
+      h.ctx,
+      session.sessionId,
+      new Request(`https://hub.test/agent-sessions/${session.sessionId}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${session.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    const listJson = (await listRes.json()) as {
+      result: { tools: Array<{ inputSchema: { required: string[] } }> };
+    };
+    for (const tool of listJson.result.tools) {
+      expect(tool.inputSchema.required).toContain("executionId");
+    }
+
+    const wrongToken = await handleSessionMcp(
+      h.ctx,
+      session.sessionId,
+      new Request(`https://hub.test/agent-sessions/${session.sessionId}/mcp`, {
+        method: "POST",
+        headers: { authorization: "Bearer wrong", "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+    expect(wrongToken.status).toBe(401);
+
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
+        status: "succeeded",
+        summary: "first answer",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(h.runs()[0]?.status).toBe("succeeded");
+
+    // Follow-up in the same issue continues the same agent (no second create).
+    await deliver(h, "d-2", "@forge second question");
+    await h.tick();
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
+    const second = h.executions()[1]!;
+    expect(second.agent_id).toBe("agent-shared");
+    expect(second.id).not.toBe(first.id);
+    const sessionRow = h.ctx.sql.one<{ id: string; agent_id: string | null }>(
+      "SELECT id, agent_id FROM agent_sessions",
+    );
+    expect(sessionRow).toEqual({ id: session.sessionId, agent_id: "agent-shared" });
+
+    await answerWatch(h, "linux", second.id, "agent-shared");
+    await h.replyPrompt("linux", second.id);
+    const prompts = h
+      .framesOfType("linux", "send_agent_message_request")
+      .map((frame) => String(frame["text"]));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain(`Hub execution: ${second.id}`);
+    expect(prompts[1]).toContain("@forge second question");
+    const secondMessage = h.framesOfType("linux", "send_agent_message_request").at(-1)!;
+    expect(secondMessage["agentId"]).toBe("agent-shared");
+    expect(secondMessage["activeTurnBehavior"]).toBe("steer");
+
+    // The old execution is terminal: its executionId cannot be reused.
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
+        status: "succeeded",
+        summary: "late",
+      }),
+    ).toMatchObject({ isError: true });
+
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, second.id, "finish_execution", {
+        status: "succeeded",
+        summary: "second answer",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(h.runs().map((run) => run.status)).toEqual(["succeeded", "succeeded"]);
+  });
+
+  it("steers an active agent without minting a new token, keeps the lease until the last turn finishes, then starts a fresh agent", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixContinuation: { mode: "conversation" },
+    });
+    await deliver(h, "d-1", "@forge first task");
+    await h.tick();
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+    await h.replyCreateAgent("linux", first.id, "agent-1");
+    await h.replyPrompt("linux", first.id);
+
+    // Second comment arrives while the first agent is still active: steer,
+    // no new create_agent, no new scoped token/lease.
+    await deliver(h, "d-2", "@forge follow-up while running");
+    await h.tick();
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
+    expect(
+      h.fakes.github.calls.filter((call) => call.method === "mintScopedToken"),
+    ).toHaveLength(1);
+    expect(h.count("token_leases")).toBe(1);
+    const second = h.executions()[1]!;
+    expect(second.agent_id).toBe("agent-1");
+    expect(second.id).not.toBe(first.id);
+    const firstRow = h.ctx.sql.one<{ hard_deadline_at: number }>(
+      "SELECT hard_deadline_at FROM executions WHERE id = ?",
+      first.id,
+    );
+    const secondRow = h.ctx.sql.one<{ hard_deadline_at: number }>(
+      "SELECT hard_deadline_at FROM executions WHERE id = ?",
+      second.id,
+    );
+    expect(secondRow?.hard_deadline_at).toBe(firstRow?.hard_deadline_at);
+
+    await answerWatch(h, "linux", second.id, "agent-1");
+    await h.replyPrompt("linux", second.id);
+
+    // Finish the first turn: the shared token stays valid while turn 2 runs.
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
+        status: "succeeded",
+        summary: "first done",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(
+      h.ctx.sql.one<{ revoking: number }>("SELECT revoking FROM token_leases LIMIT 1"),
+    ).toEqual({ revoking: 0 });
+
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, second.id, "finish_execution", {
+        status: "succeeded",
+        summary: "second done",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(
+      h.ctx.sql.one<{ revoking: number }>("SELECT revoking FROM token_leases LIMIT 1"),
+    ).toEqual({ revoking: 1 });
+    await h.tick();
+    expect(h.count("token_leases")).toBe(0);
+
+    // A finished credentialed session is not reused: next comment creates a
+    // fresh session/agent and a fresh scoped token.
+    await deliver(h, "d-3", "@forge after completion");
+    await h.tick();
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(2);
+    expect(
+      h.fakes.github.calls.filter((call) => call.method === "mintScopedToken"),
+    ).toHaveLength(2);
+    const third = h.executions()[2]!;
+    const newSession = h.ctx.sql.one<{ id: string }>("SELECT id FROM agent_sessions");
+    expect(newSession?.id).not.toBe(session.sessionId);
+    const thirdCreate = h.framesOfType("linux", "create_agent_request").at(-1)!;
+    expect(thirdCreate["idempotencyKey"]).toBe(newSession?.id);
+    // Old session token is now invalid.
+    const oldToken = await handleSessionMcp(
+      h.ctx,
+      session.sessionId,
+      new Request(`https://hub.test/agent-sessions/${session.sessionId}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${session.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    expect(oldToken.status).toBe(401);
+    expect(third.id).not.toBe(first.id);
+  });
+
+  it("restores an archived continued workspace before delivering the next turn", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixGithub: false,
+      fixContinuation: { mode: "conversation" },
+    });
+    await deliver(h, "d-1", "@forge first");
+    await h.tick();
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+    await h.replyCreateAgent("linux", first.id, "agent-restore");
+    await h.replyPrompt("linux", first.id);
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
+        status: "succeeded",
+        summary: "done",
+      }),
+    ).toEqual({ text: "Execution finished" });
+
+    await deliver(h, "d-2", "@forge continue archived");
+    await h.tick();
+    const second = h.executions()[1]!;
+    let archivedReplied = false;
+    for (let i = 0; i < 10 && !archivedReplied; i += 1) {
+      let progressed = false;
+      for (const kind of ["fetch_agents", "timeline_subscription", "fetch_agent"]) {
+        let requestId: string;
+        try {
+          requestId = h.pendingRequestId(second.id, kind);
+        } catch {
+          continue;
+        }
+        await h.reply(
+          "linux",
+          requestId,
+          kind === "fetch_agent"
+            ? {
+                accepted: true,
+                agent: {
+                  id: "agent-restore",
+                  workspaceId: "ws-agent-restore",
+                  status: "idle",
+                  archivedAt: "2026-12-15T00:00:00.000Z",
+                },
+              }
+            : { accepted: true },
+          `${kind}_response`,
+        );
+        if (kind === "fetch_agent") archivedReplied = true;
+        progressed = true;
+        break;
+      }
+      if (!progressed) break;
+    }
+    expect(archivedReplied).toBe(true);
+
+    const inspectId = h.pendingRequestId(second.id, "workspace_recovery_inspect");
+    await h.reply(
+      "linux",
+      inspectId,
+      {
+        state: {
+          kind: "recoverable",
+          workspaceId: "ws-agent-restore",
+          workspaceName: "fix",
+          action: "restore",
+          branch: null,
+        },
+      },
+      "workspace.recovery.inspect.response",
+    );
+    const restoreId = h.pendingRequestId(second.id, "workspace_recovery_restore");
+    await h.reply(
+      "linux",
+      restoreId,
+      { workspaceId: "ws-agent-restore", accepted: true, error: null },
+      "workspace.recovery.restore.response",
+    );
+    const promptId = h.pendingRequestId(second.id, "send_agent_message");
+    expect(promptId).toBeTruthy();
+    await h.replyPrompt("linux", second.id);
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, second.id, "finish_execution", {
+        status: "succeeded",
+        summary: "restored and answered",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(h.runs()[1]?.status).toBe("succeeded");
+  });
+
+  it("supports a templated custom continuation key", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixGithub: false,
+      fixContinuation: { mode: "key", key: "thread-${{ event.number }}" },
+    });
+    await deliver(h, "d-1", "@forge one");
+    await h.tick();
+    const session = h.ctx.sql.one<{ continuation_key: string }>(
+      "SELECT continuation_key FROM agent_sessions",
+    );
+    expect(session?.continuation_key).toBe("custom:thread-7");
+    const first = h.executions()[0]!;
+    await h.replyCreateAgent("linux", first.id, "agent-keyed");
+    await h.replyPrompt("linux", first.id);
+    // Different issue number produces a different session key.
+    const result = await h.deliverWebhook({
+      deliveryId: "d-other-issue",
+      eventName: "issue_comment",
+      payload: issueCommentPayload({ body: "@forge other issue", issueNumber: 8 }),
+    });
+    expect(result.status).toBe("accepted");
+    await h.tick();
+    const keys = h.ctx.sql
+      .all<{ continuation_key: string }>("SELECT continuation_key FROM agent_sessions ORDER BY rowid")
+      .map((row) => row.continuation_key);
+    expect(keys).toEqual(["custom:thread-7", "custom:thread-8"]);
+  });
+
+  it("rejects incompatible settings for the same continuation key", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixGithub: false,
+      fixContinuation: { mode: "key", key: "stable-key" },
+    });
+    await deliver(h, "d-1", "@forge first");
+    await h.tick();
+    expect(h.executions()).toHaveLength(1);
+
+    // Change the compiled config (different provider) for the same key.
+    const changed = buildConfigYaml({
+      includeReview: false,
+      fixGithub: false,
+      fixContinuation: { mode: "key", key: "stable-key" },
+      fixProvider: "codex",
+    });
+    const saved = h.saveConfigYaml(changed, h.configVersion);
+    expect(saved.ok).toBe(true);
+
+    await deliver(h, "d-2", "@forge second");
+    await h.tick();
+    const failed = h.executions().find((execution) => execution.run_id === h.runs()[1]?.id);
+    expect(failed?.status).toBe("failed");
+    expect(failed?.error).toBe("continuation_settings_mismatch");
+  });
+});

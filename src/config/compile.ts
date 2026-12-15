@@ -2,6 +2,7 @@ import { parse as parseYaml } from "yaml";
 import {
   AuthoredHubConfigSchema,
   DEFAULT_GITHUB_PERMISSIONS,
+  type ContinuationPolicy,
   parseDurationMs,
   validateGitHubPermissions,
   type AgentConfig,
@@ -65,6 +66,7 @@ export interface CompiledStep {
   idleTimeoutMs: number;
   startupTimeoutMs?: number;
   agent: AgentConfig;
+  continuation?: ContinuationPolicy;
   title?: string;
   prompt: string[];
   env?: Record<string, string>;
@@ -624,8 +626,17 @@ export function compileConfig(yamlText: string): CompileResult {
         }
       }
 
-      // Templates in title / prompt / env.
+      // Templates in title / prompt / env / continuation key.
       const routingAllowed = trigger.routing !== undefined;
+      if (step.continuation?.mode === "key") {
+        validateFieldTemplate(
+          step.continuation.key,
+          [...stepPath, "continuation", "key"],
+          declaredInputNames,
+          routingAllowed,
+          errors,
+        );
+      }
       if (step.title !== undefined) {
         validateFieldTemplate(
           step.title,
@@ -806,6 +817,9 @@ export function compileConfig(yamlText: string): CompileResult {
             }
           : {}),
         agent: cloneJson(step.agent),
+        ...(step.continuation !== undefined
+          ? { continuation: cloneJson(step.continuation) as ContinuationPolicy }
+          : {}),
         ...(step.title !== undefined ? { title: step.title } : {}),
         prompt: step.prompt.map((block) => block.text),
         ...(step.env !== undefined ? { env: { ...step.env } } : {}),

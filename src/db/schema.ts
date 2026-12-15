@@ -17,6 +17,9 @@ import type { Sql } from "./sql";
 // accounts stays in force until confirm swaps the pending one in, so a
 // failed/abandoned enrollment can never lock the owner out. Ciphertext
 // only, like the active secret.
+// Schema v6 (additive): agent_sessions (conversation continuity) and
+// executions.agent_session_id. Stores only a hash of the session-scoped
+// MCP capability token, never the token itself.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -229,7 +232,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -371,12 +374,46 @@ function migrateV5(sql: Sql): void {
   );
 }
 
+/**
+ * v6 migration (additive only, idempotent): conversation continuity
+ * (executions.agent_session_id + agent_sessions). A session maps a
+ * project-scoped continuation key to a Paseo agent/workspace and holds
+ * the hash of its session-scoped MCP capability token (never the token).
+ */
+function migrateV6(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS agent_sessions (" +
+      "id TEXT PRIMARY KEY, " +
+      "project_id TEXT NOT NULL, " +
+      "continuation_key TEXT NOT NULL, " +
+      "daemon_id TEXT NOT NULL, " +
+      "agent_id TEXT, " +
+      "workspace_id TEXT, " +
+      "compatibility TEXT NOT NULL, " +
+      "capability_token_hash TEXT NOT NULL, " +
+      "created_at INTEGER NOT NULL, " +
+      "updated_at INTEGER NOT NULL, " +
+      "UNIQUE(project_id, continuation_key)" +
+      ");",
+  );
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_agent_sessions_daemon ON agent_sessions(daemon_id);",
+  );
+  if (!columnNames(sql, "executions").has("agent_session_id")) {
+    sql.run("ALTER TABLE executions ADD COLUMN agent_session_id TEXT");
+  }
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_executions_agent_session ON executions(agent_session_id);",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
   migrateV3(sql);
   migrateV4(sql);
   migrateV5(sql);
+  migrateV6(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

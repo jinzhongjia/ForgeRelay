@@ -58,6 +58,8 @@ export interface BuildConfigOptions {
   fixProvider?: string;
   fixPrompt?: string;
   fixPermissions?: Record<string, string>;
+  fixContinuation?: Record<string, unknown>;
+  fixGithub?: boolean;
   reviewEnvironment?: string;
 }
 
@@ -90,6 +92,9 @@ export function buildConfigYaml(options: BuildConfigOptions = {}): string {
           idle_timeout: "20m",
           startup_timeout: options.startupTimeout ?? "30m",
           agent: { provider: options.fixProvider ?? "claude", model: "sonnet" },
+          ...(options.fixContinuation !== undefined
+            ? { continuation: options.fixContinuation }
+            : {}),
           title: "Fix #${{ event.number }}",
           prompt: [
             {
@@ -98,7 +103,9 @@ export function buildConfigYaml(options: BuildConfigOptions = {}): string {
                 "Handle: ${{ paseo.prompt }} in ${{ event.repo }} #${{ event.number }}",
             },
           ],
-          github: { permissions: options.fixPermissions ?? { ...DEFAULT_FIX_PERMISSIONS } },
+          ...(options.fixGithub === false
+            ? {}
+            : { github: { permissions: options.fixPermissions ?? { ...DEFAULT_FIX_PERMISSIONS } } }),
         },
       ],
     },

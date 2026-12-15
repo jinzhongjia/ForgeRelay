@@ -19,6 +19,19 @@ import {
 import { createLease, nextLeaseTimerAt, runLeaseRevocations } from "../executions/leases";
 import { deriveCompletionToken, hashCompletionToken } from "../executions/completion";
 import {
+  compatibilityFingerprint,
+  createAgentSession,
+  deleteAgentSession,
+  deriveSessionCapability,
+  deriveSessionId,
+  earliestActiveSessionDeadline,
+  getAgentSessionById,
+  getAgentSessionByKey,
+  resolveContinuationKey,
+  sessionActiveExecutionIds,
+  sessionHasTemporaryCredentials,
+} from "../executions/sessions";
+import {
   expireDueExecutions,
   expireRunDeadlines,
   failExecution,
@@ -43,6 +56,13 @@ import {
 
 export const DEFAULT_STEP_STARTUP_TIMEOUT_MS = 30 * 60_000;
 export const CREATE_AGENT_TIMEOUT_MS = 30_000;
+
+export interface ContinuationSessionClaim {
+  sessionId: string | null;
+  reused: boolean;
+  agentId: string | null;
+  needsCreate: boolean;
+}
 
 interface RunRow {
   id: string;
@@ -216,6 +236,9 @@ async function insertExecutionRow(
     intent: Record<string, unknown>;
     startupDeadlineAt: number;
     hardDeadlineAt: number;
+    agentSessionId?: string | null;
+    agentId?: string | null;
+    workspaceId?: string | null;
   },
 ): Promise<void> {
   const existing = getExecution(ctx, input.executionId);
@@ -239,19 +262,25 @@ function insertExecutionRowSync(
     intent: Record<string, unknown>;
     startupDeadlineAt: number;
     hardDeadlineAt: number;
+    agentSessionId?: string | null;
+    agentId?: string | null;
+    workspaceId?: string | null;
   },
   completionHash: string,
   now: number,
 ): void {
   ctx.sql.run(
-    "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, " +
-      "completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, 'spawning', NULL, NULL, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?) " +
+    "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, agent_session_id, " +
+      "launch_intent, completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at) " +
+      "VALUES (?, ?, ?, ?, 'spawning', ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?) " +
       "ON CONFLICT(id) DO NOTHING",
     input.executionId,
     input.runId,
     input.stepRunId,
     input.daemonId,
+    input.agentId ?? null,
+    input.workspaceId ?? null,
+    input.agentSessionId ?? null,
     JSON.stringify(input.intent),
     completionHash,
     input.startupDeadlineAt,
@@ -377,6 +406,33 @@ export async function tryDispatchRun(
     ],
   };
 
+  const continuation = resolveContinuationKey(
+    step.continuation,
+    { id: run.id, repo: run.repo_full_name, itemNumber: run.item_number },
+    vars,
+  );
+  const continuationKey = continuation.key;
+  const continuationCompatibility =
+    continuationKey === null
+      ? null
+      : await compatibilityFingerprint({
+          daemonId: daemon.id,
+          cwd: environment.cwd,
+          worktree: worktree ?? null,
+          agent: step.agent,
+          env: authoredEnv,
+          background: step.background === true,
+          github: step.github ?? null,
+        });
+  const newSessionId =
+    continuationKey === null
+      ? null
+      : await deriveSessionId(run.project_id, continuationKey, executionId);
+  const newSessionCapabilityHash =
+    newSessionId === null
+      ? null
+      : (await deriveSessionCapability(ctx, newSessionId)).hash;
+
   const now = ctx.now();
   const hardDeadlineAt = Math.min(now + step.maxRuntimeMs, run.deadline_at);
   const startupDeadlineAt = Math.min(
@@ -410,6 +466,8 @@ export async function tryDispatchRun(
     // Upstream step `background` (default false): only hide the agent in
     // the Paseo UI when the authored step opts in.
     background: step.background === true,
+    ...(continuationKey !== null ? { continuationKey } : {}),
+    ...(step.github !== undefined ? { temporaryCredentials: true } : {}),
     idleTimeoutMs: step.idleTimeoutMs,
     startupTimeoutMs: step.startupTimeoutMs ?? DEFAULT_STEP_STARTUP_TIMEOUT_MS,
     maxRuntimeMs: step.maxRuntimeMs,
@@ -424,71 +482,168 @@ export async function tryDispatchRun(
     await deriveCompletionToken(ctx.secrets.completionSecret, executionId),
   );
 
+  let sessionClaim: ContinuationSessionClaim = {
+    sessionId: null,
+    reused: false,
+    agentId: null,
+    needsCreate: true,
+  };
+  let effectiveHardDeadlineAt = hardDeadlineAt;
+  let effectiveStartupDeadlineAt = startupDeadlineAt;
+
   // F7: atomic claim — re-validate daemon state, count live executions,
   // check for an active execution on this run, claim the step, and insert
   // the execution row, all in one synchronous transaction.
-  const claim = ctx.sql.transaction((): "proceed" | "queued" | "offline" | "failed" => {
-    const freshRow = getDaemonRow(ctx, daemon.id);
-    if (freshRow === undefined) return "offline";
-    const fresh = rowToDaemon(freshRow);
-    if (fresh.status !== "active") return "offline";
-    if (!fresh.permissions.includes("hub.execute")) return "offline";
-    if (!fresh.connected) return "offline";
-    if (!isSocketConnected(ctx, fresh)) return "offline";
-    if (!hasAgentRpcSupport(getDaemonFeatures(ctx, fresh.id))) return "offline";
+  const claim = ctx.sql.transaction(
+    (): "proceed" | "queued" | "offline" | "failed" | "continuation_mismatch" => {
+      const freshRow = getDaemonRow(ctx, daemon.id);
+      if (freshRow === undefined) return "offline";
+      const fresh = rowToDaemon(freshRow);
+      if (fresh.status !== "active") return "offline";
+      if (!fresh.permissions.includes("hub.execute")) return "offline";
+      if (!fresh.connected) return "offline";
+      if (!isSocketConnected(ctx, fresh)) return "offline";
+      if (!hasAgentRpcSupport(getDaemonFeatures(ctx, fresh.id))) return "offline";
 
-    const activeForRun = ctx.sql.one<{ id: string }>(
-      "SELECT id FROM executions WHERE run_id = ? AND status IN ('pending', 'spawning', 'running') ORDER BY created_at ASC LIMIT 1",
-      run.id,
-    );
-    if (activeForRun !== undefined) return "queued";
+      const activeForRun = ctx.sql.one<{ id: string }>(
+        "SELECT id FROM executions WHERE run_id = ? AND status IN ('pending', 'spawning', 'running') ORDER BY created_at ASC LIMIT 1",
+        run.id,
+      );
+      if (activeForRun !== undefined) return "queued";
 
-    if (activeExecutionCount(ctx, fresh.id) >= fresh.maxConcurrent) return "queued";
-
-    const stepNow = ctx.sql.one<{ status: string; execution_id: string }>(
-      "SELECT status, execution_id FROM step_runs WHERE id = ?",
-      stepRun.id,
-    );
-    // Lost the race for this step, or it was claimed by another execution.
-    if (stepNow === undefined || stepNow.status !== "pending") return "queued";
-    if (stepNow.execution_id !== "" && stepNow.execution_id !== executionId) return "queued";
-
-    const existing = getExecution(ctx, executionId);
-    if (existing !== undefined) {
-      if (isTerminalExecutionStatus(existing.status)) return "failed";
-      return "queued";
-    }
-
-    if (stepNow.execution_id === "") {
-      ctx.sql.run(
-        "UPDATE step_runs SET execution_id = ? WHERE id = ? AND execution_id = ''",
-        executionId,
+      const stepNow = ctx.sql.one<{ status: string; execution_id: string }>(
+        "SELECT status, execution_id FROM step_runs WHERE id = ?",
         stepRun.id,
       );
-    }
-    insertExecutionRowSync(
-      ctx,
-      {
-        executionId,
-        runId: run.id,
-        stepRunId: stepRun.id,
-        daemonId: fresh.id,
-        intent,
-        startupDeadlineAt,
-        hardDeadlineAt,
-      },
-      completionHash,
-      ctx.now(),
-    );
-    return "proceed";
-  });
+      // Lost the race for this step, or it was claimed by another execution.
+      if (stepNow === undefined || stepNow.status !== "pending") return "queued";
+      if (stepNow.execution_id !== "" && stepNow.execution_id !== executionId) return "queued";
+
+      const existing = getExecution(ctx, executionId);
+      if (existing !== undefined) {
+        if (isTerminalExecutionStatus(existing.status)) return "failed";
+        return "queued";
+      }
+
+      let sessionId: string | null = null;
+      let reused = false;
+      let sessionAgentId: string | null = null;
+      let sessionWorkspaceId: string | null = null;
+      if (continuationKey !== null) {
+        const currentSession = getAgentSessionByKey(ctx, run.project_id, continuationKey);
+        let createNew = true;
+        if (currentSession !== undefined) {
+          if (
+            currentSession.compatibility !== continuationCompatibility ||
+            currentSession.daemonId !== fresh.id
+          ) {
+            return "continuation_mismatch";
+          }
+          const activeIds = sessionActiveExecutionIds(ctx, currentSession.id);
+          if (activeIds.length > 0) {
+            createNew = false;
+            reused = true;
+          } else if (currentSession.agentId === null) {
+            // A previous creation failed or was abandoned before an agent
+            // was attached; start a fresh session.
+            deleteAgentSession(ctx, currentSession.id);
+          } else if (sessionHasTemporaryCredentials(ctx, currentSession.id)) {
+            // Short-lived credentials (GitHub token) belong to the old
+            // agent's creation environment and cannot be replaced.
+            deleteAgentSession(ctx, currentSession.id);
+          } else {
+            createNew = false;
+            reused = true;
+          }
+          if (reused) {
+            sessionId = currentSession.id;
+            sessionAgentId = currentSession.agentId;
+            sessionWorkspaceId = currentSession.workspaceId;
+          }
+        }
+        if (createNew) {
+          sessionId = newSessionId;
+          if (sessionId === null || continuationCompatibility === null || newSessionCapabilityHash === null) {
+            return "failed";
+          }
+          createAgentSession(ctx, {
+            id: sessionId,
+            projectId: run.project_id,
+            continuationKey,
+            daemonId: fresh.id,
+            compatibility: continuationCompatibility,
+            capabilityTokenHash: newSessionCapabilityHash,
+          });
+        }
+      }
+
+      // Steering an active continuation reuses the existing agent, so it
+      // does not consume another concurrency slot.
+      if (!reused && activeExecutionCount(ctx, fresh.id) >= fresh.maxConcurrent) {
+        return "queued";
+      }
+
+      if (reused && sessionId !== null) {
+        const earliest = earliestActiveSessionDeadline(ctx, sessionId);
+        if (earliest !== null) {
+          effectiveHardDeadlineAt = Math.min(effectiveHardDeadlineAt, earliest);
+          effectiveStartupDeadlineAt = Math.min(
+            effectiveStartupDeadlineAt,
+            effectiveHardDeadlineAt,
+          );
+        }
+      }
+
+      if (stepNow.execution_id === "") {
+        ctx.sql.run(
+          "UPDATE step_runs SET execution_id = ? WHERE id = ? AND execution_id = ''",
+          executionId,
+          stepRun.id,
+        );
+      }
+      insertExecutionRowSync(
+        ctx,
+        {
+          executionId,
+          runId: run.id,
+          stepRunId: stepRun.id,
+          daemonId: fresh.id,
+          intent,
+          startupDeadlineAt: effectiveStartupDeadlineAt,
+          hardDeadlineAt: effectiveHardDeadlineAt,
+          agentSessionId: sessionId,
+          agentId: reused ? sessionAgentId : null,
+          workspaceId: reused ? sessionWorkspaceId : null,
+        },
+        completionHash,
+        ctx.now(),
+      );
+      sessionClaim = {
+        sessionId,
+        reused,
+        agentId: reused ? sessionAgentId : null,
+        needsCreate: !reused,
+      };
+      return "proceed";
+    },
+  );
   if (claim === "offline") return "offline";
   if (claim === "queued") return "queued";
   if (claim === "failed") return "failed";
+  if (claim === "continuation_mismatch") {
+    return await failBeforeSend(
+      ctx,
+      run,
+      stepRun,
+      daemon.id,
+      "continuation_settings_mismatch",
+    );
+  }
 
   // Mint the scoped GitHub token and record its lease BEFORE the token can
-  // enter an agent environment (design I10).
-  if (step.github !== undefined) {
+  // enter an agent environment (design I10). A continuation that reuses an
+  // active agent keeps the token/lease of the execution that created it.
+  if (sessionClaim.needsCreate && step.github !== undefined) {
     const permissions: Record<string, "read" | "write"> = {};
     for (const [name, level] of Object.entries(step.github.permissions)) {
       permissions[name] = level === "read" ? "read" : "write";
@@ -591,28 +746,34 @@ export async function tryDispatchRun(
     }
   }
 
-  const requestId = await sendCreateAgentRequest(ctx, executionId);
-  if (requestId === null) {
-    // R4: sendCreateAgentRequest re-validates after its awaits and aborts
-    // (revoking the lease token) when the execution went terminal or the
-    // run left accepted/queued/running meanwhile — that is a permanent
-    // "failed", not a transient "offline" the scheduler should retry.
-    const current = getExecution(ctx, executionId);
-    const runNow = ctx.sql.one<{ status: string }>(
-      "SELECT status FROM trigger_runs WHERE id = ?",
-      run.id,
-    );
-    if (
-      current === undefined ||
-      isTerminalExecutionStatus(current.status) ||
-      runNow === undefined ||
-      (runNow.status !== "accepted" &&
-        runNow.status !== "queued" &&
-        runNow.status !== "running")
-    ) {
-      return "failed";
+  if (sessionClaim.needsCreate) {
+    const requestId = await sendCreateAgentRequest(ctx, executionId);
+    if (requestId === null) {
+      // R4: sendCreateAgentRequest re-validates after its awaits and aborts
+      // (revoking the lease token) when the execution went terminal or the
+      // run left accepted/queued/running meanwhile — that is a permanent
+      // "failed", not a transient "offline" the scheduler should retry.
+      const current = getExecution(ctx, executionId);
+      const runNow = ctx.sql.one<{ status: string }>(
+        "SELECT status FROM trigger_runs WHERE id = ?",
+        run.id,
+      );
+      if (
+        current === undefined ||
+        isTerminalExecutionStatus(current.status) ||
+        runNow === undefined ||
+        (runNow.status !== "accepted" &&
+          runNow.status !== "queued" &&
+          runNow.status !== "running")
+      ) {
+        return "failed";
+      }
+      return "offline";
     }
-    return "offline";
+  } else if (sessionClaim.agentId !== null) {
+    // Reusing the session's existing agent: skip create_agent and go
+    // straight through watch/subscription to send the steered prompt.
+    await continueWatch(ctx, executionId);
   }
 
   ctx.sql.transaction(() => {
@@ -646,6 +807,26 @@ async function resendSpawningExecutions(ctx: HubContext, daemonId: string): Prom
     const execution = getExecution(ctx, row.id);
     if (execution === undefined || execution.status !== "spawning") continue;
     if (execution.agentId === null) {
+      if (execution.agentSessionId !== null) {
+        const session = getAgentSessionById(ctx, execution.agentSessionId);
+        if (session?.agentId !== undefined && session?.agentId !== null) {
+          ctx.sql.run(
+            "UPDATE executions SET agent_id = ?, workspace_id = COALESCE(workspace_id, ?), updated_at = ? WHERE id = ?",
+            session.agentId,
+            session.workspaceId,
+            ctx.now(),
+            row.id,
+          );
+          await continueWatch(ctx, row.id);
+          continue;
+        }
+        const pendingCreate = ctx.sql.one<{ request_id: string }>(
+          "SELECT p.request_id FROM pending_rpcs p JOIN executions e ON e.id = p.execution_id " +
+            "WHERE e.agent_session_id = ? AND p.kind = 'create_agent' AND p.status = 'sent' LIMIT 1",
+          execution.agentSessionId,
+        );
+        if (pendingCreate !== undefined) continue;
+      }
       const sentCreate = ctx.sql.one<{ request_id: string }>(
         "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'create_agent' AND status = 'sent' LIMIT 1",
         row.id,
@@ -746,6 +927,12 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
       ) {
         await completeWatchFetch(ctx, execution.id);
       } else {
+        await continueWatch(ctx, execution.id);
+      }
+      continue;
+    }
+    if (row.kind === "workspace_recovery_inspect" || row.kind === "workspace_recovery_restore") {
+      if (execution.status === "spawning") {
         await continueWatch(ctx, execution.id);
       }
       continue;

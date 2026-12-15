@@ -583,6 +583,8 @@ function TriggerCard(props: {
               return blocks.length > 0 ? blocks : [];
             };
             const envValue = () => readString(step(), "environment");
+            const continuation = () => readRecord(step(), "continuation");
+            const continuationMode = () => readString(continuation(), "mode") || "new";
             const permissions = () => permissionEntries(si());
             return (
               <div class="config-subcard stack">
@@ -804,6 +806,69 @@ function TriggerCard(props: {
                     mutateStep(si(), (target) => setOptionalBoolean(target, "background", checked))
                   }
                 />
+
+                <fieldset class="config-fieldset">
+                  <legend>会话延续（continuation）</legend>
+                  <div class="field-row">
+                    <Field
+                      label="模式"
+                      id={`gui-step-${props.triggerIndex}-${si()}-continuation-mode`}
+                      help="沿用同一 Paseo agent；带 GitHub token 的运行结束后会为下一轮新建 agent"
+                    >
+                      <Select
+                        id={`gui-step-${props.triggerIndex}-${si()}-continuation-mode`}
+                        value={continuationMode()}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          mutateStep(si(), (target) => {
+                            if (value === "new") {
+                              delete target.continuation;
+                              return;
+                            }
+                            if (value === "conversation") {
+                              target.continuation = { mode: "conversation" };
+                              return;
+                            }
+                            const existing = readRecord(target, "continuation");
+                            target.continuation = {
+                              mode: "key",
+                              key: typeof existing["key"] === "string" ? existing["key"] : "",
+                            };
+                          });
+                        }}
+                      >
+                        <option value="new">每次新建 agent（new，默认）</option>
+                        <option value="conversation">同一 issue/PR 沿用（conversation）</option>
+                        <option value="key">自定义 key 沿用（key）</option>
+                      </Select>
+                    </Field>
+                    <Show when={continuationMode() === "key"}>
+                      <Field
+                        label="延续 key（支持模板变量）"
+                        id={`gui-step-${props.triggerIndex}-${si()}-continuation-key`}
+                        help="例如 same-thread 或 ${{ event.repo }}-${{ event.number }}"
+                      >
+                        <Input
+                          id={`gui-step-${props.triggerIndex}-${si()}-continuation-key`}
+                          class="mono"
+                          value={readString(continuation(), "key")}
+                          placeholder="same-thread"
+                          onInput={(event) => {
+                            const value = event.currentTarget.value;
+                            mutateStep(si(), (target) => {
+                              const existing = readRecord(target, "continuation");
+                              target.continuation = {
+                                ...existing,
+                                mode: "key",
+                                key: value,
+                              };
+                            });
+                          }}
+                        />
+                      </Field>
+                    </Show>
+                  </div>
+                </fieldset>
 
                 <fieldset class="config-fieldset">
                   <legend>GitHub 权限</legend>

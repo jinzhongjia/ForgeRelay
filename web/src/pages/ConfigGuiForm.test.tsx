@@ -195,6 +195,22 @@ describe("ConfigGuiForm", () => {
 
     expect(inputById("gui-trigger-0-name").value).toBe("fix");
     expect(inputById("gui-trigger-0-pattern").value).toBe("@forge");
+    const continuationMode = document.getElementById(
+      "gui-step-0-0-continuation-mode",
+    ) as HTMLSelectElement;
+    expect(continuationMode.value).toBe("new");
+    fireEvent.change(continuationMode, { target: { value: "key" } });
+    expect(
+      (document.getElementById("gui-step-0-0-continuation-key") as HTMLInputElement).value,
+    ).toBe("");
+    fireEvent.input(document.getElementById("gui-step-0-0-continuation-key")!, {
+      target: { value: "same-thread" },
+    });
+    expect((doc()["triggers"] as Array<Record<string, unknown>>)[0]!["steps"]).toMatchObject([
+      { continuation: { mode: "key", key: "same-thread" } },
+    ]);
+    fireEvent.change(continuationMode, { target: { value: "new" } });
+    expect(screen.getByTestId("preview").textContent ?? "").not.toContain("continuation:");
     expect(inputById("gui-step-0-0-id").value).toBe("fix");
     expect(inputById("gui-step-0-0-perm-contents-level")).toBeTruthy();
 

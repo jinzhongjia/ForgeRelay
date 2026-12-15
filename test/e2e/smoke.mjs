@@ -806,7 +806,7 @@ async function main() {
     // so logout (r), which revokes that session, runs last.
     const EXCLUDED_TABLES = [
       "accounts", "recovery_codes", "sessions", "mfa_challenges", "api_keys",
-      "rate_limits", "pending_setup", "pending_totp", "enrollment_tokens", "pairing_keys",
+      "rate_limits", "pending_setup", "pending_totp", "agent_sessions", "enrollment_tokens", "pairing_keys",
       "token_leases", "installation_token_cache",
     ];
     const EXCLUDED_COLUMNS_BY_TABLE = {

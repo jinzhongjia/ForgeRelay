@@ -1,6 +1,7 @@
 import type { HubContext } from "../hub/context";
 import { formatHubComment } from "../hub/comment-format";
 import { verifyCompletionToken } from "./completion";
+import { getAgentSessionById } from "./sessions";
 import {
   finishExecution,
   getExecution,
@@ -56,6 +57,22 @@ export const FINISH_EXECUTION_TOOL = {
 } as const;
 
 export const EXECUTION_TOOLS = [REPLY_TOOL, FINISH_EXECUTION_TOOL];
+
+/** Session-scoped MCP tools require the executionId supplied with each prompt turn. */
+export const SESSION_EXECUTION_TOOLS = EXECUTION_TOOLS.map((tool) => ({
+  ...tool,
+  inputSchema: {
+    ...tool.inputSchema,
+    properties: {
+      ...tool.inputSchema.properties,
+      executionId: {
+        type: "string",
+        description: "Execution ID supplied with the request prompt.",
+      },
+    },
+    required: [...tool.inputSchema.required, "executionId"],
+  },
+}));
 
 interface JsonRpcRequest {
   jsonrpc?: unknown;
@@ -159,6 +176,77 @@ export async function handleMcp(
         id,
         await callTool(ctx, executionId, params),
       );
+    default:
+      return jsonRpcError(id, -32601, `Method not found: ${method}`);
+  }
+}
+
+export async function handleSessionMcp(
+  ctx: HubContext,
+  sessionId: string,
+  request: Request,
+): Promise<Response> {
+  const token = bearerToken(request);
+  const session = getAgentSessionById(ctx, sessionId);
+  if (
+    session === undefined ||
+    token === undefined ||
+    !(await verifyCompletionToken(token, session.capabilityTokenHash))
+  ) {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  let body: JsonRpcRequest;
+  try {
+    body = (await request.json()) as JsonRpcRequest;
+  } catch {
+    return jsonRpcError(null, -32700, "Parse error");
+  }
+
+  const method = typeof body.method === "string" ? body.method : "";
+  const id = body.id ?? null;
+  const params = isRecord(body.params) ? body.params : {};
+
+  if (method.startsWith("notifications/")) {
+    return new Response(null, { status: 202 });
+  }
+
+  switch (method) {
+    case "initialize": {
+      const requested = params["protocolVersion"];
+      const protocolVersion =
+        typeof requested === "string" && MCP_PROTOCOL_VERSIONS.includes(requested)
+          ? requested
+          : MCP_PROTOCOL_VERSION_FALLBACK;
+      return jsonRpcResult(id, {
+        protocolVersion,
+        serverInfo: { name: MCP_SERVER_INFO.name, version: MCP_SERVER_INFO.version },
+        capabilities: { tools: {} },
+      });
+    }
+    case "tools/list":
+      return jsonRpcResult(id, { tools: SESSION_EXECUTION_TOOLS });
+    case "tools/call": {
+      const name = typeof params["name"] === "string" ? params["name"] : "";
+      const args = isRecord(params["arguments"]) ? params["arguments"] : {};
+      const executionId = typeof args["executionId"] === "string" ? args["executionId"] : "";
+      if (executionId === "") {
+        return jsonRpcResult(id, toolFailure("A valid executionId is required"));
+      }
+      const execution = getExecution(ctx, executionId);
+      if (
+        execution === undefined ||
+        execution.agentSessionId !== sessionId ||
+        isTerminalExecutionStatus(execution.status)
+      ) {
+        return jsonRpcResult(id, toolFailure("Execution is not live in this agent session"));
+      }
+      const { executionId: _executionId, ...rest } = args;
+      return jsonRpcResult(
+        id,
+        await callTool(ctx, executionId, { name, arguments: rest }),
+      );
+    }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
   }

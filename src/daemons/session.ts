@@ -3,9 +3,9 @@ import { getDaemonRow, rowToDaemon, type DaemonRecord } from "./enrollment";
 import { resolveRpc } from "./rpc";
 import { resolveProjectListResponse } from "./projects";
 import {
-  getExecutionByAgentId,
   handleAgentStream,
   handleAgentUpdate,
+  listLiveExecutionsByAgentId,
 } from "../executions/lifecycle";
 
 // WebSocket session semantics (plan §5) ported from upstream
@@ -369,13 +369,14 @@ export async function handleFrame(
     const agentId = stringField(agent, "id");
     const status = stringField(agent, "status");
     if (agentId === null || status === null) return;
-    const execution = getExecutionByAgentId(ctx, daemonId, agentId);
-    if (execution === undefined) return;
-    await handleAgentUpdate(ctx, execution.id, {
-      id: agentId,
-      workspaceId: stringField(agent, "workspaceId"),
-      status,
-    });
+    const executions = listLiveExecutionsByAgentId(ctx, daemonId, agentId);
+    for (const execution of executions) {
+      await handleAgentUpdate(ctx, execution.id, {
+        id: agentId,
+        workspaceId: stringField(agent, "workspaceId"),
+        status,
+      });
+    }
     return;
   }
 
@@ -384,9 +385,10 @@ export async function handleFrame(
     const agentId = stringField(payload, "agentId");
     const event = payload["event"];
     if (agentId === null || !isRecord(event) || typeof event["type"] !== "string") return;
-    const execution = getExecutionByAgentId(ctx, daemonId, agentId);
-    if (execution === undefined) return;
-    await handleAgentStream(ctx, execution.id, agentId, event);
+    const executions = listLiveExecutionsByAgentId(ctx, daemonId, agentId);
+    for (const execution of executions) {
+      await handleAgentStream(ctx, execution.id, agentId, event);
+    }
     return;
   }
 

@@ -34,7 +34,7 @@ import {
   type DaemonSessionProtocol,
 } from "../daemons/session";
 import { createDispatcher } from "../daemons/dispatcher";
-import { handleMcp } from "../executions/mcp";
+import { handleMcp, handleSessionMcp } from "../executions/mcp";
 import { handlePanel } from "../panel/router";
 import type { PanelDeps, PanelServices } from "../panel/services";
 import { pickCurrentSocket } from "./socket-select";
@@ -335,6 +335,10 @@ export class HubDO extends DurableObject<Env> {
     if (mcpMatch !== null) {
       return handleMcp(this.hub, decodeSegment(mcpMatch[1]!), request);
     }
+    const sessionMcpMatch = /^\/agent-sessions\/([^/]+)\/mcp$/u.exec(path);
+    if (sessionMcpMatch !== null) {
+      return handleSessionMcp(this.hub, decodeSegment(sessionMcpMatch[1]!), request);
+    }
 
     // Panel (owns "/" redirect, "/panel" and "/panel/*"; null otherwise).
     const panelResponse = await handlePanel(request, this.panelDeps());
@@ -345,7 +349,10 @@ export class HubDO extends DurableObject<Env> {
 
   /** F2 gate: 503 hub_secrets_unconfigured for daemon + MCP paths when PEPPER/COMPLETION_SECRET is empty. */
   private secretsGateResponse(path: string): Response | null {
-    const gated = path.startsWith("/api/daemons/") || path.startsWith("/agent-executions/");
+    const gated =
+      path.startsWith("/api/daemons/") ||
+      path.startsWith("/agent-executions/") ||
+      path.startsWith("/agent-sessions/");
     if (!gated) return null;
     const pepper = this.env.PEPPER ?? "";
     const completionSecret = this.env.COMPLETION_SECRET ?? "";

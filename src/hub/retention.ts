@@ -72,6 +72,12 @@ export async function runRetention(ctx: HubContext): Promise<void> {
       runCutoff,
     );
 
+    ctx.sql.run(
+      "DELETE FROM agent_sessions WHERE updated_at < ? AND NOT EXISTS (" +
+        "SELECT 1 FROM executions WHERE executions.agent_session_id = agent_sessions.id " +
+        "AND executions.status IN ('pending', 'spawning', 'running'))",
+      runCutoff,
+    );
     ctx.sql.run("DELETE FROM delivery_checks WHERE checked_at < ?", deliveryCheckCutoff);
     ctx.sql.run("DELETE FROM enrollment_tokens WHERE expires_at <= ?", now);
 

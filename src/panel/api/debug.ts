@@ -26,6 +26,7 @@ export const DEBUG_NEVER_TABLES: ReadonlySet<string> = new Set([
   "rate_limits",
   "pending_setup",
   "pending_totp",
+  "agent_sessions",
   "enrollment_tokens",
   "pairing_keys",
   "token_leases",

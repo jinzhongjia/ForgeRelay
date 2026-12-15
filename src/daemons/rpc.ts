@@ -3,8 +3,14 @@ import { getDaemonRow } from "./enrollment";
 import { decryptLeaseToken, getLease } from "../executions/leases";
 import {
   buildExecutionCapabilityMcpServer,
+  buildSessionCapabilityMcpServer,
   deriveCompletionToken,
 } from "../executions/completion";
+import {
+  getAgentSessionById,
+  sessionActiveExecutionIds,
+  updateAgentSessionAgent,
+} from "../executions/sessions";
 import {
   failExecution,
   getExecution,
@@ -261,13 +267,29 @@ export async function sendCreateAgentRequest(
     typeof intent.agent === "object" && intent.agent !== null ? intent.agent : {};
   const provider = typeof agent["provider"] === "string" ? agent["provider"] : "";
   const token = await leaseTokenFor(ctx, executionId);
-  const completionToken = await deriveCompletionToken(ctx.secrets.completionSecret, executionId);
+  const session =
+    execution.agentSessionId === null
+      ? undefined
+      : getAgentSessionById(ctx, execution.agentSessionId);
   const mcpServers = {
-    hub: buildExecutionCapabilityMcpServer({
-      executionId,
-      completionToken,
-      publicBaseUrl: ctx.publicUrl,
-    }),
+    hub:
+      session === undefined
+        ? buildExecutionCapabilityMcpServer({
+            executionId,
+            completionToken: await deriveCompletionToken(
+              ctx.secrets.completionSecret,
+              executionId,
+            ),
+            publicBaseUrl: ctx.publicUrl,
+          })
+        : buildSessionCapabilityMcpServer({
+            sessionId: session.id,
+            capabilityToken: await deriveCompletionToken(
+              ctx.secrets.completionSecret,
+              `session:${session.id}`,
+            ),
+            publicBaseUrl: ctx.publicUrl,
+          }),
   };
   const config: Record<string, unknown> = {
     provider,
@@ -305,10 +327,11 @@ export async function sendCreateAgentRequest(
     env["GH_TOKEN"] = token;
     env["GITHUB_TOKEN"] = token;
   }
+  const createKey = session?.id ?? executionId;
   const message: Record<string, unknown> = {
     type: "create_agent_request",
     idempotencyKey:
-      options?.withoutToolPolicy === true ? `${executionId}:without-tool-policy` : executionId,
+      options?.withoutToolPolicy === true ? `${createKey}:without-tool-policy` : createKey,
     config,
     env,
   };
@@ -413,7 +436,11 @@ export function sendAgentPrompt(
       itemNumber = run.item_number;
     }
   }
-  const text = withHubToolInstructions(prompt, repo, itemNumber);
+  const sessionContext =
+    execution.agentSessionId === null
+      ? ""
+      : `Hub execution: ${executionId}\nUse this executionId for Hub tool calls for this request.\n\n`;
+  const text = sessionContext + withHubToolInstructions(prompt, repo, itemNumber);
   const requestId = sendRpc(
     ctx,
     execution.daemonId,
@@ -616,6 +643,36 @@ export async function continueWatch(ctx: HubContext, executionId: string): Promi
   const daemonId = execution.daemonId;
   const generation = generationFor(ctx, daemonId);
 
+  const phase = execution.launchIntent._watchPhase;
+  if (phase === "recovery_inspect" || phase === "recovery_restore") {
+    const recoveryInFlight = ctx.sql.one<{ request_id: string }>(
+      "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind IN ('workspace_recovery_inspect', 'workspace_recovery_restore') AND status = 'sent' LIMIT 1",
+      executionId,
+    );
+    if (recoveryInFlight !== undefined) return;
+    if (execution.workspaceId === null) {
+      await failExecution(ctx, execution.id, "workspace_restore_failed");
+      return;
+    }
+    if (phase === "recovery_inspect") {
+      sendRpc(
+        ctx,
+        daemonId,
+        "workspace_recovery_inspect",
+        { type: "workspace.recovery.inspect.request", workspaceId: execution.workspaceId },
+        executionId,
+      );
+    } else {
+      sendRpc(
+        ctx,
+        daemonId,
+        "workspace_recovery_restore",
+        { type: "workspace.recovery.restore.request", workspaceId: execution.workspaceId },
+        executionId,
+      );
+    }
+    return;
+  }
   if (execution.launchIntent._watchGen === generation) {
     await promptDecision(ctx, execution);
     return;
@@ -864,19 +921,44 @@ export async function resolveRpc(
     }
     const workspaceId = agent === null ? null : stringField(agent, "workspaceId");
     ctx.sql.run(
-      "UPDATE executions SET agent_id = ?, workspace_id = COALESCE(?, workspace_id), updated_at = ? WHERE id = ?",
+      "UPDATE executions SET agent_id = ?, workspace_id = COALESCE(?, workspace_id), agent_session_id = COALESCE(agent_session_id, ?), updated_at = ? WHERE id = ?",
       agentId,
       workspaceId,
+      pending.executionId,
       ctx.now(),
       pending.executionId,
     );
     const execution = getExecution(ctx, pending.executionId);
-    if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {
+    if (execution === undefined) return true;
+    if (execution.agentSessionId !== null) {
+      updateAgentSessionAgent(ctx, execution.agentSessionId, agentId, workspaceId);
+      // Other continuations that arrived while the first agent was being
+      // created share this agent and can now start their watch/delivery.
+      ctx.sql.run(
+        "UPDATE executions SET agent_id = COALESCE(agent_id, ?), workspace_id = COALESCE(workspace_id, ?), updated_at = ? " +
+          "WHERE agent_session_id = ? AND id != ? AND status IN ('pending', 'spawning', 'running')",
+        agentId,
+        workspaceId,
+        ctx.now(),
+        execution.agentSessionId,
+        execution.id,
+      );
+    }
+    if (!isTerminalExecutionStatus(execution.status)) {
       // F18: workspace title right after creation (failure ignored).
       sendWorkspaceTitle(ctx, execution);
       // F4: watch/subscribe BEFORE the prompt; the prompt is sent only
       // after the subscription RPCs are answered (completeWatchFetch).
-      await continueWatch(ctx, execution.id);
+      if (execution.agentSessionId !== null) {
+        for (const executionId of [
+          execution.id,
+          ...sessionActiveExecutionIds(ctx, execution.agentSessionId, execution.id),
+        ]) {
+          await continueWatch(ctx, executionId);
+        }
+      } else {
+        await continueWatch(ctx, execution.id);
+      }
     }
     return true;
   }
@@ -935,10 +1017,57 @@ export async function resolveRpc(
           status: stringField(agent, "status") ?? "",
         });
       }
+      const archived =
+        agent !== null &&
+        agent["archivedAt"] !== undefined &&
+        agent["archivedAt"] !== null;
+      if (archived) {
+        updateIntent(ctx, pending.executionId, { _watchPhase: "recovery_inspect" });
+        await continueWatch(ctx, pending.executionId);
+        return true;
+      }
     }
     if (pending.executionId !== null) {
       await completeWatchFetch(ctx, pending.executionId);
     }
+    return true;
+  }
+
+  if (pending.kind === "workspace_recovery_inspect") {
+    if (pending.executionId === null) return true;
+    const execution = getExecution(ctx, pending.executionId);
+    if (execution === undefined || isTerminalExecutionStatus(execution.status)) return true;
+    if (isRpcError || genericError !== null) {
+      await failExecution(ctx, execution.id, "workspace_recovery_failed");
+      return true;
+    }
+    const stateValue = payload["state"];
+    const state =
+      typeof stateValue === "object" && stateValue !== null && !Array.isArray(stateValue)
+        ? (stateValue as Record<string, unknown>)
+        : null;
+    const kind = state === null ? "" : stringField(state, "kind") ?? "";
+    const reason = state === null ? null : stringField(state, "reason");
+    if (kind === "recoverable") {
+      updateIntent(ctx, execution.id, { _watchPhase: "recovery_restore" });
+      await continueWatch(ctx, execution.id);
+    } else if (kind === "unavailable" && reason === "workspace_not_archived") {
+      await completeWatchFetch(ctx, execution.id);
+    } else {
+      await failExecution(ctx, execution.id, "workspace_recovery_failed");
+    }
+    return true;
+  }
+
+  if (pending.kind === "workspace_recovery_restore") {
+    if (pending.executionId === null) return true;
+    const execution = getExecution(ctx, pending.executionId);
+    if (execution === undefined || isTerminalExecutionStatus(execution.status)) return true;
+    if (isRpcError || genericError !== null || acceptedFalse) {
+      await failExecution(ctx, execution.id, "workspace_restore_failed");
+      return true;
+    }
+    await completeWatchFetch(ctx, execution.id);
     return true;
   }
 

@@ -4,6 +4,7 @@ import { nodeSql } from "../../test/sql-node";
 
 const EXPECTED_TABLES = [
   "accounts",
+  "agent_sessions",
   "api_keys",
   "audit_log",
   "config_revisions",
@@ -43,7 +44,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 5 (v2+v3+v4+v5)", () => {
+  it("migrate() is idempotent and records schema_version = 6 (v2..v6)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -52,7 +53,7 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("5");
+    expect(meta?.value).toBe("6");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -96,6 +97,15 @@ describe("schema", () => {
         "account_id", "secret_ciphertext", "expires_at", "created_at",
       ]),
     );
+    // v6: conversation continuity session table + execution link.
+    expect(columnsOf("agent_sessions")).toEqual(
+      expect.arrayContaining([
+        "id", "project_id", "continuation_key", "daemon_id", "agent_id",
+        "workspace_id", "compatibility", "capability_token_hash",
+        "created_at", "updated_at",
+      ]),
+    );
+    expect(columnsOf("executions")).toContain("agent_session_id");
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
     const pairingCols = sql

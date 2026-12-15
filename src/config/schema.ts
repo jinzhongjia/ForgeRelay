@@ -221,6 +221,25 @@ export const AgentSchema = z
 
 export type AgentConfig = z.infer<typeof AgentSchema>;
 
+// --- conversation continuity (upstream triggers/continuation.ts) ------------
+
+export const ContinuationSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("conversation") }).strict(),
+  z
+    .object({
+      mode: z.literal("key"),
+      key: z
+        .string()
+        .min(1)
+        .max(512)
+        .refine((value) => value.trim().length > 0, "Continuation key must not be blank"),
+    })
+    .strict(),
+  z.object({ mode: z.literal("new") }).strict(),
+]);
+
+export type ContinuationPolicy = z.infer<typeof ContinuationSchema>;
+
 // --- inputs (ported AuthoredInputSchema) -----------------------------------
 
 export const InputValueSchema = z.union([z.string(), z.number().finite(), z.boolean()]);
@@ -297,6 +316,7 @@ export const StepSchema = z
     idle_timeout: z.string().min(1),
     startup_timeout: z.string().min(1).optional(),
     agent: AgentSchema,
+    continuation: ContinuationSchema.optional(),
     title: z.string().min(1).optional(),
     prompt: z.array(PromptBlockSchema).min(1),
     env: z.record(z.string(), z.string()).optional(),

@@ -6,6 +6,7 @@ import {
 } from "../hub/comment-format";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
+import { sessionActiveExecutionIds, listSessionExecutions } from "./sessions";
 
 // Execution lifecycle (plan §5/§7, design §2.3). Ported from upstream
 // `.reference/hub/src/daemons/lifecycle.ts` handleAgentStatus /
@@ -58,6 +59,7 @@ export interface ExecutionRecord {
   status: ExecutionStatus;
   agentId: string | null;
   workspaceId: string | null;
+  agentSessionId: string | null;
   launchIntent: LaunchIntent;
   launchIntentText: string;
   completionTokenHash: string;
@@ -78,6 +80,7 @@ interface ExecutionRow {
   status: string;
   agent_id: string | null;
   workspace_id: string | null;
+  agent_session_id: string | null;
   launch_intent: string;
   completion_token_hash: string;
   startup_deadline_at: number | null;
@@ -90,7 +93,7 @@ interface ExecutionRow {
 }
 
 const EXECUTION_COLUMNS =
-  "id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, " +
+  "id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, agent_session_id, launch_intent, " +
   "completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at";
 
 export function parseLaunchIntent(text: string): LaunchIntent {
@@ -114,6 +117,7 @@ export function rowToExecution(row: ExecutionRow): ExecutionRecord {
     status: row.status as ExecutionStatus,
     agentId: row.agent_id,
     workspaceId: row.workspace_id,
+    agentSessionId: row.agent_session_id,
     launchIntent: parseLaunchIntent(row.launch_intent),
     launchIntentText: row.launch_intent,
     completionTokenHash: row.completion_token_hash,
@@ -151,6 +155,25 @@ export function getExecutionByAgentId(
     agentId,
   );
   return scoped === undefined ? undefined : rowToExecution(scoped);
+}
+
+/**
+ * Active executions attached to one daemon agent. With conversation
+ * continuity several executions (turns) can steer the same agent, so an
+ * agent_update/stream must reach every live one.
+ */
+export function listLiveExecutionsByAgentId(
+  ctx: HubContext,
+  daemonId: string,
+  agentId: string,
+): ExecutionRecord[] {
+  const rows = ctx.sql.all<ExecutionRow>(
+    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE daemon_id = ? AND agent_id = ? ` +
+      "AND status IN ('pending', 'spawning', 'running') ORDER BY created_at ASC, id ASC",
+    daemonId,
+    agentId,
+  );
+  return rows.map(rowToExecution);
 }
 
 export function isTerminalExecutionStatus(status: string): boolean {
@@ -496,7 +519,19 @@ async function finalizeExecution(
   const runFinal = !outcome.nextStepExists;
 
   // Release the GitHub token lease (revocation proceeds in runTimers).
-  releaseLease(ctx, executionId);
+  // A continued agent shares the creation execution's scoped token while
+  // other turns on the same session are still active, so keep the lease
+  // until the last active execution in the session finishes.
+  if (execution.agentSessionId !== null) {
+    const remaining = sessionActiveExecutionIds(ctx, execution.agentSessionId);
+    if (remaining.length === 0) {
+      for (const row of listSessionExecutions(ctx, execution.agentSessionId)) {
+        releaseLease(ctx, row.id);
+      }
+    }
+  } else {
+    releaseLease(ctx, executionId);
+  }
 
   if (runFinal && !outcome.runAlreadyTerminal) {
     const body =

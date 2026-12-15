@@ -98,8 +98,9 @@ const EXPECTED: Record<string, TableSpec> = {
   executions: {
     columns: [
       "id", "run_id", "step_run_id", "daemon_id", "status", "agent_id", "workspace_id",
-      "launch_intent", "completion_token_hash", "startup_deadline_at", "idle_deadline_at",
-      "hard_deadline_at", "summary", "error", "created_at", "updated_at",
+      "launch_intent", "completion_token_hash", "startup_deadline_at",
+      "idle_deadline_at", "hard_deadline_at", "summary", "error", "created_at", "updated_at",
+      "agent_session_id",
     ],
     api: [
       "id", "daemon_id", "status", "agent_id", "workspace_id", "startup_deadline_at",
@@ -205,6 +206,15 @@ const EXPECTED: Record<string, TableSpec> = {
   },
   pending_totp: {
     columns: ["account_id", "secret_ciphertext", "expires_at", "created_at"],
+    api: [],
+    debug: [],
+  },
+  agent_sessions: {
+    columns: [
+      "id", "project_id", "continuation_key", "daemon_id", "agent_id",
+      "workspace_id", "compatibility", "capability_token_hash",
+      "created_at", "updated_at",
+    ],
     api: [],
     debug: [],
   },
@@ -332,6 +342,14 @@ async function seedCanaries(ctx: TestContext): Promise<{
   ins(ctx, "rate_limits", { key: C("rate_limits", "key"), window_start: N("rate_limits", "window_start"), count: N("rate_limits", "count") });
   ins(ctx, "pending_setup", { id: C("pending_setup", "id"), password_hash: C("pending_setup", "password_hash"), totp_secret_ciphertext: C("pending_setup", "totp_secret_ciphertext"), expires_at: N("pending_setup", "expires_at"), created_at: N("pending_setup", "created_at") });
   ins(ctx, "pending_totp", { account_id: C("pending_totp", "account_id"), secret_ciphertext: C("pending_totp", "secret_ciphertext"), expires_at: N("pending_totp", "expires_at"), created_at: N("pending_totp", "created_at") });
+  ins(ctx, "agent_sessions", {
+    id: C("agent_sessions", "id"), project_id: C("agent_sessions", "project_id"),
+    continuation_key: C("agent_sessions", "continuation_key"), daemon_id: C("agent_sessions", "daemon_id"),
+    agent_id: C("agent_sessions", "agent_id"), workspace_id: C("agent_sessions", "workspace_id"),
+    compatibility: C("agent_sessions", "compatibility"),
+    capability_token_hash: C("agent_sessions", "capability_token_hash"),
+    created_at: N("agent_sessions", "created_at"), updated_at: N("agent_sessions", "updated_at"),
+  });
 
   // meta: allowlisted key carries the value canary; a secret key must never export.
   ctx.sql.run("UPDATE meta SET value = ? WHERE key = 'schema_version'", C("meta", "value"));
@@ -394,6 +412,7 @@ async function seedCanaries(ctx: TestContext): Promise<{
     id: C("executions", "id"), run_id: C("trigger_runs", "id"), step_run_id: C("step_runs", "id"),
     daemon_id: C("daemons", "id"), status: "running", agent_id: C("executions", "agent_id"),
     workspace_id: C("executions", "workspace_id"),
+    agent_session_id: C("executions", "agent_session_id"),
     launch_intent: JSON.stringify({ agent: C("executions", "launch_intent"), env: { TOKEN: launchEnvCanary } }),
     completion_token_hash: C("executions", "completion_token_hash"),
     startup_deadline_at: N("executions", "startup_deadline_at"), idle_deadline_at: N("executions", "idle_deadline_at"),

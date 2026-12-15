@@ -69,5 +69,21 @@ export function buildExecutionCapabilityMcpServer(input: {
   };
 }
 
+/** MCP server config for a conversation-continuity session endpoint. */
+export function buildSessionCapabilityMcpServer(input: {
+  sessionId: string;
+  capabilityToken: string;
+  publicBaseUrl: string;
+}): ExecutionMcpServerConfig {
+  const base = input.publicBaseUrl.endsWith("/")
+    ? input.publicBaseUrl.slice(0, -1)
+    : input.publicBaseUrl;
+  return {
+    type: "http",
+    url: `${base}/agent-sessions/${encodeURIComponent(input.sessionId)}/mcp`,
+    headers: { Authorization: `Bearer ${input.capabilityToken}` },
+  };
+}
+
 /** Alias matching the shape named in implementation plan §5. */
 export const buildMcpServerConfig = buildExecutionCapabilityMcpServer;
