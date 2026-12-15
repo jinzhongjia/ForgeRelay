@@ -1,0 +1,94 @@
+(* =====================================================================
+ * apikey.pv — API key authentication + scope (L3)
+ * Code/design: docs/auth-plan.md §3, §5 (API keys: `frk_` + 32 random
+ * bytes, stored as HMAC(pepper, key) with a scope enum initially only
+ * `debug:read`; accepted ONLY as Bearer on GET /panel/api/debug/*;
+ * never panel API, never mutations, never create keys). The auth code
+ * implementing this is being rewritten by A1 in parallel; this model
+ * follows docs/auth-plan.md as the authoritative design.
+ *
+ * Protocol (modelled):
+ *   Hub stores (HMAC(pepper, apiKey), scope) per key.
+ *   Debug read:  presented key with hash match => authorized read.
+ *   Mutation:    presented key authorizes only if scope permits
+ *                mutation (scopeMutate); the modelled key carries
+ *                scopeDebugRead, so the check fails closed.
+ *
+ * Abstractions / trust assumptions (explicit):
+ *   - HMAC: free one-way function. apiKey and pepper are private names.
+ *   - Honest key holder (script/debug client) talks to Hub on a private
+ *     channel (HTTPS); attacker talks to the same Hub handlers on the
+ *     public channel c (its own connections) and may present any key
+ *     material it can construct — without the key or pepper it can
+ *     construct none that matches.
+ *   - Expiry / revocation / prefix display are Hub state logic (L2/L4);
+ *     the crypto claim here is authentication + scope non-escalation.
+ *   - Deliberately NOT modelled as leaked in this file: the plaintext
+ *     key (holder-only). The leaked-key threat is the sanity variant,
+ *     where scope is the only remaining barrier — and must hold alone.
+ *
+ * Queries:
+ *   Q1 holder-only authentication: debug read authorized for hash h
+ *      only if the honest holder presented the key for h.
+ *   Q2 scope: mutationViaKey never happens for this key
+ *      (mutationViaKey(h) ==> neverHappens(h), an event that is never
+ *      emitted — true iff mutationViaKey is unreachable).
+ *   Q3/Q4 secrecy: attacker never learns apiKey or pepper.
+ * ===================================================================== *)
+
+free c: channel.
+free pepper: bitstring [private].
+free apiKey: bitstring [private].
+free error: bitstring.
+free debugReq: bitstring.
+free debugData: bitstring.
+free mutateReq: bitstring.
+free mutOk: bitstring.
+free scopeDebugRead: bitstring.
+free scopeMutate: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+
+table apiKeys(bitstring, bitstring).
+
+event keyPresentedByHolder(bitstring).
+event debugAuthorized(bitstring).
+event mutationViaKey(bitstring).
+event neverHappens(bitstring).
+
+query h:bitstring; event(debugAuthorized(h)) ==> event(keyPresentedByHolder(h)).
+query h:bitstring; event(mutationViaKey(h)) ==> event(neverHappens(h)).
+query attacker(apiKey).
+query attacker(pepper).
+
+let HubDebug(ch:channel) =
+  in(ch, (=debugReq, key:bitstring));
+  get apiKeys(hv:bitstring, scope:bitstring) in
+  if hv = hmac(pepper, key) then
+    (event debugAuthorized(hv); out(ch, debugData))
+  else out(ch, error)
+  else out(ch, error).
+
+let HubMutate(ch:channel) =
+  in(ch, (=mutateReq, key:bitstring));
+  get apiKeys(hv:bitstring, scope:bitstring) in
+  if hv = hmac(pepper, key) then
+    if scope = scopeMutate then
+      (event mutationViaKey(hv); out(ch, mutOk))
+    else out(ch, error)
+  else out(ch, error)
+  else out(ch, error).
+
+let Holder(ch:channel) =
+  event keyPresentedByHolder(hmac(pepper, apiKey));
+  out(ch, (debugReq, apiKey));
+  in(ch, resp:bitstring).
+
+process
+  new sec: channel;
+  insert apiKeys(hmac(pepper, apiKey), scopeDebugRead);
+  (
+    (!HubDebug(sec)) | (!HubDebug(c)) | (!HubMutate(sec)) | (!HubMutate(c))
+    |
+    Holder(sec)
+  )

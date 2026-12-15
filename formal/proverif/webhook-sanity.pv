@@ -1,0 +1,37 @@
+(* =====================================================================
+ * webhook-sanity.pv — NON-VACUITY / sanity variant of webhook.pv
+ *
+ * Identical to webhook.pv except the webhook secret is LEAKED to the
+ * attacker (out(c, webhookSecret)), modelling a compromised GitHub
+ * webhook secret. Expected results (checked by scripts/formal/proverif.sh):
+ *   - authenticity correspondence is FALSE (attacker forges payloads)
+ *   - secrecy of webhookSecret is FALSE
+ * If both were true, webhook.pv would be vacuous.
+ * ===================================================================== *)
+
+free c: channel.
+free webhookSecret: bitstring [private].
+free duplicateAck: bitstring.
+free acceptedAck: bitstring.
+
+fun mac(bitstring, bitstring): bitstring.
+
+table deliveries(bitstring).
+
+event sent(bitstring).
+event accepted(bitstring).
+
+query x:bitstring; event(accepted(x)) ==> event(sent(x)).
+query attacker(webhookSecret).
+
+process
+  (!new p:bitstring; event sent(p); out(c, (p, mac(webhookSecret, p))))
+  |
+  (!in(c, (p:bitstring, s:bitstring));
+   if s = mac(webhookSecret, p) then
+     get deliveries(p) in out(c, duplicateAck)
+     else (insert deliveries(p); event accepted(p); out(c, acceptedAck))
+   else out(c, duplicateAck))
+  |
+  (* SANITY BREAK: secret compromised *)
+  out(c, webhookSecret)

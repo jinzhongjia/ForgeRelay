@@ -1,0 +1,130 @@
+(* =====================================================================
+ * daemon.pv — daemon enrollment + bearer authentication (L3)
+ * Code: src/daemons/enrollment.ts (createPairingKey,
+ *   handleIssueEnrollmentToken, handleEnroll, authenticateDaemonById /
+ *   matchesStoredVerifier), design §4.2.
+ *
+ * Protocol (modelled):
+ *   Panel issues one-time pairing key; daemon exchanges it for a
+ *   one-time enrollment token (pairing-key -> enrollment-token step is
+ *   collapsed: panelChan delivers the enrollment token directly to the
+ *   daemon; both tokens have identical verifier mechanics, and the
+ *   pairing exchange adds no new crypto claim).
+ *   Daemon enrolls:  Bearer enrollmentToken,
+ *     body.credentialVerifier = base64url(sha256(daemonCredential))
+ *     (upstream contract: the daemon submits only this verifier, never
+ *     the credential itself).
+ *   Hub stores:  credential_verifier = HMAC(pepper, submittedVerifier)
+ *   Later bearer auth (PATCH/DELETE/WS upgrade, src/daemons/session.ts
+ *   headers): Hub recomputes HMAC(pepper, b64url(sha256(bearer))) and
+ *   compares to the stored value. Presenting the submitted verifier
+ *   itself therefore does NOT authenticate (its preimage is needed).
+ *
+ * Leaks modelled in this file (both on public channel c):
+ *   - transcript leak: submittedVerifier = b64(sha256(credential))
+ *     (attacker observes the enrollment exchange's verifier value —
+ *     security must not rely on its secrecy)
+ *   - DB leak: stored = HMAC(pepper, submittedVerifier)
+ *     (read-only DO export; pepper itself is NOT leaked)
+ *
+ * Abstractions / trust assumptions (explicit):
+ *   - HMAC-SHA256 / SHA-256 / base64url: free one-way / injective
+ *     encoding functions. b64 is modelled as a separate injective
+ *     function so b64(sha256(x)) != sha256(b64(sha256(x))) etc.
+ *   - Panel -> daemon token delivery and daemon -> Hub enrollment /
+ *     bearer requests travel on private channels (a `new` channel never
+ *     output to c): this is the HTTPS assumption (TLS to the Worker is
+ *     confidential + server-authentic; Cloudflare TLS termination is a
+ *     trust assumption). The attacker gets its own public channel c to
+ *     the same Hub handlers (its own TLS connections, whose contents it
+ *     knows by construction) — it can try enrollment and bearer auth
+ *     with anything it knows (leaked verifier / stored value).
+ *   - Public-URL origin guard, slug/machine conflicts, permission
+ *     intersection, expiry and one-time consumption of tokens are
+ *     state/policy logic outside the crypto claims here (expiry and
+ *     one-time use are covered by L2/L4; token secrecy is proved here,
+ *     which is what makes the one-time token unforgeable).
+ *   - Revoked-daemon rejection: modelled implicitly — only enrolled
+ *     (active) rows authenticate; revocation is a Hub state transition
+ *     covered by L2.
+ *
+ * Queries:
+ *   Q1 authentication: Hub accepts a bearer for verifier x only if the
+ *      honest daemon itself presented the credential for x
+ *      (daemonSentBearer). With both leaks published, a party without
+ *      the credential cannot authenticate as the daemon.
+ *   Q2 secrecy: attacker never learns daemonCredential.
+ *   Q3 secrecy: attacker never learns pepper (DB leak alone insufficient).
+ * ===================================================================== *)
+
+free c: channel.
+free pepper: bitstring [private].
+free daemonCredential: bitstring [private].
+free enrollmentToken: bitstring [private].
+free daemonId: bitstring.
+free error: bitstring.
+free enrollReq: bitstring.
+free enrolledOk: bitstring.
+free authReq: bitstring.
+free authOk: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+fun sha256(bitstring): bitstring.
+fun b64(bitstring): bitstring.
+
+table enrollTokens(bitstring).
+table daemons(bitstring, bitstring).
+
+event enrolled(bitstring).
+event daemonAuth(bitstring).
+event daemonSentBearer(bitstring).
+
+query x:bitstring; event(daemonAuth(x)) ==> event(daemonSentBearer(x)).
+query attacker(daemonCredential).
+query attacker(pepper).
+
+let HubEnroll(ch:channel) =
+  in(ch, (=enrollReq, tok:bitstring, subV:bitstring));
+  get enrollTokens(hv:bitstring) in
+  if hv = hmac(pepper, tok) then
+    (insert daemons(subV, hmac(pepper, subV));
+     event enrolled(subV);
+     out(ch, (enrolledOk, daemonId)))
+  else out(ch, error)
+  else out(ch, error).
+
+let HubAuth(ch:channel) =
+  in(ch, (=authReq, bearer:bitstring));
+  get daemons(subV:bitstring, stored:bitstring) in
+  if hmac(pepper, b64(sha256(bearer))) = stored then
+    (event daemonAuth(subV); out(ch, authOk))
+  else out(ch, error)
+  else out(ch, error).
+
+let DaemonApp(dch:channel, pch:channel) =
+  in(pch, tok:bitstring);
+  out(dch, (enrollReq, tok, b64(sha256(daemonCredential))));
+  in(dch, (=enrolledOk, did:bitstring));
+  event daemonSentBearer(b64(sha256(daemonCredential)));
+  out(dch, (authReq, daemonCredential));
+  in(dch, resp:bitstring).
+
+process
+  new sec: channel;
+  new panelChan: channel;
+  insert enrollTokens(hmac(pepper, enrollmentToken));
+  (
+    (!HubEnroll(sec)) | (!HubEnroll(c))
+    |
+    (!HubAuth(sec)) | (!HubAuth(c))
+    |
+    DaemonApp(sec, panelChan)
+    |
+    out(panelChan, enrollmentToken)
+    |
+    (* transcript leak: submitted verifier *)
+    out(c, b64(sha256(daemonCredential)))
+    |
+    (* DB leak: stored verifier only, no pepper *)
+    out(c, hmac(pepper, b64(sha256(daemonCredential))))
+  )

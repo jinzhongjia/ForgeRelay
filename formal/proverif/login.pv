@@ -1,0 +1,317 @@
+(* =====================================================================
+ * login.pv — password -> MFA challenge -> TOTP -> session (L3)
+ * Design: docs/auth-plan.md §3-§5 (authoritative; implementation being
+ * rewritten by A1 in parallel — this model follows the design doc).
+ * Code being replaced modelled here: password verified against
+ * PBKDF2-SHA256 + pepper-HMAC verifier; success creates an MFA
+ * challenge (cookie); TOTP (RFC 6238) verified with used-counter
+ * replay rejection (totp_last_counter); success creates a session
+ * with a FRESH session id (fixation resistance).
+ *
+ * Two scenarios in one file (same secrets/channels discipline):
+ *
+ * Scenario A (unbounded, replicated Hub listeners + tables):
+ *   Hub login/MFA handlers replicated on the honest HTTPS channel secA
+ *   and on public c (attacker-initiated connections). Tables:
+ *   pwVerif (PBKDF2 verifier), challenges, usedCounters, sessions.
+ *   Proves: both-factors-same-challenge correspondence (session
+ *   requires passwordOk AND totpAccepted for the SAME challenge),
+ *   fixation resistance (every issued sid is Hub-generated fresh),
+ *   totpSecret secrecy. The password is modelled as PUBLIC (stolen
+ *   password worst case): attacker can pass factor 1 and obtain a
+ *   challenge, but cannot obtain a session — see queries.
+ *   NOTE: event-before-insert ordering in HubLogin is load-bearing
+ *   (challenge row insertion and passwordOk event are one atomic
+ *   transaction in the DO; modelling event first makes the
+ *   correspondence provable — see FINDINGS L3-2).
+ *
+ * Scenario B (bounded, sequential Hub): honest login+MFA, then
+ *   attacker login (stolen password) + replay of the captured TOTP
+ *   code, against a single sequential Hub thread with last-counter
+ *   state threaded through steps. Proves replay rejection
+ *   injectively (totpAcceptedB per counter <= codeGeneratedB).
+ *   Bounded model: exactly one honest login and one replay attempt;
+ *   the used-counter state is a value (last accepted counter) rather
+ *   than the usedCounters table, because ProVerif's negative table
+ *   test (get-else) is over-approximated under parallel handler copies
+ *   and the injective replay query is unprovable in scenario A's
+ *   encoding (see FINDINGS L3-2). In the real code the check is
+ *   `counter > totp_last_counter` inside the HubDO (serialized) —
+ *   equivalent to scenario B's sequential state.
+ *
+ * Capture device: honest user processes publish their USED TOTP code
+ * on c after successful MFA. This models worst-case code capture
+ * (phishing relay / logs): security must then rely on counter replay
+ * rejection, not code secrecy after use.
+ *
+ * Abstractions / trust assumptions (explicit):
+ *   - PBKDF2(+pepper HMAC): one-way function pbkdf2/1 (any password
+ *     verifier one-wayness suffices for these properties; brute-force
+ *     resistance/iteration counts are out of DY scope — see README).
+ *     The pepper-HMAC layer is folded into pbkdf2/1: verifier stored
+ *     is pbkdf2(password); DB leak of the verifier alone yields no
+ *     password preimage in DY. (Pepper secrecy for stored verifiers is
+ *     modelled explicitly in daemon.pv/apikey.pv.)
+ *   - TOTP: code = totpCode(totpSecret, counter), a MAC; counter is
+ *     sent alongside the code in the model (in reality derived from
+ *     time window ±1 step; sending it explicitly models the window
+ *     search). 6-digit truncation is ignored (DY attacker advantage:
+ *     full MAC value modelled — stronger attacker).
+ *   - HTTPS: honest browser <-> Hub on private channels secA/secB
+ *     (new channels never output to c) = TLS confidentiality +
+ *     server authentication (Cloudflare TLS termination trusted).
+ *     Attacker reaches the same handlers on c with its own sessions.
+ *     Cookies (challenge/session) are the chal/sid values themselves
+ *     carried on those channels; HttpOnly/SameSite/__Host- flags are
+ *     browser-enforcement properties outside DY scope (L4 tests).
+ *   - Rate limits / lockout / recovery codes / expiry: state logic
+ *     outside these crypto queries (L2 Auth.tla + L4). One honest
+ *     user, one counter value (counter1) — replay of that counter is
+ *     the tested attack.
+ *   - Session fixation: Hub always `new`s the sid and ignores any
+ *     client-proposed id (attacker-chosen const never used); proved
+ *     via hubGeneratedSid linkage.
+ *
+ * Queries (scenario A): passwordOk+totpAccepted same-challenge
+ *   before sessionCreated (x2); injective sessionIssued =>
+ *   hubGeneratedSid (fixation); attacker(totpSecret) secrecy.
+ * Queries (scenario B): injective totpAcceptedB => codeGeneratedB
+ *   (replay); sessionCreatedB => passwordOkB / totpAcceptedB.
+ * ===================================================================== *)
+
+free c: channel.
+free password: bitstring.
+free totpSecret: bitstring [private].
+free counter1: bitstring.
+free zero: bitstring.
+free error: bitstring.
+free errorD: bitstring.
+free login: bitstring.
+free challenge: bitstring.
+free challengeB: bitstring.
+free mfa: bitstring.
+free session: bitstring.
+free sessionB: bitstring.
+
+fun pbkdf2(bitstring): bitstring.
+fun totpCode(bitstring, bitstring): bitstring.
+
+table pwVerif(bitstring).
+table challenges(bitstring).
+table usedCounters(bitstring).
+table sessions(bitstring).
+table sessionsB(bitstring).
+
+event passwordOk(bitstring).
+event totpAccepted(bitstring, bitstring).
+event sessionCreated(bitstring, bitstring).
+event sessionIssued(bitstring).
+event hubGeneratedSid(bitstring).
+event codeGenerated(bitstring).
+event passwordOkB(bitstring).
+event totpAcceptedB(bitstring, bitstring).
+event sessionCreatedB(bitstring, bitstring).
+event sessionIssuedB(bitstring).
+event hubGenSidB(bitstring).
+event codeGeneratedB(bitstring).
+
+query chal,sid:bitstring; event(sessionCreated(chal,sid)) ==> event(passwordOk(chal)).
+query chal,sid,counter:bitstring; event(sessionCreated(chal,sid)) ==> event(totpAccepted(chal,counter)).
+query sid:bitstring; inj-event(sessionIssued(sid)) ==> inj-event(hubGeneratedSid(sid)).
+query chal,counter:bitstring; inj-event(totpAcceptedB(chal,counter)) ==> inj-event(codeGeneratedB(counter)).
+query chal,sid:bitstring; event(sessionCreatedB(chal,sid)) ==> event(passwordOkB(chal)).
+query chal,sid,counter:bitstring; event(sessionCreatedB(chal,sid)) ==> event(totpAcceptedB(chal,counter)).
+query attacker(totpSecret).
+
+let HubLogin(ch:channel) =
+  in(ch, (=login, pw:bitstring));
+  get pwVerif(v:bitstring) in
+  if pbkdf2(pw) = v then
+    (new chal:bitstring; event passwordOk(chal); insert challenges(chal); out(ch, (challenge, chal)))
+  else out(ch, error)
+  else out(ch, error).
+
+let HubMfa(ch:channel) =
+  in(ch, (=mfa, chal:bitstring, code:bitstring, counter:bitstring));
+  get challenges(chal) in
+  if code = totpCode(totpSecret, counter) then
+    get usedCounters(counter) in out(ch, error)
+    else (insert usedCounters(counter); event totpAccepted(chal, counter);
+          new sid:bitstring; event hubGeneratedSid(sid); event sessionCreated(chal, sid); event sessionIssued(sid);
+          insert sessions(sid); out(ch, (session, sid)))
+  else out(ch, error)
+  else out(ch, error).
+
+let UserA(u:channel) =
+  out(u, (login, password));
+  in(u, (=challenge, chal:bitstring));
+  event codeGenerated(counter1);
+  out(u, (mfa, chal, totpCode(totpSecret, counter1), counter1));
+  in(u, (=session, sid:bitstring));
+  out(c, totpCode(totpSecret, counter1)).
+
+let UserB(u:channel) =
+  out(u, (login, password));
+  in(u, (=challengeB, chal:bitstring));
+  event codeGeneratedB(counter1);
+  out(u, (mfa, chal, totpCode(totpSecret, counter1), counter1));
+  in(u, (=sessionB, sid:bitstring));
+  out(c, totpCode(totpSecret, counter1)).
+
+process
+  new secA: channel;
+  new secB: channel;
+  insert pwVerif(pbkdf2(password));
+  (
+    UserA(secA)
+    |
+    (!HubLogin(secA)) | (!HubLogin(c)) | (!HubMfa(secA)) | (!HubMfa(c))
+    |
+    UserB(secB)
+    |
+    in(secB,(=login,pwA:bitstring));
+  if pbkdf2(pwA) = pbkdf2(password) then
+    (new chalA:bitstring; event passwordOkB(chalA); out(secB,(challengeB,chalA));
+     in(secB,(=mfa,chal2:bitstring,code2:bitstring,counter2:bitstring));
+      if chal2 = chalA then
+        if code2 = totpCode(totpSecret,counter2) then
+          if counter2 = zero then (out(secB,errorD); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD)))
+          else (event totpAcceptedB(chal2,counter2); new sid2:bitstring; event hubGenSidB(sid2); event sessionCreatedB(chal2,sid2); event sessionIssuedB(sid2); insert sessionsB(sid2); out(secB,(sessionB,sid2)); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = counter2 then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = counter2 then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD)))
+        else (out(secB,errorD); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD)))
+      else (out(secB,errorD); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))))
+  else (out(secB,errorD); in(secB,(=mfa,chal2:bitstring,code2:bitstring,counter2:bitstring));
+      if chal2 = zero then
+        if code2 = totpCode(totpSecret,counter2) then
+          if counter2 = zero then (out(secB,errorD); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD)))
+          else (event totpAcceptedB(chal2,counter2); new sid2:bitstring; event hubGenSidB(sid2); event sessionCreatedB(chal2,sid2); event sessionIssuedB(sid2); insert sessionsB(sid2); out(secB,(sessionB,sid2)); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = counter2 then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = counter2 then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD)))
+        else (out(secB,errorD); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD)))
+      else (out(secB,errorD); in(c,(=login,pwC:bitstring));
+    if pbkdf2(pwC) = pbkdf2(password) then
+      (new chalC:bitstring; event passwordOkB(chalC); out(c,(challengeB,chalC));
+       in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = chalC then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))
+    else (out(c,errorD); in(c,(=mfa,chalD:bitstring,codeD:bitstring,counterD:bitstring));
+      if chalD = zero then
+        if codeD = totpCode(totpSecret,counterD) then
+          if counterD = zero then out(c,errorD)
+          else (event totpAcceptedB(chalD,counterD); new sidD:bitstring; event hubGenSidB(sidD); event sessionCreatedB(chalD,sidD); event sessionIssuedB(sidD); insert sessionsB(sidD); out(c,(sessionB,sidD)))
+        else out(c,errorD)
+      else out(c,errorD))))
+  )

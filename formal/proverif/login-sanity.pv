@@ -1,0 +1,77 @@
+(* =====================================================================
+ * login-sanity.pv — NON-VACUITY / sanity variant of login.pv (scenario A)
+ *
+ * Scenario A of login.pv with the used-counter replay check REMOVED
+ * from HubMfa (valid TOTP code always accepted; no usedCounters
+ * tracking). The attacker, having captured the used code (capture
+ * device in UserA), replays it under its own challenge.
+ *
+ * Expected results (checked by scripts/formal/proverif.sh):
+ *   - replay injective query is FALSE (two totpAccepted for counter1,
+ *     only one codeGenerated)
+ *   - both-factors same-challenge query remains TRUE (the break is
+ *     specifically replay, showing the sanity target is not vacuous)
+ * ===================================================================== *)
+
+free c: channel.
+free password: bitstring.
+free totpSecret: bitstring [private].
+free counter1: bitstring.
+free error: bitstring.
+free login: bitstring.
+free challenge: bitstring.
+free mfa: bitstring.
+free session: bitstring.
+
+fun pbkdf2(bitstring): bitstring.
+fun totpCode(bitstring, bitstring): bitstring.
+
+table pwVerif(bitstring).
+table challenges(bitstring).
+table sessions(bitstring).
+
+event passwordOk(bitstring).
+event totpAccepted(bitstring, bitstring).
+event sessionCreated(bitstring, bitstring).
+event sessionIssued(bitstring).
+event hubGeneratedSid(bitstring).
+event codeGenerated(bitstring).
+
+query chal,counter:bitstring; inj-event(totpAccepted(chal,counter)) ==> inj-event(codeGenerated(counter)).
+query chal,sid,counter:bitstring; event(sessionCreated(chal,sid)) ==> event(totpAccepted(chal,counter)).
+
+let HubLogin(ch:channel) =
+  in(ch, (=login, pw:bitstring));
+  get pwVerif(v:bitstring) in
+  if pbkdf2(pw) = v then
+    (new chal:bitstring; event passwordOk(chal); insert challenges(chal); out(ch, (challenge, chal)))
+  else out(ch, error)
+  else out(ch, error).
+
+(* SANITY BREAK: no used-counter check — captured codes replay freely. *)
+let HubMfa(ch:channel) =
+  in(ch, (=mfa, chal:bitstring, code:bitstring, counter:bitstring));
+  get challenges(chal) in
+  if code = totpCode(totpSecret, counter) then
+    (event totpAccepted(chal, counter);
+     new sid:bitstring; event hubGeneratedSid(sid); event sessionCreated(chal, sid); event sessionIssued(sid);
+     insert sessions(sid); out(ch, (session, sid)))
+  else out(ch, error)
+  else out(ch, error).
+
+let UserA(u:channel) =
+  out(u, (login, password));
+  in(u, (=challenge, chal:bitstring));
+  event codeGenerated(counter1);
+  out(u, (mfa, chal, totpCode(totpSecret, counter1), counter1));
+  in(u, (=session, sid:bitstring));
+  out(c, totpCode(totpSecret, counter1)).
+
+process
+  new secA: channel;
+  insert pwVerif(pbkdf2(password));
+  (
+    UserA(secA)
+    |
+    (!HubLogin(secA)) | (!HubLogin(c)) | (!HubMfa(secA)) | (!HubMfa(c))
+  )

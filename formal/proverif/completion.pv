@@ -1,0 +1,83 @@
+(* =====================================================================
+ * completion.pv — execution completion token binding (L3)
+ * Code: src/executions/completion.ts (deriveCompletionToken =
+ *   HMAC-SHA256(completionSecret, executionId); only sha256(token)
+ *   stored), src/executions/mcp.ts (Bearer token on
+ *   /agent-executions/{id}/mcp, verified against the stored hash for
+ *   that execution), design §4.2.
+ *
+ * Protocol (modelled):
+ *   token(exec) = HMAC(completionSecret, exec)   [per-execution derivation]
+ *   Hub stores sha256(token(exec)) per execution (table completions).
+ *   Agent finishes exec by presenting Bearer token(exec) to the MCP
+ *   endpoint; Hub accepts iff sha256(presented) equals the stored hash
+ *   FOR THAT exec.
+ *
+ * Scenario: the token for execution A is stolen (published on c) —
+ * capability tokens are bearer tokens by design, so presenting token A
+ * to finish A is legitimate use. The security claim is binding:
+ * token A must not finish execution B.
+ *
+ * Abstractions / trust assumptions (explicit):
+ *   - HMAC / SHA-256: free one-way functions (Dolev-Yao).
+ *   - completionSecret is a private name (Hub-only secret); tokens are
+ *     derived, never stored in plaintext anywhere in the model (hash
+ *     stored, as in code). Token A leak is explicit (out(c, tokenA)).
+ *   - Agent -> Hub finish requests travel on a private channel (HTTPS
+ *     to the Worker; the MCP server config carries the bearer token
+ *     over TLS). Attacker uses public channel c to the same endpoint.
+ *   - Execution ids are public consts (lookup keys, not secrets).
+ *
+ * Queries:
+ *   Q1 binding: Hub finishes execution B only if the honest agent B
+ *      presented a finish for B (i.e. someone presented token(B);
+ *      only agent B holds it). Stolen token(A) cannot produce this.
+ *   Q2 secrecy: attacker never learns completionSecret.
+ * ===================================================================== *)
+
+free c: channel.
+free completionSecret: bitstring [private].
+free execA: bitstring.
+free execB: bitstring.
+free error: bitstring.
+free finishReq: bitstring.
+free finishedOk: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+fun sha256(bitstring): bitstring.
+
+table completions(bitstring, bitstring).
+
+event agentPresented(bitstring).
+event finished(bitstring).
+
+query event(finished(execB)) ==> event(agentPresented(execB)).
+query attacker(completionSecret).
+
+let HubFinish(ch:channel) =
+  in(ch, (=finishReq, exec:bitstring, tok:bitstring));
+  get completions(exec, hash:bitstring) in
+  if sha256(tok) = hash then
+    (event finished(exec); out(ch, finishedOk))
+  else out(ch, error)
+  else out(ch, error).
+
+let Agent(exec:bitstring, tok:bitstring, ch:channel) =
+  event agentPresented(exec);
+  out(ch, (finishReq, exec, tok));
+  in(ch, resp:bitstring).
+
+process
+  new sec: channel;
+  insert completions(execA, sha256(hmac(completionSecret, execA)));
+  insert completions(execB, sha256(hmac(completionSecret, execB)));
+  (
+    (!HubFinish(sec)) | (!HubFinish(c))
+    |
+    Agent(execA, hmac(completionSecret, execA), sec)
+    |
+    Agent(execB, hmac(completionSecret, execB), sec)
+    |
+    (* stolen token for execution A (legitimate for A, useless for B) *)
+    out(c, hmac(completionSecret, execA))
+  )

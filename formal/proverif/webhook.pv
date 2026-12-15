@@ -1,0 +1,67 @@
+(* =====================================================================
+ * webhook.pv — GitHub webhook HMAC authenticity (L3)
+ * Code: src/github/webhook.ts (verifyGitHubWebhook / verifySignature),
+ *       design paseo-hub-cloudflare-plan.md §4.2.
+ *
+ * Protocol (modelled):
+ *   GitHub --(payload P, sig = HMAC-SHA256(webhookSecret, P))--> Hub
+ *   Hub accepts iff sig == HMAC(webhookSecret, P) (constant-time compare
+ *   in code; equality here), after a bounded body read. Accepted
+ *   deliveries are deduplicated by delivery id in the DO receipts table
+ *   (modelled by the `deliveries` table); see FINDINGS.md L3-1 for why
+ *   the INJECTIVE part (at-most-once) is not claimed by this file:
+ *   ProVerif 2.05 cannot prove it under any encoding we tried, while the
+ *   real HubDO serializes inputs and inserts the receipt in one SQLite
+ *   transaction with a UNIQUE delivery id (unbounded proof: L2 TLA+).
+ *
+ * Abstractions / trust assumptions (explicit):
+ *   - HMAC-SHA256 and SHA-256 are free one-way functions (Dolev-Yao):
+ *     attacker cannot invert, cannot forge a MAC without the key, and
+ *     symbolic distinctness replaces collision resistance.
+ *   - The webhook secret is a private name: known only to GitHub
+ *     (signer) and Hub (verifier). Leaking it is the sanity variant.
+ *   - The attacker controls the public channel c completely (DY):
+ *     observes, drops, replays, injects, modifies. GitHub/Hub processes
+ *     themselves are honest; Cloudflare edge / TLS is NOT relied on for
+ *     webhook authenticity (signature is the authentication).
+ *   - Payloads are opaque bitstrings; JSON parsing, header/size checks
+ *     in webhook.ts are outside the crypto property (they happen after
+ *     signature verification, fail-closed, and cannot turn a forged
+ *     payload into an accepted one).
+ *   - Bounded read / 503-when-unconfigured: fail-closed branches in
+ *     code. Modelled implicitly: no secret => no acceptance possible
+ *     (acceptance requires the MAC check against the secret).
+ *
+ * Queries:
+ *   Q1 authenticity: Hub accepts P only if GitHub sent P (event
+ *      correspondence). This is the "Hub accepts P => GitHub sent P"
+ *      property. Replay of a genuine (P, sig) pair is deduplicated by
+ *      the deliveries table in intent; see FINDINGS L3-1.
+ *   Q2 secrecy: attacker never learns webhookSecret.
+ * ===================================================================== *)
+
+free c: channel.
+free webhookSecret: bitstring [private].
+free duplicateAck: bitstring.
+free acceptedAck: bitstring.
+
+fun mac(bitstring, bitstring): bitstring.
+
+table deliveries(bitstring).
+
+event sent(bitstring).
+event accepted(bitstring).
+
+query x:bitstring; event(accepted(x)) ==> event(sent(x)).
+query attacker(webhookSecret).
+
+process
+  (* GitHub: unbounded honest sends of fresh payloads *)
+  (!new p:bitstring; event sent(p); out(c, (p, mac(webhookSecret, p))))
+  |
+  (* Hub: replicated verifier + delivery dedupe *)
+  (!in(c, (p:bitstring, s:bitstring));
+   if s = mac(webhookSecret, p) then
+     get deliveries(p) in out(c, duplicateAck)
+     else (insert deliveries(p); event accepted(p); out(c, acceptedAck))
+   else out(c, duplicateAck))

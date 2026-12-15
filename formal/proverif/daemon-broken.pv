@@ -1,0 +1,98 @@
+(* =====================================================================
+ * daemon-broken.pv — BROKEN VARIANT (bug class fixed in enrollment.ts)
+ *
+ * Identical to daemon.pv except Hub bearer authentication accepts
+ *   HMAC(pepper, bearer) == stored
+ * directly (i.e. presenting the submitted verifier itself as the
+ * bearer authenticates, because stored = HMAC(pepper, submittedVerifier)).
+ * This is exactly the bug class described in matchesStoredVerifier():
+ * "accepting HMAC(pepper, bearer) directly would let a leaked verifier
+ * authenticate". Here the verifier is leaked via the transcript leak
+ * (out(c, b64(sha256(credential)))).
+ *
+ * Expected results (checked by scripts/formal/proverif.sh):
+ *   - Q1 authentication correspondence is FALSE: ProVerif finds the
+ *     attack where the network attacker, knowing only the leaked
+ *     submitted verifier, authenticates as the daemon without the
+ *     honest daemon ever presenting the credential.
+ *   - credential secrecy remains TRUE (the attack never learns the
+ *     credential — it does not need it), showing the failure is the
+ *     verifier-as-bearer acceptance, not a secrecy modelling error.
+ *
+ * The real code (src/daemons/enrollment.ts, matchesStoredVerifier) is
+ * the FIXED variant modelled in daemon.pv: it recomputes
+ * HMAC(pepper, b64url(sha256(bearer))) so the submitted verifier
+ * itself never matches.
+ * ===================================================================== *)
+
+free c: channel.
+free pepper: bitstring [private].
+free daemonCredential: bitstring [private].
+free enrollmentToken: bitstring [private].
+free daemonId: bitstring.
+free error: bitstring.
+free enrollReq: bitstring.
+free enrolledOk: bitstring.
+free authReq: bitstring.
+free authOk: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+fun sha256(bitstring): bitstring.
+fun b64(bitstring): bitstring.
+
+table enrollTokens(bitstring).
+table daemons(bitstring, bitstring).
+
+event enrolled(bitstring).
+event daemonAuth(bitstring).
+event daemonSentBearer(bitstring).
+
+query x:bitstring; event(daemonAuth(x)) ==> event(daemonSentBearer(x)).
+query attacker(daemonCredential).
+query attacker(pepper).
+
+let HubEnroll(ch:channel) =
+  in(ch, (=enrollReq, tok:bitstring, subV:bitstring));
+  get enrollTokens(hv:bitstring) in
+  if hv = hmac(pepper, tok) then
+    (insert daemons(subV, hmac(pepper, subV));
+     event enrolled(subV);
+     out(ch, (enrolledOk, daemonId)))
+  else out(ch, error)
+  else out(ch, error).
+
+(* BROKEN: accepts HMAC(pepper, bearer) directly — the leaked submitted
+ * verifier itself works as a bearer token. *)
+let HubAuth(ch:channel) =
+  in(ch, (=authReq, bearer:bitstring));
+  get daemons(subV:bitstring, stored:bitstring) in
+  if hmac(pepper, bearer) = stored then
+    (event daemonAuth(subV); out(ch, authOk))
+  else out(ch, error)
+  else out(ch, error).
+
+let DaemonApp(dch:channel, pch:channel) =
+  in(pch, tok:bitstring);
+  out(dch, (enrollReq, tok, b64(sha256(daemonCredential))));
+  in(dch, (=enrolledOk, did:bitstring));
+  event daemonSentBearer(b64(sha256(daemonCredential)));
+  out(dch, (authReq, daemonCredential));
+  in(dch, resp:bitstring).
+
+process
+  new sec: channel;
+  new panelChan: channel;
+  insert enrollTokens(hmac(pepper, enrollmentToken));
+  (
+    (!HubEnroll(sec)) | (!HubEnroll(c))
+    |
+    (!HubAuth(sec)) | (!HubAuth(c))
+    |
+    DaemonApp(sec, panelChan)
+    |
+    out(panelChan, enrollmentToken)
+    |
+    out(c, b64(sha256(daemonCredential)))
+    |
+    out(c, hmac(pepper, b64(sha256(daemonCredential))))
+  )

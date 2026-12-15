@@ -1,0 +1,74 @@
+(* =====================================================================
+ * apikey-sanity.pv — NON-VACUITY / sanity variant of apikey.pv
+ *
+ * Two breaks relative to apikey.pv, modelling the "holder of a leaked
+ * API key" attacker (threat model) plus a removed scope check:
+ *   1. the plaintext API key is LEAKED (out(c, apiKey));
+ *   2. HubMutate no longer checks scope (any valid key authorizes a
+ *      mutation) — the bug the scope check exists to prevent.
+ *
+ * Expected result (checked by scripts/formal/proverif.sh):
+ *   - Q2 scope query is FALSE: mutationViaKey is reachable with the
+ *     leaked debug:read key.
+ * (Q1 also becomes false here since the leaked-key holder is the
+ * attacker; the script asserts Q2 as the sanity target.)
+ * ===================================================================== *)
+
+free c: channel.
+free pepper: bitstring [private].
+free apiKey: bitstring [private].
+free error: bitstring.
+free debugReq: bitstring.
+free debugData: bitstring.
+free mutateReq: bitstring.
+free mutOk: bitstring.
+free scopeDebugRead: bitstring.
+free scopeMutate: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+
+table apiKeys(bitstring, bitstring).
+
+event keyPresentedByHolder(bitstring).
+event debugAuthorized(bitstring).
+event mutationViaKey(bitstring).
+event neverHappens(bitstring).
+
+query h:bitstring; event(debugAuthorized(h)) ==> event(keyPresentedByHolder(h)).
+query h:bitstring; event(mutationViaKey(h)) ==> event(neverHappens(h)).
+query attacker(apiKey).
+query attacker(pepper).
+
+let HubDebug(ch:channel) =
+  in(ch, (=debugReq, key:bitstring));
+  get apiKeys(hv:bitstring, scope:bitstring) in
+  if hv = hmac(pepper, key) then
+    (event debugAuthorized(hv); out(ch, debugData))
+  else out(ch, error)
+  else out(ch, error).
+
+(* SANITY BREAK 2: scope check removed — any valid key mutates. *)
+let HubMutate(ch:channel) =
+  in(ch, (=mutateReq, key:bitstring));
+  get apiKeys(hv:bitstring, scope:bitstring) in
+  if hv = hmac(pepper, key) then
+    (event mutationViaKey(hv); out(ch, mutOk))
+  else out(ch, error)
+  else out(ch, error).
+
+let Holder(ch:channel) =
+  event keyPresentedByHolder(hmac(pepper, apiKey));
+  out(ch, (debugReq, apiKey));
+  in(ch, resp:bitstring).
+
+process
+  new sec: channel;
+  insert apiKeys(hmac(pepper, apiKey), scopeDebugRead);
+  (
+    (!HubDebug(sec)) | (!HubDebug(c)) | (!HubMutate(sec)) | (!HubMutate(c))
+    |
+    Holder(sec)
+    |
+    (* SANITY BREAK 1: plaintext key leaked to attacker *)
+    out(c, apiKey)
+  )

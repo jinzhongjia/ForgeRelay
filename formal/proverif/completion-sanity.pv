@@ -1,0 +1,58 @@
+(* =====================================================================
+ * completion-sanity.pv — NON-VACUITY / sanity variant of completion.pv
+ *
+ * Identical to completion.pv except the completion SECRET is leaked
+ * (out(c, completionSecret)) instead of only token(A). The attacker
+ * can then derive token(B) itself and finish execution B.
+ *
+ * Expected results (checked by scripts/formal/proverif.sh):
+ *   - Q1 binding correspondence is FALSE
+ *   - Q2 secrecy of completionSecret is FALSE
+ * ===================================================================== *)
+
+free c: channel.
+free completionSecret: bitstring [private].
+free execA: bitstring.
+free execB: bitstring.
+free error: bitstring.
+free finishReq: bitstring.
+free finishedOk: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+fun sha256(bitstring): bitstring.
+
+table completions(bitstring, bitstring).
+
+event agentPresented(bitstring).
+event finished(bitstring).
+
+query event(finished(execB)) ==> event(agentPresented(execB)).
+query attacker(completionSecret).
+
+let HubFinish(ch:channel) =
+  in(ch, (=finishReq, exec:bitstring, tok:bitstring));
+  get completions(exec, hash:bitstring) in
+  if sha256(tok) = hash then
+    (event finished(exec); out(ch, finishedOk))
+  else out(ch, error)
+  else out(ch, error).
+
+let Agent(exec:bitstring, tok:bitstring, ch:channel) =
+  event agentPresented(exec);
+  out(ch, (finishReq, exec, tok));
+  in(ch, resp:bitstring).
+
+process
+  new sec: channel;
+  insert completions(execA, sha256(hmac(completionSecret, execA)));
+  insert completions(execB, sha256(hmac(completionSecret, execB)));
+  (
+    (!HubFinish(sec)) | (!HubFinish(c))
+    |
+    Agent(execA, hmac(completionSecret, execA), sec)
+    |
+    Agent(execB, hmac(completionSecret, execB), sec)
+    |
+    (* SANITY BREAK: completion secret compromised *)
+    out(c, completionSecret)
+  )
