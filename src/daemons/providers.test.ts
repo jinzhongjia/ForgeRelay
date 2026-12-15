@@ -155,6 +155,35 @@ describe("provider snapshot", () => {
   });
 });
 
+describe("credential masking (issue #1, option 2)", () => {
+  it("masks credentials in provider errors and validation messages from the daemon", async () => {
+    const ctx = makeTestContext();
+    const { daemonId, generation } = await seedProviderDaemon(ctx);
+    const snapshot = requestProviderSnapshot(ctx, daemonId);
+    await reply(ctx, daemonId, generation, "get_providers_snapshot_response", {
+      requestId: lastSent(ctx, daemonId)!["requestId"],
+      entries: [
+        { provider: "claude", status: "error", error: "Invalid API key: sk-ant-api03-SECRETsecret1234567890" },
+      ],
+    });
+    const outcome = await snapshot;
+    expect(outcome.ok && outcome.snapshot.entries[0]!.error).toBe("Invalid API key: ***");
+
+    const validation = requestAgentValidation(ctx, daemonId, { provider: "claude" }, "/x");
+    await reply(ctx, daemonId, generation, "hub.execution.agent.validate.response", {
+      requestId: lastSent(ctx, daemonId)!["requestId"],
+      valid: false,
+      issues: [{ path: ["provider"], message: "proxy https://bot:hunter2pass@proxy.local refused" }],
+      error: null,
+    });
+    expect(await validation).toEqual({
+      ok: true,
+      valid: false,
+      issues: [{ path: ["provider"], message: "proxy https://***@proxy.local refused" }],
+    });
+  });
+});
+
 describe("agent validation request", () => {
   it("sends the agent with modeId/providerOptions and returns daemon issues", async () => {
     const ctx = makeTestContext();

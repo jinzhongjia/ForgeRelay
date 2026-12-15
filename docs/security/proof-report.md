@@ -54,7 +54,7 @@ scripts/formal/tlc.sh          # L2，需要 tools/tla/tla2tools.jar（v1.8.0，
 | S26 | daemon 配对和凭证认证 | L3 `daemon.pv`（含攻击者同时掌握传输记录和数据库校验值的情形） |
 | S27 | 已受理的运行固定使用受理时的配置版本 | L4；L5 |
 | S28 | 所有公开入口都有大小或速率上限 | L4；L5（重试上限） |
-| S29 | daemon 的 provider 快照和 agent 校验回复视为不可信输入：只接受同一 requestId、daemon、连接代次和响应类型的回复；输出只含白名单字段且有数量和长度上限；daemon 只能把错误指到该步骤 agent 的字段上；只有明确的 `valid: false` 才会阻止保存，离线、超时和出错只产生警告（issue #1） | L4 `provider-catalog.test.ts`（fast-check 性质 P1–P4）；L4 鉴权判定表和金丝雀扫描覆盖新路由 |
+| S29 | daemon 的 provider 快照和 agent 校验回复视为不可信输入：只接受同一 requestId、daemon、连接代次和响应类型的回复；输出只含白名单字段且有数量和长度上限；daemon 只能把错误指到该步骤 agent 的字段上；只有明确的 `valid: false` 才会阻止保存，离线、超时和出错只产生警告；daemon 回传的报错、描述和校验消息在显示前对常见凭证格式脱敏（issue #1） | L4 `provider-catalog.test.ts`（fast-check 性质 P1–P5）；L4 鉴权判定表和金丝雀扫描覆盖新路由 |
 | L1–L4、L6–L8、L11 | 运行、执行最终结束；租约最终删除；回执最终处理；认证凭据最终过期；锁定最终解除 | L2 时序性质（弱公平性只加在时间和 Alarm 动作上） |
 | L5、L9、L10、L12 | 不丢事件；并发上限与先进先出；工作固定输入；关键路径可达 | L5；e2e；L2 可达状态数大于 0 |
 

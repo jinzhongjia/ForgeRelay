@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { makeTestContext } from "../../helpers";
 import { reply, seedProviderDaemon } from "../../daemon-providers";
-import { LIMITS, parseProviderSnapshot, requestProviderSnapshot } from "../../../src/daemons/providers";
+import {
+  LIMITS,
+  parseProviderSnapshot,
+  parseValidationIssues,
+  requestProviderSnapshot,
+} from "../../../src/daemons/providers";
 import { mapDaemonIssuePath } from "../../../src/config/agent-targets";
 import { validateAgentsWithDaemons } from "../../../src/daemons/agent-validation";
 import { compileConfig, type CompiledConfig } from "../../../src/config/compile";
@@ -25,6 +30,9 @@ import { compileConfig, type CompiledConfig } from "../../../src/config/compile"
 //                 timeout) yields zero errors — an unreachable or broken
 //                 daemon can never block offline editing, and only the
 //                 daemon named by the environment is asked.
+//   P5 (redact)   a credential of any recognised format embedded anywhere
+//                 in daemon free text (provider error, description,
+//                 validation message) never survives parsing.
 // Deterministic seeds; runs sized to keep the suite fast.
 
 const ENTRY_KEYS = ["provider", "label", "description", "status", "enabled", "error", "models", "modes", "defaultModeId"];
@@ -233,6 +241,44 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
         }
       }),
       { seed: 0x15_54, numRuns: 200 },
+    );
+  });
+
+  it("P5: recognised credentials never survive into displayed daemon text", () => {
+    const alnum = (min: number, max: number) =>
+      fc.stringMatching(new RegExp(`^[A-Za-z0-9]{${min},${max}}$`, "u"));
+    // [credential as it appears, secret body that must not survive]
+    const secretArb = fc.oneof(
+      alnum(16, 40).map((body) => [`sk-ant-api03-${body}`, body] as const),
+      alnum(16, 40).map((body) => [`sk-proj-${body}`, body] as const),
+      alnum(20, 40).map((body) => [`ghp_${body}`, body] as const),
+      alnum(20, 40).map((body) => [`github_pat_${body}`, body] as const),
+      alnum(20, 40).map((body) => [`glpat-${body}`, body] as const),
+      alnum(20, 40).map((body) => [`hf_${body}`, body] as const),
+      fc.stringMatching(/^[0-9A-Z]{16}$/u).map((body) => [`AKIA${body}`, `AKIA${body}`] as const),
+      alnum(12, 40).map((body) => [`Bearer ${body}`, body] as const),
+      alnum(12, 40).map((body) => [`https://u:${body}@proxy.example.com`, body] as const),
+      fc
+        .tuple(fc.constantFrom("api_key", "API-KEY", "password", "token", "client_secret"), fc.constantFrom("=", ": ", ":"), alnum(12, 40))
+        .map(([key, sep, body]) => [`${key}${sep}${body}`, body] as const),
+      fc
+        .tuple(fc.stringMatching(/^[a-f]{8}$/u), fc.stringMatching(/^[0-9a-f]{30,40}$/u))
+        .map(([head, tail]) => [`${head}1${tail}`, `${head}1${tail}`] as const),
+    );
+    const textArb = fc.string({ maxLength: 60 });
+    const sepArb = fc.constantFrom(" ", ": ", "\n", " '", ' "', "(", "\t");
+    fc.assert(
+      fc.property(textArb, sepArb, secretArb, sepArb, textArb, (before, sepA, [secret, body], sepB, after) => {
+        const text = `${before}${sepA}${secret}${sepB}${after}`;
+        const snapshot = parseProviderSnapshot({
+          entries: [{ provider: "p", status: "error", error: text, description: text }],
+        });
+        const [issue] = parseValidationIssues([{ path: ["model"], message: text }]);
+        for (const shown of [snapshot.entries[0]!.error, snapshot.entries[0]!.description, issue!.message]) {
+          expect(shown ?? "").not.toContain(body);
+        }
+      }),
+      { seed: 0x15_55, numRuns: 2_000 },
     );
   });
 });

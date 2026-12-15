@@ -2,6 +2,7 @@ import type { HubContext } from "../hub/context";
 import type { AgentConfig } from "../config/schema";
 import { getDaemonRow, rowToDaemon } from "./enrollment";
 import { sendRpc } from "./rpc";
+import { redactSecrets } from "../security/redact";
 import { getDaemonFeatures, getDaemonSessionProtocol } from "./session";
 
 // Daemon provider catalog + agent validation (issue #1), ported from
@@ -138,6 +139,19 @@ function optionalText(value: unknown, max: number): string | null {
   return text === null || text === "" ? null : text;
 }
 
+/**
+ * Human-readable daemon text (labels, descriptions, provider errors,
+ * validation messages): credential-looking substrings are masked before
+ * the text can reach the browser or a config warning (issue #1, option 2).
+ * Redaction runs on a generously pre-capped copy, so a secret straddling
+ * the final cap is masked whole before the cut.
+ */
+function displayText(value: unknown, max: number): string | null {
+  if (typeof value !== "string" || value === "") return null;
+  const redacted = redactSecrets(value.length > max * 4 ? value.slice(0, max * 4) : value);
+  return optionalText(redacted, max);
+}
+
 function takeArray(value: unknown, max: number): unknown[] {
   return Array.isArray(value) ? value.slice(0, max) : [];
 }
@@ -148,8 +162,8 @@ function parseSelectOption(value: unknown): ProviderSelectOption | null {
   if (id === null) return null;
   return {
     id,
-    label: optionalText(value["label"], LIMITS.labelChars) ?? id,
-    description: optionalText(value["description"], LIMITS.descriptionChars),
+    label: displayText(value["label"], LIMITS.labelChars) ?? id,
+    description: displayText(value["description"], LIMITS.descriptionChars),
     isDefault: value["isDefault"] === true,
   };
 }
@@ -170,8 +184,8 @@ function parseModel(value: unknown): ProviderModel | null {
   }
   return {
     id,
-    label: optionalText(value["label"], LIMITS.labelChars) ?? id,
-    description: optionalText(value["description"], LIMITS.descriptionChars),
+    label: displayText(value["label"], LIMITS.labelChars) ?? id,
+    description: displayText(value["description"], LIMITS.descriptionChars),
     aliases,
     isDefault: value["isDefault"] === true,
     isSelectable: value["isSelectable"] !== false,
@@ -186,8 +200,8 @@ function parseMode(value: unknown): ProviderMode | null {
   if (id === null) return null;
   return {
     id,
-    label: optionalText(value["label"], LIMITS.labelChars) ?? id,
-    description: optionalText(value["description"], LIMITS.descriptionChars),
+    label: displayText(value["label"], LIMITS.labelChars) ?? id,
+    description: displayText(value["description"], LIMITS.descriptionChars),
   };
 }
 
@@ -209,12 +223,12 @@ function parseEntry(value: unknown): ProviderEntry | null {
   }
   return {
     provider,
-    label: optionalText(value["label"], LIMITS.labelChars),
-    description: optionalText(value["description"], LIMITS.descriptionChars),
+    label: displayText(value["label"], LIMITS.labelChars),
+    description: displayText(value["description"], LIMITS.descriptionChars),
     status: rawStatus as ProviderStatus,
     // Upstream schema: enabled defaults to true when omitted.
     enabled: value["enabled"] !== false,
-    error: optionalText(value["error"], LIMITS.errorChars),
+    error: displayText(value["error"], LIMITS.errorChars),
     models,
     modes,
     defaultModeId: idString(value["defaultModeId"]),
@@ -239,7 +253,7 @@ export function parseValidationIssues(value: unknown): AgentValidationIssue[] {
   const issues: AgentValidationIssue[] = [];
   for (const raw of takeArray(value, LIMITS.issues)) {
     if (!isRecord(raw)) continue;
-    const message = optionalText(raw["message"], LIMITS.issueMessageChars);
+    const message = displayText(raw["message"], LIMITS.issueMessageChars);
     if (message === null) continue;
     const path: (string | number)[] = [];
     for (const segment of takeArray(raw["path"], LIMITS.issuePathSegments)) {
@@ -530,7 +544,7 @@ export async function requestAgentValidation(
     return {
       ok: false,
       reason: "error",
-      message: optionalText(reply.payload["error"], LIMITS.issueMessageChars),
+      message: displayText(reply.payload["error"], LIMITS.issueMessageChars),
     };
   }
   if (reply.payload["valid"] === true) return { ok: true, valid: true };
