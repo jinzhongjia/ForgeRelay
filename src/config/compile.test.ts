@@ -87,11 +87,7 @@ function expectErrors(result: CompileResult): ConfigIssue[] {
   return result.errors;
 }
 
-function expectIssue(
-  errors: ConfigIssue[],
-  path: (string | number)[],
-  pattern: RegExp,
-): void {
+function expectIssue(errors: ConfigIssue[], path: (string | number)[], pattern: RegExp): void {
   const found = errors.filter(
     (issue) =>
       issue.path.length === path.length &&
@@ -214,9 +210,7 @@ describe("compileConfig: valid documents", () => {
     stepsOf(doc)[0]!["environment"] = "${{ inputs.device }}";
     stepsOf(doc)[0]!["prompt"] = [{ text: "on ${{ inputs.device }}" }];
     const result = expectOk(compileDoc(doc));
-    expect(result.config.triggers[0]!.steps[0]!.environment).toBe(
-      "${{ inputs.device }}",
-    );
+    expect(result.config.triggers[0]!.steps[0]!.environment).toBe("${{ inputs.device }}");
     expect(result.config.triggers[0]!.inputs["device"]).toEqual({
       type: "string",
       required: false,
@@ -303,21 +297,13 @@ describe("compileConfig: document-level errors", () => {
   it("rejects duplicate trigger names", () => {
     const doc = validDoc();
     triggersOf(doc).push(structuredClone(triggersOf(doc)[0]!));
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 1, "name"],
-      /duplicate trigger/,
-    );
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 1, "name"], /duplicate trigger/);
   });
 
   it("rejects duplicate step ids within a trigger", () => {
     const doc = validDoc();
     stepsOf(doc).push(structuredClone(stepsOf(doc)[0]!));
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 0, "steps", 1, "id"],
-      /duplicate step/,
-    );
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "steps", 1, "id"], /duplicate step/);
   });
 });
 
@@ -345,11 +331,7 @@ describe("compileConfig: trigger validation", () => {
   it("requires the allowlist when filters is absent entirely", () => {
     const doc = validDoc();
     delete triggersOf(doc)[0]!["filters"];
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 0, "filters"],
-      /from_users/,
-    );
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "filters"], /from_users/);
   });
 
   it("rejects an empty from_users list", () => {
@@ -365,11 +347,7 @@ describe("compileConfig: trigger validation", () => {
   it("rejects a bad trigger duration", () => {
     const doc = validDoc();
     triggersOf(doc)[0]!["max_runtime"] = "2d";
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 0, "max_runtime"],
-      /positive duration/,
-    );
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "max_runtime"], /positive duration/);
   });
 
   it("rejects a required input with a default", () => {
@@ -582,10 +560,7 @@ describe("compileConfig: routing validation", () => {
 
   it("rejects unknown candidates", () => {
     const doc = validDoc();
-    (triggersOf(doc)[0]!["routing"] as Record<string, unknown>)["candidates"] = [
-      "linux",
-      "mac",
-    ];
+    (triggersOf(doc)[0]!["routing"] as Record<string, unknown>)["candidates"] = ["linux", "mac"];
     expectIssue(
       expectErrors(compileDoc(doc)),
       ["triggers", 0, "routing", "candidates", 1],
@@ -778,19 +753,9 @@ describe("compileConfig: checkout-pr templated prNumber", () => {
 
   it("rejects a templated-pr environment used by issue-event steps (literal name)", () => {
     for (const on of ISSUE_EVENTS) {
-      const errors = expectErrors(
-        compileDoc(docWithPrNumber("${{ event.number }}", on)),
-      );
-      expectIssue(
-        errors,
-        ["triggers", 0, "steps", 0, "environment"],
-        /pull-request/,
-      );
-      expectIssue(
-        errors,
-        ["triggers", 0, "steps", 0, "environment"],
-        /event\.number/,
-      );
+      const errors = expectErrors(compileDoc(docWithPrNumber("${{ event.number }}", on)));
+      expectIssue(errors, ["triggers", 0, "steps", 0, "environment"], /pull-request/);
+      expectIssue(errors, ["triggers", 0, "steps", 0, "environment"], /event\.number/);
     }
   });
 
@@ -893,21 +858,13 @@ describe("compileConfig: unsupported upstream features", () => {
   it("rejects trigger values", () => {
     const doc = validDoc();
     triggersOf(doc)[0]!["values"] = { branch: "event.number" };
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 0, "values"],
-      /not supported/,
-    );
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "values"], /not supported/);
   });
 
   it('rejects step "if"', () => {
     const doc = validDoc();
     stepsOf(doc)[0]!["if"] = "event.number == 1";
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 0, "steps", 0, "if"],
-      /not supported/,
-    );
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "steps", 0, "if"], /not supported/);
   });
 
   it('rejects step "output" and "tools"', () => {
@@ -927,7 +884,6 @@ describe("compileConfig: unsupported upstream features", () => {
       /not supported/,
     );
   });
-
 });
 
 describe("compileConfig: prompt include partials", () => {
@@ -972,9 +928,7 @@ describe("compileConfig: prompt include partials", () => {
 
   it("rejects unsafe include paths at the include path (with or without a map)", () => {
     for (const include of ["../secret.md", "/etc/passwd", "partials/./x.md"]) {
-      const errors = expectErrors(
-        compileWithPartials(docWithInclude(include), new Map()),
-      );
+      const errors = expectErrors(compileWithPartials(docWithInclude(include), new Map()));
       expectIssue(
         errors,
         ["triggers", 0, "steps", 0, "prompt", 1, "include"],

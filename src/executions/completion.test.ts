@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  deriveCompletionToken,
-  hashCompletionToken,
-  verifyCompletionToken,
-} from "./completion";
+import { deriveCompletionToken, hashCompletionToken, verifyCompletionToken } from "./completion";
 
 describe("completion tokens", () => {
   it("derives deterministically and verifies against the stored hash", async () => {
@@ -17,9 +13,7 @@ describe("completion tokens", () => {
   });
 
   it("F2: an empty completion secret refuses derivation and verification", async () => {
-    await expect(deriveCompletionToken("", "exec-1")).rejects.toThrow(
-      /hub_secrets_unconfigured/,
-    );
+    await expect(deriveCompletionToken("", "exec-1")).rejects.toThrow(/hub_secrets_unconfigured/);
     const token = await deriveCompletionToken("secret", "exec-1");
     const hash = await hashCompletionToken(token);
     expect(await verifyCompletionToken(token, hash, "")).toBe(false);

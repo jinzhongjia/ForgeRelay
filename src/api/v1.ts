@@ -79,9 +79,15 @@ interface BearerPrincipal {
 }
 
 function unauthorized(): Response {
-  return apiErrorResponse(401, "unauthorized", "authentication required", {}, {
-    "www-authenticate": "Bearer",
-  });
+  return apiErrorResponse(
+    401,
+    "unauthorized",
+    "authentication required",
+    {},
+    {
+      "www-authenticate": "Bearer",
+    },
+  );
 }
 
 async function authenticateBearer(
@@ -116,7 +122,10 @@ function decodeSegment(segment: string): string {
 }
 
 function matchRoute(pathname: string): Route | undefined {
-  const segments = pathname.split("/").filter((part) => part !== "").map(decodeSegment);
+  const segments = pathname
+    .split("/")
+    .filter((part) => part !== "")
+    .map(decodeSegment);
   if (segments[0] !== "api" || segments[1] !== "v1") return undefined;
   const rest = segments.slice(2);
   const [a, b, c] = rest as [string?, string?, string?];
@@ -133,7 +142,12 @@ function matchRoute(pathname: string): Route | undefined {
     return { name: "projectConfig", methods: ["GET"], requiredScope: "config:read", projectId: b };
   }
   if (rest.length === 3 && a === "projects" && b !== undefined && c === "revisions") {
-    return { name: "projectRevisions", methods: ["GET"], requiredScope: "config:read", projectId: b };
+    return {
+      name: "projectRevisions",
+      methods: ["GET"],
+      requiredScope: "config:read",
+      projectId: b,
+    };
   }
   if (rest.length === 1 && a === "devices") {
     return { name: "devices", methods: ["GET"], requiredScope: "config:read" };
@@ -211,13 +225,22 @@ async function readBody<T>(
 ): Promise<BodyParse<T>> {
   const read = await readBoundedJsonBody(request, limitBytes);
   if (read.kind === "wrong_content_type") {
-    return { ok: false, response: apiErrorResponse(400, "invalid_content_type", "request body must be JSON") };
+    return {
+      ok: false,
+      response: apiErrorResponse(400, "invalid_content_type", "request body must be JSON"),
+    };
   }
   if (read.kind === "too_large") {
-    return { ok: false, response: apiErrorResponse(413, "payload_too_large", "request body is too large") };
+    return {
+      ok: false,
+      response: apiErrorResponse(413, "payload_too_large", "request body is too large"),
+    };
   }
   if (read.kind === "invalid_json") {
-    return { ok: false, response: apiErrorResponse(400, "invalid_json", "request body must be valid JSON") };
+    return {
+      ok: false,
+      response: apiErrorResponse(400, "invalid_json", "request body must be valid JSON"),
+    };
   }
   const parsed = schema.safeParse(read.value);
   if (!parsed.success) {
@@ -255,9 +278,15 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
     ctx.now(),
   );
   if (rate.limited) {
-    return apiErrorResponse(429, "rate_limited", "request rate limit exceeded", {}, {
-      "retry-after": String(Math.max(1, rate.retryAfterSeconds)),
-    });
+    return apiErrorResponse(
+      429,
+      "rate_limited",
+      "request rate limit exceeded",
+      {},
+      {
+        "retry-after": String(Math.max(1, rate.retryAfterSeconds)),
+      },
+    );
   }
 
   const route = matchRoute(pathname);
@@ -286,8 +315,7 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
   }
 
   const method = requestMethod;
-  const effectiveMethod =
-    method === "HEAD" && route.methods.includes("GET") ? "GET" : method;
+  const effectiveMethod = method === "HEAD" && route.methods.includes("GET") ? "GET" : method;
   if (!route.methods.includes(effectiveMethod)) {
     return apiErrorResponse(405, "method_not_allowed", "method not allowed");
   }
@@ -414,9 +442,14 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
         const hasRevisions = url.searchParams.has("revisions");
         const rawVersion = url.searchParams.get("version");
         if (hasRevisions && rawVersion !== null) {
-          return apiErrorResponse(400, "validation_failed", "revisions and version are mutually exclusive", {
-            errors: [{ path: ["version"], message: "use either revisions or version, not both" }],
-          });
+          return apiErrorResponse(
+            400,
+            "validation_failed",
+            "revisions and version are mutually exclusive",
+            {
+              errors: [{ path: ["version"], message: "use either revisions or version, not both" }],
+            },
+          );
         }
         if (hasRevisions) {
           let revisions: ReturnType<typeof listPromptPartialRevisions>;
@@ -561,9 +594,14 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
       if (rawBaseVersion !== null && rawBaseVersion !== "") {
         const parsed = Number(rawBaseVersion);
         if (!Number.isInteger(parsed) || parsed < 0) {
-          return apiErrorResponse(400, "validation_failed", "baseVersion must be a version number", {
-            errors: [{ path: ["baseVersion"], message: "must be a version number" }],
-          });
+          return apiErrorResponse(
+            400,
+            "validation_failed",
+            "baseVersion must be a version number",
+            {
+              errors: [{ path: ["baseVersion"], message: "must be a version number" }],
+            },
+          );
         }
         baseVersion = parsed;
       }

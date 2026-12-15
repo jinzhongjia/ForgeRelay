@@ -91,17 +91,17 @@ const GENERATED_CONFIG_JSON_SCHEMA: Record<string, unknown> = {
 export const CONFIG_SCHEMA_REFERENCE = [
   "ForgeRelay YAML schema (all objects are strict; unknown keys are errors):",
   "Top level:",
-  "- repo: \"owner/name\" (required)",
+  '- repo: "owner/name" (required)',
   "- environments: non-empty array (required)",
   "- triggers: array (required; may be empty)",
   "",
   "environments[]:",
   "- name: identifier matching ^[a-z][a-z0-9_-]*$ (unique)",
-  "- kind: \"daemon\" (only supported kind)",
+  '- kind: "daemon" (only supported kind)',
   "- daemon: enrolled daemon slug from the available list (literal, no templates)",
   "- cwd: literal absolute path on that daemon (no templates)",
   "- profile: optional one-line device/profile description used by AI routing",
-  "- worktree: optional { mode: \"branch-off\", newBranch: string, base?: string } | { mode: \"checkout-branch\", branch: string } | { mode: \"checkout-pr\", prNumber: positive integer or \"${{ event.number }}\" (pull-request triggers only) }",
+  '- worktree: optional { mode: "branch-off", newBranch: string, base?: string } | { mode: "checkout-branch", branch: string } | { mode: "checkout-pr", prNumber: positive integer or "${{ event.number }}" (pull-request triggers only) }',
   "",
   "triggers[]:",
   "- name: identifier ^[a-z][a-z0-9_-]*$ (unique)",
@@ -110,39 +110,39 @@ export const CONFIG_SCHEMA_REFERENCE = [
   "- filters: optional object with pattern?, contains?, exclude_contains?, label?, labels?, repo?, from_users?, author_associations?, inputs?",
   "  - filters.from_users is a non-empty array of GitHub logins, OR filters.author_associations is a non-empty array of OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, MANNEQUIN, NONE. At least one allowlist is REQUIRED for every trigger.",
   "  - pattern/contains/exclude_contains match comment/title/body text. pattern requires the text to start with it.",
-  "- inputs: optional map of name -> { type: \"string\"|\"number\"|\"boolean\", required?: boolean, default?: value, choices?: [allowed values] }; value types must match, required and default are mutually exclusive, default must be in choices when choices are present.",
+  '- inputs: optional map of name -> { type: "string"|"number"|"boolean", required?: boolean, default?: value, choices?: [allowed values] }; value types must match, required and default are mutually exclusive, default must be in choices when choices are present.',
   "- routing: optional { input?: string, label_prefix?: string, candidates: [environment names], default: environment name, auto?: { enabled?: boolean, min_confidence?: number 0..1 } }. candidates must be configured environment names; default must be one of candidates; routing.input must not also be declared in inputs.",
   "- review_dedup: optional boolean; only valid with pull_request_created, pull_request_ready_for_review, or pull_request_synchronized.",
   "- steps: non-empty array.",
   "",
   "steps[]:",
   "- id: unique identifier within trigger (^[a-z][a-z0-9_-]*$)",
-  "- environment: a configured environment name, OR \"${{ routing.environment }}\" when the trigger has routing, OR \"${{ inputs.<name> }}\" where that input declares finite choices naming environments",
+  '- environment: a configured environment name, OR "${{ routing.environment }}" when the trigger has routing, OR "${{ inputs.<name> }}" where that input declares finite choices naming environments',
   "- max_runtime: duration (max 24h)",
   "- idle_timeout: duration; must be <= max_runtime",
   "- startup_timeout: optional duration",
   "- agent: { provider: string (required, e.g. claude, codex, opencode), model?: string, mode?: string, thinkingOptionId?: string, options?: object }",
-  "- continuation: optional { mode: \"new\" } | { mode: \"conversation\" } | { mode: \"key\", key: string }; \"new\" (the default when omitted) starts a fresh agent conversation, \"conversation\" continues the previous conversation for this step, \"key\" resumes the agent/workspace stored under `key` for this project (key is 1..512 chars, non-blank, templates allowed)",
+  '- continuation: optional { mode: "new" } | { mode: "conversation" } | { mode: "key", key: string }; "new" (the default when omitted) starts a fresh agent conversation, "conversation" continues the previous conversation for this step, "key" resumes the agent/workspace stored under `key` for this project (key is 1..512 chars, non-blank, templates allowed)',
   "- title: optional string (templates allowed); becomes the dispatched agent/workspace title in the Paseo UI",
-  "- prompt: non-empty array of { text: string } objects and/or { include: \"partials/x.md\" } objects",
+  '- prompt: non-empty array of { text: string } objects and/or { include: "partials/x.md" } objects',
   "  - allowed template variables in prompt/title/env: ${{ paseo.prompt }}, ${{ paseo.context }}, ${{ event.repo }}, ${{ event.number }}, ${{ event.title }}, ${{ event.url }}, ${{ event.actor }}, ${{ event.head_sha }}, ${{ routing.environment }}, ${{ routing.daemon }} (routing.* only when trigger has routing), and ${{ inputs.<name> }} for declared trigger inputs.",
-  "  - include: partials are stored in the hub (a global library shared by all projects), not in the repository; edits take effect immediately for every project at the next dispatch. Include paths are relative (e.g. \"partials/x.md\"), max 512 chars, no absolute paths or `.`/`..` segments. Only include paths that already exist (listed in the request context / GET /api/v1/reference `partials` field) — a config referencing a missing partial fails validation. Partial content may use only the static template variables minus routing.* (no ${{ inputs.* }}, no ${{ routing.* }}); partials are rendered at dispatch exactly like text blocks.",
+  '  - include: partials are stored in the hub (a global library shared by all projects), not in the repository; edits take effect immediately for every project at the next dispatch. Include paths are relative (e.g. "partials/x.md"), max 512 chars, no absolute paths or `.`/`..` segments. Only include paths that already exist (listed in the request context / GET /api/v1/reference `partials` field) — a config referencing a missing partial fails validation. Partial content may use only the static template variables minus routing.* (no ${{ inputs.* }}, no ${{ routing.* }}); partials are rendered at dispatch exactly like text blocks.',
   "- env: optional object of string values; never include secrets/tokens; keys GH_TOKEN, GITHUB_TOKEN, GIT_CONFIG_* are reserved when github is set",
   "- background: optional boolean; true hides the dispatched workspace/agent in the Paseo UI while it still runs",
-  "- github: optional { permissions: { <permission>: \"read\"|\"write\"|\"admin\" } }",
+  '- github: optional { permissions: { <permission>: "read"|"write"|"admin" } }',
   "  - permission names are GitHub App permissions such as contents, issues, pull_requests, actions, checks, deployments, discussions, packages, pages, statuses, workflows, metadata, environments, secrets, security_events, vulnerability_alerts",
   "  - default when omitted is contents: read. Use issues: write and/or pull_requests: write only when the agent needs to modify issues/PRs.",
 ].join("\n");
 
 const SYSTEM_PROMPT = [
   "You generate ForgeRelay Hub configuration YAML from a user's natural-language request.",
-  "Return ONLY JSON matching the response schema: {\"yaml\": string, \"explanation\": string}.",
+  'Return ONLY JSON matching the response schema: {"yaml": string, "explanation": string}.',
   "The yaml field must be a complete, valid ForgeRelay configuration document (not markdown-fenced).",
   "explanation is a short plain-language summary of what changed or what the operator should review.",
   "",
   CONFIG_SCHEMA_REFERENCE,
   "",
-  "Supported features only: triggers values and step if/output/tools are NOT supported. Prompt { include: \"partials/x.md\" } IS supported for existing hub partials only.",
+  'Supported features only: triggers values and step if/output/tools are NOT supported. Prompt { include: "partials/x.md" } IS supported for existing hub partials only.',
   "Unattended runs should set an explicit mode such as bypassPermissions or acceptEdits, otherwise they may block on permission prompts.",
   "When the user asks for Q&A/research/investigation, prefer read-only GitHub permissions and explain that the agent replies through the Hub MCP tools.",
   "When the user asks to hide the task from the Paseo UI/sidebar/sessions, set background: true on the step.",
@@ -153,7 +153,8 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 function formatDaemons(daemons: readonly ConfigGenerationDaemon[]): string {
-  if (daemons.length === 0) return "(no enrolled active daemons; use a placeholder slug and explain)";
+  if (daemons.length === 0)
+    return "(no enrolled active daemons; use a placeholder slug and explain)";
   return daemons
     .map((daemon) => {
       const parts: string[] = [];
@@ -164,7 +165,8 @@ function formatDaemons(daemons: readonly ConfigGenerationDaemon[]): string {
       if (daemon.hostname !== undefined && daemon.hostname !== null && daemon.hostname !== "") {
         parts.push(`hostname: ${daemon.hostname}`);
       }
-      if (daemon.status !== undefined && daemon.status !== "") parts.push(`status: ${daemon.status}`);
+      if (daemon.status !== undefined && daemon.status !== "")
+        parts.push(`status: ${daemon.status}`);
       if (daemon.connected !== undefined) parts.push(daemon.connected ? "online" : "offline");
       return `- ${daemon.slug}${parts.length > 0 ? ` (${parts.join(", ")})` : ""}`;
     })
@@ -273,7 +275,9 @@ function unwrapConfigAiResult(result: unknown): unknown {
       return extractJsonObject(current);
     } catch {
       const fenced = stripCodeFence(current);
-      return fenced !== null ? { yaml: fenced, explanation: "" } : { yaml: current.trim(), explanation: "" };
+      return fenced !== null
+        ? { yaml: fenced, explanation: "" }
+        : { yaml: current.trim(), explanation: "" };
     }
   }
   return current;
@@ -303,7 +307,10 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
-function uniqueModels(primaryModel: string | undefined, fallbackModel: string | undefined): string[] {
+function uniqueModels(
+  primaryModel: string | undefined,
+  fallbackModel: string | undefined,
+): string[] {
   const models: string[] = [];
   const primary =
     primaryModel !== undefined && primaryModel.trim() !== ""

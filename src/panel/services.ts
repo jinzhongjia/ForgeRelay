@@ -1,8 +1,5 @@
 import type { HubContext } from "../hub/context";
-import type {
-  ConfigGenerationInput,
-  ConfigGenerationResult,
-} from "../ai/config-generator";
+import type { ConfigGenerationInput, ConfigGenerationResult } from "../ai/config-generator";
 
 // Panel <-> hub/daemon boundary (task T6a). T4 (src/hub/) and T5
 // (src/daemons/ + src/executions/) run in parallel and do not exist yet, so
@@ -41,7 +38,12 @@ export interface PanelServices {
   setDaemonMaxConcurrent(daemonId: string, n: number, actor: string): Promise<void>;
   cancelQueuedRun(runId: string, actor: string): Promise<void>;
   replayReceipt(receiptId: string): Promise<void>;
-  simulate(input: { eventName: string; payload: unknown; yaml?: string; callAi: boolean }): Promise<unknown>;
+  simulate(input: {
+    eventName: string;
+    payload: unknown;
+    yaml?: string;
+    callAi: boolean;
+  }): Promise<unknown>;
   isConnected(daemonId: string): boolean;
   /** Sync GitHub installations/repositories now (Fix 2; never throws). */
   syncGitHub(): Promise<GitHubSyncResult>;

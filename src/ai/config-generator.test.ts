@@ -37,7 +37,11 @@ interface Call {
 }
 
 function fakeAi(
-  handler: (model: string, input: WorkersAiRunInput, callIndex: number) => Promise<unknown> | unknown,
+  handler: (
+    model: string,
+    input: WorkersAiRunInput,
+    callIndex: number,
+  ) => Promise<unknown> | unknown,
 ): { ai: WorkersAiLike; calls: Call[] } {
   const calls: Call[] = [];
   return {
@@ -52,7 +56,11 @@ function fakeAi(
 }
 
 function generatorWith(
-  handler: (model: string, input: WorkersAiRunInput, callIndex: number) => Promise<unknown> | unknown,
+  handler: (
+    model: string,
+    input: WorkersAiRunInput,
+    callIndex: number,
+  ) => Promise<unknown> | unknown,
   options: Partial<WorkersAiConfigGeneratorOptions> = {},
 ) {
   const { ai, calls } = fakeAi(handler);
@@ -102,7 +110,9 @@ describe("config generator prompt", () => {
 
   it("the shared schema reference documents prompt include partials as global hub storage", () => {
     expect(CONFIG_SCHEMA_REFERENCE).toContain('{ include: "partials/x.md" }');
-    expect(CONFIG_SCHEMA_REFERENCE).toContain("stored in the hub (a global library shared by all projects)");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain(
+      "stored in the hub (a global library shared by all projects)",
+    );
     expect(CONFIG_SCHEMA_REFERENCE).toContain("not in the repository");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("take effect immediately");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("static template variables minus routing.*");
@@ -143,7 +153,7 @@ describe("Workers AI config generator", () => {
   });
 
   it("unwraps OpenAI-style choices and fenced YAML strings", async () => {
-    const fenced = "```yaml\n" + VALID_YAML + "```";
+    const fenced = `\`\`\`yaml\n${VALID_YAML}\`\`\``;
     const { generator } = generatorWith(() => ({
       choices: [{ message: { content: fenced } }],
     }));
@@ -212,10 +222,10 @@ describe("Workers AI config generator", () => {
     expect(invalidResult).toMatchObject({ ok: false, attempts: 1 });
     if (!invalidResult.ok) expect(invalidResult.error).toMatch(/^AI /);
 
-    const { generator: timedOut } = generatorWith(
-      () => new Promise(() => {}),
-      { fallbackModel: "fallback-model", timeoutMs: 5 },
-    );
+    const { generator: timedOut } = generatorWith(() => new Promise(() => {}), {
+      fallbackModel: "fallback-model",
+      timeoutMs: 5,
+    });
     const timeoutResult = await timedOut.generate({ description: "x" });
     expect(timeoutResult).toMatchObject({
       ok: false,
@@ -247,7 +257,9 @@ describe("Workers AI config generator", () => {
     const missingResult = await missing.generator.generate({ description: "use shared partial" });
     expect(missingResult.ok).toBe(false);
     if (!missingResult.ok) {
-      expect(missingResult.issues?.some((i) => /prompt partial not found/.test(i.message))).toBe(true);
+      expect(missingResult.issues?.some((i) => /prompt partial not found/.test(i.message))).toBe(
+        true,
+      );
     }
 
     const present = generatorWith(handler, {

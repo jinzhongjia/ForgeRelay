@@ -21,10 +21,7 @@ export interface HighlightToken {
 }
 
 interface HighlighterLike {
-  codeToTokensBase(
-    code: string,
-    options: { lang: string; theme: string },
-  ): HighlightToken[][];
+  codeToTokensBase(code: string, options: { lang: string; theme: string }): HighlightToken[][];
 }
 
 /** Files larger than this are shown plain (span-per-token DOM stays cheap). */

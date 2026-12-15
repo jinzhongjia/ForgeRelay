@@ -169,26 +169,27 @@ export async function syncGitHub(ctx: HubContext): Promise<GitHubSyncResult> {
   } catch (error) {
     failure = errorMessage(error);
     ctx.log("warn", "github_sync_failed", { error: failure });
-  } finally {
-    const at = ctx.now();
-    const result: GitHubSyncResult =
-      failure === undefined
-        ? { ok: true, installations: installationCount, repositories: repositoryCount }
-        : {
-            ok: false,
-            installations: installationCount,
-            repositories: repositoryCount,
-            error: failure,
-          };
-    try {
-      setMeta(ctx, "next_github_sync_at", String(at + SYNC_INTERVAL_MS));
-      setMeta(ctx, "last_github_sync_at", String(at));
-      setMeta(ctx, "last_github_sync_result", JSON.stringify({ ...result, at }));
-    } catch (error) {
-      ctx.log("warn", "github_sync_meta_failed", { error: errorMessage(error) });
-    }
-    return result;
   }
+  // Every error above is caught, so this always runs (formerly a `finally`
+  // with `return`, which would also swallow exceptions).
+  const at = ctx.now();
+  const result: GitHubSyncResult =
+    failure === undefined
+      ? { ok: true, installations: installationCount, repositories: repositoryCount }
+      : {
+          ok: false,
+          installations: installationCount,
+          repositories: repositoryCount,
+          error: failure,
+        };
+  try {
+    setMeta(ctx, "next_github_sync_at", String(at + SYNC_INTERVAL_MS));
+    setMeta(ctx, "last_github_sync_at", String(at));
+    setMeta(ctx, "last_github_sync_result", JSON.stringify({ ...result, at }));
+  } catch (error) {
+    ctx.log("warn", "github_sync_meta_failed", { error: errorMessage(error) });
+  }
+  return result;
 }
 
 /**

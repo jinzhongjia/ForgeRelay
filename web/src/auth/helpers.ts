@@ -23,7 +23,9 @@ export function passwordHint(password: string, username = "jinzhongjia"): string
   if (password.length < 12) return `密码太短：至少需要 12 个字符（当前 ${password.length} 个）`;
   if (password.length > 256) return "密码太长：最多 256 个字符";
   if (password.toLowerCase() === username.toLowerCase()) return "密码不能与用户名相同";
-  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((re) => re.test(password)).length;
+  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((re) =>
+    re.test(password),
+  ).length;
   if (password.length >= 20 && classes >= 3) return "密码强度较好";
   if (classes >= 3) return "密码长度达标；混合大小写、数字与符号会更强";
   return "密码长度达标；建议加入大小写、数字或符号";
@@ -82,10 +84,8 @@ export function downloadTextFile(
     clickAnchor?: (url: string, filename: string) => void;
   } = {},
 ): void {
-  const createObjectURL =
-    deps.createObjectURL ?? ((blob: Blob) => URL.createObjectURL(blob));
-  const revokeObjectURL =
-    deps.revokeObjectURL ?? ((url: string) => URL.revokeObjectURL(url));
+  const createObjectURL = deps.createObjectURL ?? ((blob: Blob) => URL.createObjectURL(blob));
+  const revokeObjectURL = deps.revokeObjectURL ?? ((url: string) => URL.revokeObjectURL(url));
   const clickAnchor =
     deps.clickAnchor ??
     ((url: string, name: string) => {

@@ -85,11 +85,9 @@ describe("RevokeDialog", () => {
   it("keeps the confirm button disabled until the typed slug matches exactly", async () => {
     const onClose = vi.fn();
     const onDone = vi.fn();
-    render(
-      () => (
-        <RevokeDialog device={baseDevice} open={true} onClose={onClose} onDone={onDone} />
-      ),
-    );
+    render(() => (
+      <RevokeDialog device={baseDevice} open={true} onClose={onClose} onDone={onDone} />
+    ));
 
     const confirm = screen.getByRole("button", { name: "确认吊销" }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);

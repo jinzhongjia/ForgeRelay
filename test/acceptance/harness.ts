@@ -3,11 +3,7 @@ import { makeTestContext, type TestContext } from "../helpers";
 import type { ClassifyInput, ClassifyResult } from "../../src/ai/types";
 import { createDispatcher } from "../../src/daemons/dispatcher";
 import type { Dispatcher } from "../../src/daemons/types";
-import {
-  createEnrollmentToken,
-  getDaemonBySlug,
-  handleEnroll,
-} from "../../src/daemons/enrollment";
+import { createEnrollmentToken, getDaemonBySlug, handleEnroll } from "../../src/daemons/enrollment";
 import { acceptSession, handleFrame } from "../../src/daemons/session";
 import { handleMcp } from "../../src/executions/mcp";
 import { saveConfig, type SaveConfigResult } from "../../src/config/store";
@@ -105,7 +101,9 @@ export function buildConfigYaml(options: BuildConfigOptions = {}): string {
           ],
           ...(options.fixGithub === false
             ? {}
-            : { github: { permissions: options.fixPermissions ?? { ...DEFAULT_FIX_PERMISSIONS } } }),
+            : {
+                github: { permissions: options.fixPermissions ?? { ...DEFAULT_FIX_PERMISSIONS } },
+              }),
         },
       ],
     },
@@ -188,7 +186,8 @@ export function issueCommentPayload(options: IssueCommentOptions = {}): Record<s
     user: { login: options.issueAuthor ?? sender },
     labels: (options.labels ?? []).map((name) => ({ name })),
   };
-  if (options.authorAssociation !== undefined) issue["author_association"] = options.authorAssociation;
+  if (options.authorAssociation !== undefined)
+    issue["author_association"] = options.authorAssociation;
   if (options.isPullRequest === true) issue["pull_request"] = {};
   const comment: Record<string, unknown> = {
     id: commentId,
@@ -196,7 +195,8 @@ export function issueCommentPayload(options: IssueCommentOptions = {}): Record<s
     html_url: `https://github.test/${options.repo ?? REPO}/issues/${issueNumber}#issuecomment-${commentId}`,
     user: { login: sender },
   };
-  if (options.authorAssociation !== undefined) comment["author_association"] = options.authorAssociation;
+  if (options.authorAssociation !== undefined)
+    comment["author_association"] = options.authorAssociation;
   return {
     action: "created",
     installation: { id: INSTALLATION_ID },
@@ -363,9 +363,7 @@ export interface Harness {
   completeAgent(daemonId: string, executionId: string, agentId?: string): Promise<void>;
 
   setClassifierResult(result: ClassifyResult): void;
-  stubClassifier(
-    handler: (input: ClassifyInput, call: number) => Promise<ClassifyResult>,
-  ): void;
+  stubClassifier(handler: (input: ClassifyInput, call: number) => Promise<ClassifyResult>): void;
   failNextClassifier(message?: string): void;
 
   saveConfigYaml(yaml: string, baseVersion: number | null): SaveConfigResult;
@@ -427,7 +425,11 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   for (const slug of DAEMON_SLUGS) {
     daemonIdBySlug.set(slug, await enrollDaemon(currentCtx, slug));
     if (options.maxConcurrent !== undefined) {
-      currentCtx.sql.run("UPDATE daemons SET max_concurrent = ? WHERE slug = ?", options.maxConcurrent, slug);
+      currentCtx.sql.run(
+        "UPDATE daemons SET max_concurrent = ? WHERE slug = ?",
+        options.maxConcurrent,
+        slug,
+      );
     }
   }
 
@@ -508,9 +510,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     return currentCtx.fakes.sockets.framesFor(daemonId).map((frame) => {
       const parsed = JSON.parse(frame) as Record<string, unknown>;
       const message = parsed["message"];
-      return (typeof message === "object" && message !== null
-        ? message
-        : parsed) as Record<string, unknown>;
+      return (typeof message === "object" && message !== null ? message : parsed) as Record<
+        string,
+        unknown
+      >;
     });
   }
 
@@ -536,14 +539,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     disconnectDaemon,
 
     async signBody(body: string, secret?: string): Promise<string> {
-      return "sha256=" + (await hmacSha256Hex(secret ?? currentCtx.secrets.webhookSecret, body));
+      return `sha256=${await hmacSha256Hex(secret ?? currentCtx.secrets.webhookSecret, body)}`;
     },
 
     async deliverWebhook(opts: DeliverOptions): Promise<DeliverResult> {
       const bodyText = opts.body ?? JSON.stringify(opts.payload ?? {});
       const signature =
-        opts.signature ??
-        (await harness.signBody(opts.signBody ?? bodyText, opts.signingSecret));
+        opts.signature ?? (await harness.signBody(opts.signBody ?? bodyText, opts.signingSecret));
       const headers = new Headers();
       headers.set("X-Hub-Signature-256", signature);
       headers.set("X-GitHub-Delivery", opts.deliveryId);
@@ -554,10 +556,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         headers,
         body: bodyText,
       });
-      const verification = await verifyGitHubWebhook(
-        request,
-        currentCtx.secrets.webhookSecret,
-      );
+      const verification = await verifyGitHubWebhook(request, currentCtx.secrets.webhookSecret);
       if (!verification.ok) {
         return {
           ok: false,
@@ -633,9 +632,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     async sendFrame(daemonId: string, generation: number, message: unknown): Promise<void> {
       const resolved = daemonIdForSlug(daemonId);
       const raw =
-        typeof message === "string"
-          ? message
-          : JSON.stringify({ type: "session", message });
+        typeof message === "string" ? message : JSON.stringify({ type: "session", message });
       await currentCtx.dispatcher.onMessage(currentCtx, resolved, generation, raw);
     },
 
@@ -713,11 +710,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       await harness.reply(daemonId, requestId, { accepted: true }, "send_agent_message_response");
     },
 
-    async completeAgent(
-      daemonId: string,
-      executionId: string,
-      agentId = "agent-1",
-    ): Promise<void> {
+    async completeAgent(daemonId: string, executionId: string, agentId = "agent-1"): Promise<void> {
       await harness.replyCreateAgent(daemonId, executionId, agentId);
       await harness.replyPrompt(daemonId, executionId);
       await harness.sendAgentUpdate(daemonId, agentId, "running");
@@ -763,9 +756,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       currentCtx.fakes.classifier.result = result;
     },
 
-    stubClassifier(
-      handler: (input: ClassifyInput, call: number) => Promise<ClassifyResult>,
-    ): void {
+    stubClassifier(handler: (input: ClassifyInput, call: number) => Promise<ClassifyResult>): void {
       const fake = currentCtx.fakes.classifier;
       fake.classify = async (input: ClassifyInput): Promise<ClassifyResult> => {
         fake.inputs.push(input);
@@ -877,9 +868,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     },
 
     commentBodies(): string[] {
-      return harness
-        .githubCalls("createComment")
-        .map((args) => String(args[3]));
+      return harness.githubCalls("createComment").map((args) => String(args[3]));
     },
 
     githubCalls(method: string): unknown[][] {

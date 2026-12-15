@@ -14,7 +14,7 @@ function webhookPayload(): Record<string, unknown> {
 }
 
 async function sign(body: string | Uint8Array, secret = SECRET): Promise<string> {
-  return "sha256=" + (await hmacSha256Hex(secret, body));
+  return `sha256=${await hmacSha256Hex(secret, body)}`;
 }
 
 interface RequestOptions {
@@ -81,7 +81,7 @@ describe("verifyGitHubWebhook", () => {
   it("rejects a tampered signature with 401", async () => {
     const body = JSON.stringify(webhookPayload());
     const good = await sign(body);
-    const tampered = "sha256=" + (good.slice("sha256=".length).startsWith("0") ? "1" : "0") + good.slice("sha256=".length + 1);
+    const tampered = `sha256=${good.slice("sha256=".length).startsWith("0") ? "1" : "0"}${good.slice("sha256=".length + 1)}`;
 
     const result = await verifyGitHubWebhook(makeRequest(body, { signature: tampered }), SECRET);
 
@@ -100,10 +100,7 @@ describe("verifyGitHubWebhook", () => {
   });
 
   it("rejects a missing signature header with 401", async () => {
-    const result = await verifyGitHubWebhook(
-      makeRequest(JSON.stringify(webhookPayload())),
-      SECRET,
-    );
+    const result = await verifyGitHubWebhook(makeRequest(JSON.stringify(webhookPayload())), SECRET);
     expect(result).toEqual({ ok: false, status: 401, reason: "signature_header_missing" });
   });
 
@@ -242,7 +239,7 @@ describe("verifySignature / hashWebhookSignature (ported upstream helpers)", () 
     const payload = JSON.stringify(webhookPayload());
     const signature = await sign(payload);
     expect(await verifySignature(SECRET, payload, signature)).toBe(true);
-    expect(await verifySignature(SECRET, payload + " ", signature)).toBe(false);
+    expect(await verifySignature(SECRET, `${payload} `, signature)).toBe(false);
     expect(await verifySignature(SECRET, payload, "sha256=short")).toBe(false);
   });
 

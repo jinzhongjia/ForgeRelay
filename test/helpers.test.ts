@@ -39,9 +39,7 @@ describe("makeTestContext", () => {
     expect(a.ctx.uuid()).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
-    expect(Array.from(a.ctx.randomBytes(8))).toEqual(
-      Array.from(b.ctx.randomBytes(8)),
-    );
+    expect(Array.from(a.ctx.randomBytes(8))).toEqual(Array.from(b.ctx.randomBytes(8)));
     expect(a.ctx.randomBytes(4)).not.toEqual(a.ctx.randomBytes(4));
   });
 
@@ -62,12 +60,7 @@ describe("makeTestContext", () => {
       "deleteReaction",
       "createComment",
     ]);
-    expect(fakes.github.calls[1]?.args).toEqual([
-      7,
-      "o/r",
-      { kind: "issue", number: 3 },
-      1000,
-    ]);
+    expect(fakes.github.calls[1]?.args).toEqual([7, "o/r", { kind: "issue", number: 3 }, 1000]);
     expect(fakes.github.calls[2]?.args).toEqual([7, "o/r", 3, "hello"]);
   });
 
@@ -119,9 +112,7 @@ describe("makeTestContext", () => {
 
     ctx.sockets.close("daemon-1", 4403, "revoked");
     expect(ctx.sockets.connected("daemon-1")).toBeUndefined();
-    expect(fakes.sockets.closed).toEqual([
-      { daemonId: "daemon-1", code: 4403, reason: "revoked" },
-    ]);
+    expect(fakes.sockets.closed).toEqual([{ daemonId: "daemon-1", code: 4403, reason: "revoked" }]);
   });
 
   it("fake Dispatcher records calls and returns a configurable outcome", async () => {
@@ -171,9 +162,12 @@ describe("makeTestContext", () => {
     audit(ctx, "panel:user", "daemon.revoke", "daemon-1", { reason: "test" });
     clock.advance(10);
     audit(ctx, "system", "config.save");
-    const rows = ctx.sql.all<{ actor: string; action: string; target: string | null; detail: string | null }>(
-      "SELECT actor, action, target, detail FROM audit_log ORDER BY id",
-    );
+    const rows = ctx.sql.all<{
+      actor: string;
+      action: string;
+      target: string | null;
+      detail: string | null;
+    }>("SELECT actor, action, target, detail FROM audit_log ORDER BY id");
     expect(rows).toHaveLength(2);
     expect(rows[0]?.target).toBe("daemon-1");
     expect(rows[0]?.detail).toContain("test");

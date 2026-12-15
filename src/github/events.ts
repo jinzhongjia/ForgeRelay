@@ -200,9 +200,7 @@ export type IssueCommentPayload = z.infer<typeof IssueCommentPayloadSchema>;
 export type IssuesPayload = z.infer<typeof IssuesPayloadSchema>;
 export type PullRequestPayload = z.infer<typeof PullRequestPayloadSchema>;
 export type PullRequestReviewPayload = z.infer<typeof PullRequestReviewPayloadSchema>;
-export type PullRequestReviewCommentPayload = z.infer<
-  typeof PullRequestReviewCommentPayloadSchema
->;
+export type PullRequestReviewCommentPayload = z.infer<typeof PullRequestReviewCommentPayloadSchema>;
 
 /**
  * Build a `NormalizedGitHubEvent` from a verified webhook payload, mirroring upstream

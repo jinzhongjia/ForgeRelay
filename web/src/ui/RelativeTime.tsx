@@ -22,7 +22,11 @@ export function RelativeTime(props: RelativeTimeProps) {
   const full = createMemo(() => formatDateTime(props.time ?? null));
 
   return (
-    <time class={`relative-time ${props.class ?? ""}`} datetime={props.time != null ? new Date(props.time).toISOString() : undefined} title={full()}>
+    <time
+      class={`relative-time ${props.class ?? ""}`}
+      datetime={props.time != null ? new Date(props.time).toISOString() : undefined}
+      title={full()}
+    >
       {text()}
     </time>
   );

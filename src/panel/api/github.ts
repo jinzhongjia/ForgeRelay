@@ -106,11 +106,20 @@ export async function handleSetRepositoryEnabled(
   // Audited by the PanelServices implementation itself (github-sync.ts),
   // exactly as the HTML toggle handler relies on — no second row here.
   await ac.services.setRepositoryEnabled(installationId, repositoryId, input.enabled, ac.username);
-  const body: SetRepositoryEnabledResponse = { ok: true, installationId, repositoryId, enabled: input.enabled };
+  const body: SetRepositoryEnabledResponse = {
+    ok: true,
+    installationId,
+    repositoryId,
+    enabled: input.enabled,
+  };
   return jsonResponse(body);
 }
 
-export async function handleReplayReceipt(ac: PanelApiContext, receiptId: string, rawBody: unknown): Promise<Response> {
+export async function handleReplayReceipt(
+  ac: PanelApiContext,
+  receiptId: string,
+  rawBody: unknown,
+): Promise<Response> {
   parseWith(emptySchema, rawBody);
   await ac.services.replayReceipt(receiptId);
   audit(ac.ctx, ac.username, "receipt.replay", receiptId, {});

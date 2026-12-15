@@ -271,19 +271,12 @@ function makeFakeDispatcher(outcome?: DispatchOutcome): FakeDispatcher {
     tryDispatchCalls: [],
     outcome: outcome ?? "dispatched",
     nextTimer: null,
-    async tryDispatch(
-      _ctx: HubContext,
-      runId: string,
-    ): Promise<DispatchOutcome> {
+    async tryDispatch(_ctx: HubContext, runId: string): Promise<DispatchOutcome> {
       calls.push({ method: "tryDispatch", args: [runId] });
       fake.tryDispatchCalls.push(runId);
       return fake.outcome;
     },
-    async onConnected(
-      _ctx: HubContext,
-      daemonId: string,
-      generation: number,
-    ): Promise<void> {
+    async onConnected(_ctx: HubContext, daemonId: string, generation: number): Promise<void> {
       calls.push({ method: "onConnected", args: [daemonId, generation] });
     },
     async onMessage(
@@ -294,11 +287,7 @@ function makeFakeDispatcher(outcome?: DispatchOutcome): FakeDispatcher {
     ): Promise<void> {
       calls.push({ method: "onMessage", args: [daemonId, generation, raw] });
     },
-    async onDisconnected(
-      _ctx: HubContext,
-      daemonId: string,
-      generation: number,
-    ): Promise<void> {
+    async onDisconnected(_ctx: HubContext, daemonId: string, generation: number): Promise<void> {
       calls.push({ method: "onDisconnected", args: [daemonId, generation] });
     },
     async runTimers(_ctx: HubContext): Promise<void> {

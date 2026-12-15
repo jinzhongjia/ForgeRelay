@@ -82,7 +82,12 @@ describe("buildTimeline (S2)", () => {
 
   it("running run: 运行中 is current once startedAt exists", () => {
     const steps = buildTimeline(
-      detailWith({ status: "running", dispatchedAt: 1_700_000_001_000, startedAt: 1_700_000_002_000, finishedAt: null }),
+      detailWith({
+        status: "running",
+        dispatchedAt: 1_700_000_001_000,
+        startedAt: 1_700_000_002_000,
+        finishedAt: null,
+      }),
     );
     expect(steps[2]?.state).toBe("done");
     expect(steps[3]?.state).toBe("current");

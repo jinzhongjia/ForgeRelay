@@ -39,9 +39,23 @@ describe("normalizeTotpCode", () => {
 
 describe("authErrorMessage", () => {
   it("appends the retry delay for 429s", () => {
-    const error = new ApiError(429, "rate_limited", "请求过于频繁，请稍后再试", undefined, undefined, 45);
+    const error = new ApiError(
+      429,
+      "rate_limited",
+      "请求过于频繁，请稍后再试",
+      undefined,
+      undefined,
+      45,
+    );
     expect(authErrorMessage(error)).toContain("约 45 秒");
-    const minutes = new ApiError(429, "rate_limited", "请求过于频繁，请稍后再试", undefined, undefined, 120);
+    const minutes = new ApiError(
+      429,
+      "rate_limited",
+      "请求过于频繁，请稍后再试",
+      undefined,
+      undefined,
+      120,
+    );
     expect(authErrorMessage(minutes)).toContain("约 2 分钟");
   });
 
@@ -60,7 +74,11 @@ describe("downloadTextFile", () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(clickAnchor).toHaveBeenCalledWith("blob:fake-url", "codes.txt");
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake-url");
-    const order = [createObjectURL.mock.invocationCallOrder[0], clickAnchor.mock.invocationCallOrder[0], revokeObjectURL.mock.invocationCallOrder[0]];
+    const order = [
+      createObjectURL.mock.invocationCallOrder[0],
+      clickAnchor.mock.invocationCallOrder[0],
+      revokeObjectURL.mock.invocationCallOrder[0],
+    ];
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 

@@ -145,7 +145,11 @@ export function buildRequest(
   });
 }
 
-export function cookieHeaderFor(response: Response, publicUrl: string, kind: "session" | "mfa"): string | null {
+export function cookieHeaderFor(
+  response: Response,
+  publicUrl: string,
+  kind: "session" | "mfa",
+): string | null {
   const name = kind === "session" ? sessionCookieName(publicUrl) : mfaCookieName(publicUrl);
   const value = responseCookieValue(response, name);
   return value === null ? null : `${name}=${value}`;
@@ -231,7 +235,12 @@ export async function runSetupFlow(client: AuthClient, ctx: TestContext): Promis
   const sessionToken = sessionCookie?.split("=")[1] ?? "";
   registerSecret(sessionToken);
   const account = ctx.sql.one<{ id: string }>("SELECT id FROM accounts LIMIT 1");
-  return { secret, recoveryCodes, sessionCookie: sessionCookie as string, accountId: account?.id ?? "" };
+  return {
+    secret,
+    recoveryCodes,
+    sessionCookie: sessionCookie as string,
+    accountId: account?.id ?? "",
+  };
 }
 
 /** Full password -> MFA login; returns the new session Cookie header. */
@@ -258,7 +267,7 @@ export async function loginWithTotp(
     { code },
     { ...options, cookie: mfaCookie as string },
   );
-  const mfa = await readBody<any>(mfaRes, "auth/mfa");
+  await readBody<any>(mfaRes, "auth/mfa");
   expect(mfaRes.status).toBe(200);
   const sessionCookie = cookieHeaderFor(mfaRes, ctx.publicUrl, "session");
   expect(sessionCookie).not.toBeNull();

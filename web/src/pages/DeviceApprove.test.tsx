@@ -62,10 +62,7 @@ function stubDeviceApi(overrides: {
         });
       }
       if (url === "/panel/api/device/approve") {
-        return fakeResponse(
-          overrides.approveStatus ?? 200,
-          overrides.approveBody ?? { ok: true },
-        );
+        return fakeResponse(overrides.approveStatus ?? 200, overrides.approveBody ?? { ok: true });
       }
       if (url === "/panel/api/device/deny") {
         return fakeResponse(overrides.denyStatus ?? 200, overrides.denyBody ?? { ok: true });

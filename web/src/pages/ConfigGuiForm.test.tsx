@@ -182,9 +182,7 @@ describe("ConfigGuiForm", () => {
     expect(inputById("gui-env-0-cwd").value).toBe("/Users/jin/code/other-repo");
 
     fireEvent.change(daemonSelect, { target: { value: "win-box" } });
-    expect(
-      (doc()["environments"] as Array<Record<string, unknown>>)[0]!["daemon"],
-    ).toBe("win-box");
+    expect((doc()["environments"] as Array<Record<string, unknown>>)[0]!["daemon"]).toBe("win-box");
     await waitFor(() => {
       const winSelect = document.getElementById("gui-env-0-cwd-project") as HTMLSelectElement;
       expect(Array.from(winSelect.options).map((option) => option.value)).toContain(
@@ -308,9 +306,7 @@ describe("ConfigGuiForm", () => {
     )[0]!;
     const prompt = steps["prompt"] as Array<Record<string, unknown>>;
     expect(prompt[2]).toEqual({ include: "partials/other.md" });
-    expect(screen.getByTestId("preview").textContent ?? "").toContain(
-      "include: partials/other.md",
-    );
+    expect(screen.getByTestId("preview").textContent ?? "").toContain("include: partials/other.md");
   });
 });
 

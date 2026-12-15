@@ -158,9 +158,7 @@ describe("simulate", () => {
     const fix = result.perTrigger.find((entry) => entry.name === "fix");
     expect(fix?.routing).toMatchObject({ source: "ai", environment: "win" });
     expect(snapshot(ctx)).toEqual(before);
-    expect(
-      ctx.fakes.github.calls.filter((call) => call.method === "createComment"),
-    ).toEqual([]);
+    expect(ctx.fakes.github.calls.filter((call) => call.method === "createComment")).toEqual([]);
   });
 
   it("uses a draft yaml without saving it", async () => {

@@ -80,7 +80,10 @@ describe("config GUI yaml helpers", () => {
     const doc = parseGuiConfig(SAMPLE);
     expect(doc.ok).toBe(true);
     if (!doc.ok) return;
-    const trigger = readRecord(readArray(doc.doc, "triggers")[0] as Record<string, unknown>, "filters");
+    const trigger = readRecord(
+      readArray(doc.doc, "triggers")[0] as Record<string, unknown>,
+      "filters",
+    );
     expect(readString(trigger, "pattern")).toBe("@forge");
     expect(readStringList(trigger, "from_users")).toEqual(["jinzhongjia"]);
     expect(readBoolean(trigger, "missing")).toBe(false);

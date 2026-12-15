@@ -69,8 +69,7 @@ export interface CompiledGitHubAuthority {
  * (documented deviation).
  */
 export type CompiledPromptBlock =
-  | { kind: "text"; value: string }
-  | { kind: "include"; path: string };
+  { kind: "text"; value: string } | { kind: "include"; path: string };
 
 export interface CompiledStep {
   id: string;
@@ -310,9 +309,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
   } catch (error) {
     return {
       ok: false,
-      errors: [
-        { path: [], message: error instanceof Error ? error.message : "invalid YAML" },
-      ],
+      errors: [{ path: [], message: error instanceof Error ? error.message : "invalid YAML" }],
       warnings: [],
     };
   }
@@ -496,12 +493,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     // Filter input references must name declared inputs (ported
     // validateInputFilters).
     for (const [name, value] of Object.entries(trigger.filters?.inputs ?? {})) {
-      const filterInputPath: (string | number)[] = [
-        ...triggerPath,
-        "filters",
-        "inputs",
-        name,
-      ];
+      const filterInputPath: (string | number)[] = [...triggerPath, "filters", "inputs", name];
       const definition = declaredInputs[name];
       if (definition === undefined) {
         errors.push({
@@ -797,7 +789,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         ["mode", step.agent.mode],
         ["thinkingOptionId", step.agent.thinkingOptionId],
       ] as const) {
-        if (value !== undefined && value.includes("${{")) {
+        if (value?.includes("${{")) {
           errors.push({
             path: [...stepPath, "agent", field],
             message: `trigger ${trigger.name} step ${step.id} agent.${field}: dynamic agent templates are not supported`,
@@ -840,9 +832,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
 
     // Bot-loop warning (design §4.3): admitting a "[bot]" login while a step
     // can write issues/PRs may let the agent's own events retrigger itself.
-    admitsBot = (trigger.filters?.from_users ?? []).some((login) =>
-      login.endsWith("[bot]"),
-    );
+    admitsBot = (trigger.filters?.from_users ?? []).some((login) => login.endsWith("[bot]"));
     if (admitsBot && stepRequestsWrite) {
       warnings.push({
         path: [...triggerPath, "filters", "from_users"],
@@ -865,17 +855,12 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       daemon: environment.daemon,
       cwd: environment.cwd,
       ...(environment.profile !== undefined ? { profile: environment.profile } : {}),
-      ...(environment.worktree !== undefined
-        ? { worktree: cloneJson(environment.worktree) }
-        : {}),
+      ...(environment.worktree !== undefined ? { worktree: cloneJson(environment.worktree) } : {}),
     })),
     triggers: authored.triggers.map((trigger) => ({
       name: trigger.name,
       on: trigger.on,
-      maxRuntimeMs: parseDurationMs(
-        trigger.max_runtime,
-        `trigger ${trigger.name} max_runtime`,
-      ),
+      maxRuntimeMs: parseDurationMs(trigger.max_runtime, `trigger ${trigger.name} max_runtime`),
       ...(trigger.filters !== undefined ? { filters: cloneJson(trigger.filters) } : {}),
       inputs: Object.fromEntries(
         Object.entries(trigger.inputs ?? {}).map(([name, input]) => [
@@ -891,9 +876,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       ...(trigger.routing !== undefined
         ? {
             routing: {
-              ...(trigger.routing.input !== undefined
-                ? { input: trigger.routing.input }
-                : {}),
+              ...(trigger.routing.input !== undefined ? { input: trigger.routing.input } : {}),
               ...(trigger.routing.label_prefix !== undefined
                 ? { labelPrefix: trigger.routing.label_prefix }
                 : {}),
@@ -901,8 +884,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
               default: trigger.routing.default,
               auto: {
                 enabled: trigger.routing.auto?.enabled ?? false,
-                minConfidence:
-                  trigger.routing.auto?.min_confidence ?? DEFAULT_MIN_CONFIDENCE,
+                minConfidence: trigger.routing.auto?.min_confidence ?? DEFAULT_MIN_CONFIDENCE,
               },
             },
           }

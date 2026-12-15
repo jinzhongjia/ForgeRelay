@@ -52,7 +52,12 @@ import {
   handleSetDeviceExecute,
   handleSetDeviceMaxConcurrent,
 } from "./devices";
-import { handleGithub, handleReplayReceipt, handleSetRepositoryEnabled, handleSyncGithub } from "./github";
+import {
+  handleGithub,
+  handleReplayReceipt,
+  handleSetRepositoryEnabled,
+  handleSyncGithub,
+} from "./github";
 import {
   handleActivateConfig,
   handleConfigDiff,
@@ -128,8 +133,7 @@ export function resolveSecretFlags(deps: PanelDeps): PanelSecretFlags {
     if (typeof value === "boolean") return value;
     return value !== "";
   };
-  const secretIsSet = (value: string | undefined): boolean =>
-    value !== undefined && value !== "";
+  const secretIsSet = (value: string | undefined): boolean => value !== undefined && value !== "";
   return {
     webhookSecretSet:
       deps.secrets?.webhookSecretSet ??
@@ -150,8 +154,7 @@ export function resolveSecretFlags(deps: PanelDeps): PanelSecretFlags {
       fromEnv("COMPLETION_SECRET") ??
       secretIsSet(ctx.secrets.completionSecret),
     appIdSet: deps.secrets?.appIdSet ?? secretIsSet(ctx.secrets.appId),
-    appPrivateKeySet:
-      deps.secrets?.appPrivateKeySet ?? secretIsSet(ctx.secrets.appPrivateKeyPem),
+    appPrivateKeySet: deps.secrets?.appPrivateKeySet ?? secretIsSet(ctx.secrets.appPrivateKeyPem),
     setupTokenSet:
       deps.secrets?.setupTokenSet ??
       deps.setupTokenSet ??
@@ -170,7 +173,10 @@ function decodeSegment(segment: string): string {
 
 async function dispatch(ac: PanelApiContext): Promise<Response> {
   const { request, url } = ac;
-  const segments = url.pathname.split("/").filter((part) => part !== "").map(decodeSegment);
+  const segments = url.pathname
+    .split("/")
+    .filter((part) => part !== "")
+    .map(decodeSegment);
   if (segments[0] !== "panel" || segments[1] !== "api" || segments.length < 3) {
     throw notFound("api route not found");
   }
@@ -358,7 +364,13 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
         assertMethod(request, "POST");
         return handleSyncGithub(ac, await mutationBody());
       }
-      if (a === "repositories" && rest.length === 5 && d === "enabled" && b !== undefined && c !== undefined) {
+      if (
+        a === "repositories" &&
+        rest.length === 5 &&
+        d === "enabled" &&
+        b !== undefined &&
+        c !== undefined
+      ) {
         assertMethod(request, "POST");
         return handleSetRepositoryEnabled(ac, b, c, await mutationBody());
       }
@@ -432,9 +444,12 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       }
       if (a !== undefined && rest.length === 2) {
         if (request.method.toUpperCase() === "GET") return handleGetPartial(ac, a);
-        if (request.method.toUpperCase() === "PUT") return handlePutPartial(ac, a, await mutationBody());
-        if (request.method.toUpperCase() === "POST") return handleRestorePartial(ac, a, await mutationBody());
-        if (request.method.toUpperCase() === "DELETE") return handleDeletePartial(ac, a, await mutationBody());
+        if (request.method.toUpperCase() === "PUT")
+          return handlePutPartial(ac, a, await mutationBody());
+        if (request.method.toUpperCase() === "POST")
+          return handleRestorePartial(ac, a, await mutationBody());
+        if (request.method.toUpperCase() === "DELETE")
+          return handleDeletePartial(ac, a, await mutationBody());
         assertMethod(request, "PUT");
       }
       throw notFound("api route not found");
@@ -483,8 +498,7 @@ async function resolvePrincipal(
 
   const authorization = request.headers.get("authorization");
   if (authorization !== null && authorization.trim() !== "") {
-    const debugGet =
-      isDebugRoute(url.pathname) && request.method.toUpperCase() === "GET";
+    const debugGet = isDebugRoute(url.pathname) && request.method.toUpperCase() === "GET";
     if (!debugGet || !authorization.startsWith("Bearer ")) return unauthorized();
     const presented = authorization.slice("Bearer ".length).trim();
     const row = await authenticateApiKey(

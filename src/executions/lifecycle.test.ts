@@ -84,7 +84,10 @@ function seedExecution(
   return executionId;
 }
 
-function reactionState(ctx: TestContext, runId: string): {
+function reactionState(
+  ctx: TestContext,
+  runId: string,
+): {
   status: string;
   reaction_id: number | null;
   reaction_content: string | null;
@@ -93,18 +96,13 @@ function reactionState(ctx: TestContext, runId: string): {
     status: string;
     reaction_id: number | null;
     reaction_content: string | null;
-  }>(
-    "SELECT status, reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
-    runId,
-  );
+  }>("SELECT status, reaction_id, reaction_content FROM trigger_runs WHERE id = ?", runId);
   if (row === undefined) throw new Error(`run ${runId} missing`);
   return row;
 }
 
 function githubCalls(ctx: TestContext, method: string): unknown[][] {
-  return ctx.fakes.github.calls
-    .filter((call) => call.method === method)
-    .map((call) => call.args);
+  return ctx.fakes.github.calls.filter((call) => call.method === method).map((call) => call.args);
 }
 
 function commentBodies(ctx: TestContext): string[] {
@@ -280,12 +278,10 @@ describe("reaction lifecycle on run terminal states", () => {
     // Completion comment unaffected by the reaction failures.
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(commentBodies(ctx)[0]).toContain("still succeeded");
-    expect(
-      ctx.fakes.logs.some((entry) => entry.event === "reply_delete_reaction_failed"),
-    ).toBe(true);
-    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_failed")).toBe(
+    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_delete_reaction_failed")).toBe(
       true,
     );
+    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_failed")).toBe(true);
   });
 
   it("a run without a stored 👀 still gets the terminal reaction (no delete)", async () => {

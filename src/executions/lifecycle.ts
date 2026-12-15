@@ -1,9 +1,5 @@
 import type { HubContext } from "../hub/context";
-import {
-  HUB_REPLY_MARKER,
-  formatHubComment,
-  type HubCommentKind,
-} from "../hub/comment-format";
+import { HUB_REPLY_MARKER, formatHubComment, type HubCommentKind } from "../hub/comment-format";
 import { reactToRunOutcome } from "../hub/replies";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
@@ -191,7 +187,11 @@ function updateIntentFlags(
   );
   if (!changed) return execution.launchIntent;
   const merged: LaunchIntent = { ...execution.launchIntent, ...flags };
-  ctx.sql.run("UPDATE executions SET launch_intent = ? WHERE id = ?", JSON.stringify(merged), execution.id);
+  ctx.sql.run(
+    "UPDATE executions SET launch_intent = ? WHERE id = ?",
+    JSON.stringify(merged),
+    execution.id,
+  );
   return merged;
 }
 
@@ -201,12 +201,9 @@ function attachAgent(
   agentId: string | null | undefined,
   workspaceId: string | null | undefined,
 ): void {
-  const nextAgent =
-    typeof agentId === "string" && agentId !== "" ? agentId : execution.agentId;
+  const nextAgent = typeof agentId === "string" && agentId !== "" ? agentId : execution.agentId;
   const nextWorkspace =
-    typeof workspaceId === "string" && workspaceId !== ""
-      ? workspaceId
-      : execution.workspaceId;
+    typeof workspaceId === "string" && workspaceId !== "" ? workspaceId : execution.workspaceId;
   if (nextAgent === execution.agentId && nextWorkspace === execution.workspaceId) return;
   ctx.sql.run(
     "UPDATE executions SET agent_id = ?, workspace_id = ?, updated_at = ? WHERE id = ?",
@@ -477,8 +474,7 @@ async function finalizeExecution(
       "SELECT status FROM trigger_runs WHERE id = ?",
       existing.runId,
     );
-    const runAlreadyTerminal =
-      runNow !== undefined && RUN_TERMINAL_STATUSES.has(runNow.status);
+    const runAlreadyTerminal = runNow !== undefined && RUN_TERMINAL_STATUSES.has(runNow.status);
 
     let nextStepExists = false;
     if (runAlreadyTerminal) {
@@ -537,7 +533,9 @@ async function finalizeExecution(
   if (runFinal && !outcome.runAlreadyTerminal) {
     const body =
       terminalStatus === "succeeded"
-        ? (summary !== null && summary.trim() !== "" ? summary : "Completed.")
+        ? summary !== null && summary.trim() !== ""
+          ? summary
+          : "Completed."
         : `Execution failed: ${summary !== null && summary.trim() !== "" ? summary : (error ?? "failed")}`;
     await postRunComment(
       ctx,
@@ -667,9 +665,7 @@ export async function finishExecution(
   return failExecution(ctx, executionId, summary.trim() !== "" ? summary : "failed", summary);
 }
 
-export function deadlineReasonFor(
-  kind: "startup" | "hard" | "idle",
-): string {
+export function deadlineReasonFor(kind: "startup" | "hard" | "idle"): string {
   if (kind === "startup") return "startup_timeout";
   if (kind === "hard") return "step_hard_timeout";
   return "step_idle_timeout";

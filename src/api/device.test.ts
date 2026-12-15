@@ -204,8 +204,9 @@ describe("POST /api/device/token poll", () => {
     // Immediately again: still too soon for the grown interval.
     const third = await handleDeviceRequest(ctx, tokenRequest(device_code));
     expect(((await third.json()) as Record<string, unknown>).error).toBe("slow_down");
-    expect(ctx.sql.one<{ interval_ms: number }>("SELECT interval_ms FROM device_authorizations"))
-      .toMatchObject({ interval_ms: 15_000 });
+    expect(
+      ctx.sql.one<{ interval_ms: number }>("SELECT interval_ms FROM device_authorizations"),
+    ).toMatchObject({ interval_ms: 15_000 });
 
     ctx.clock.advance(15_000);
     const due = await handleDeviceRequest(ctx, tokenRequest(device_code));
@@ -241,7 +242,11 @@ describe("POST /api/device/token poll", () => {
     expect(body.scope).toBe("config:read config:write");
 
     const keys = ctx.sql.all<{
-      name: string; prefix: string; scopes: string; expires_at: number; account_id: string;
+      name: string;
+      prefix: string;
+      scopes: string;
+      expires_at: number;
+      account_id: string;
     }>("SELECT name, prefix, scopes, expires_at, account_id FROM api_keys");
     expect(keys).toHaveLength(1);
     expect(keys[0]?.name).toBe("device: test-agent");
@@ -253,9 +258,12 @@ describe("POST /api/device/token poll", () => {
 
     const token = body.access_token as string;
     const prefix = keys[0]?.prefix as string;
-    const auditRows = ctx.sql.all<{ actor: string; action: string; target: string | null; detail: string | null }>(
-      "SELECT actor, action, target, detail FROM audit_log WHERE action = 'device.token_issued'",
-    );
+    const auditRows = ctx.sql.all<{
+      actor: string;
+      action: string;
+      target: string | null;
+      detail: string | null;
+    }>("SELECT actor, action, target, detail FROM audit_log WHERE action = 'device.token_issued'");
     expect(auditRows).toHaveLength(1);
     expect(auditRows[0]?.actor).toBe(`token:${prefix}`);
     expect(auditRows[0]?.detail).toContain(prefix);
@@ -277,7 +285,10 @@ describe("POST /api/device/token poll", () => {
     const accountId = seedAccount(ctx);
     const denied = await issueCode(ctx, ["config:read"], "203.0.113.60");
     ctx.sql.run("UPDATE device_authorizations SET status = 'denied', decided_at = ?", ctx.now());
-    const deniedRes = await handleDeviceRequest(ctx, tokenRequest(denied.device_code, "203.0.113.60"));
+    const deniedRes = await handleDeviceRequest(
+      ctx,
+      tokenRequest(denied.device_code, "203.0.113.60"),
+    );
     expect(deniedRes.status).toBe(400);
     expect(((await deniedRes.json()) as Record<string, unknown>).error).toBe("access_denied");
     expect(ctx.sql.one("SELECT COUNT(*) AS n FROM device_authorizations")).toMatchObject({ n: 0 });
@@ -285,10 +296,7 @@ describe("POST /api/device/token poll", () => {
     expect(((await again.json()) as Record<string, unknown>).error).toBe("invalid_grant");
 
     const late = await issueCode(ctx, ["config:read"], "203.0.113.61");
-    ctx.sql.run(
-      "UPDATE device_authorizations SET status = 'approved', account_id = ?",
-      accountId,
-    );
+    ctx.sql.run("UPDATE device_authorizations SET status = 'approved', account_id = ?", accountId);
     ctx.clock.advance(601_000);
     const expiredRes = await handleDeviceRequest(
       ctx,
@@ -303,11 +311,17 @@ describe("POST /api/device/token poll", () => {
   it("rate-limits token polls at 60/min per IP", async () => {
     const ctx = makeTestContext();
     for (let i = 0; i < 60; i += 1) {
-      const res = await handleDeviceRequest(ctx, tokenRequest(`frd_${"y".repeat(43)}`, "203.0.113.70"));
+      const res = await handleDeviceRequest(
+        ctx,
+        tokenRequest(`frd_${"y".repeat(43)}`, "203.0.113.70"),
+      );
       expect(res.status, `poll ${i + 1}`).toBe(400);
       await res.text();
     }
-    const over = await handleDeviceRequest(ctx, tokenRequest(`frd_${"y".repeat(43)}`, "203.0.113.70"));
+    const over = await handleDeviceRequest(
+      ctx,
+      tokenRequest(`frd_${"y".repeat(43)}`, "203.0.113.70"),
+    );
     expect(over.status).toBe(429);
     expect(Number(over.headers.get("retry-after"))).toBeGreaterThan(0);
     await over.text();

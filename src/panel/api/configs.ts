@@ -1,9 +1,6 @@
 import { z } from "zod";
 import { compileConfig } from "../../config/compile";
-import {
-  getPartialContentMap,
-  listPromptPartialPaths,
-} from "../../config/partials-store";
+import { getPartialContentMap, listPromptPartialPaths } from "../../config/partials-store";
 import {
   activateRevision,
   daemonSlugWarnings,
@@ -69,11 +66,7 @@ const activateSchema = z.strictObject({
 });
 
 const generateSchema = z.strictObject({
-  description: z
-    .string()
-    .trim()
-    .min(1)
-    .max(MAX_CONFIG_DESCRIPTION_CHARS),
+  description: z.string().trim().min(1).max(MAX_CONFIG_DESCRIPTION_CHARS),
   currentYaml: z.string().max(YAML_MAX).optional(),
   projectId: z.string().min(1).max(200).optional(),
 });
@@ -137,7 +130,11 @@ export function handleGetConfig(ac: PanelApiContext, projectId: string): Respons
   return jsonResponse(body);
 }
 
-export function handleGetRevision(ac: PanelApiContext, projectId: string, versionRaw: string): Response {
+export function handleGetRevision(
+  ac: PanelApiContext,
+  projectId: string,
+  versionRaw: string,
+): Response {
   const version = parseVersionSegment(versionRaw);
   const project = getProject(ac.ctx.sql, projectId);
   if (project === undefined) throw notFound("config project not found");
@@ -156,19 +153,27 @@ export function handleGetRevision(ac: PanelApiContext, projectId: string, versio
 }
 
 export function handleConfigDiff(ac: PanelApiContext, projectId: string): Response {
-  const fromVersion = parseOptionalVersionParam(ac.url.searchParams.get("from"), "from must be a version number");
+  const fromVersion = parseOptionalVersionParam(
+    ac.url.searchParams.get("from"),
+    "from must be a version number",
+  );
   if (fromVersion === null) {
     throw new ApiError(400, "validation_failed", "from query parameter is required", {
       issues: [{ path: ["from"], message: "is required" }],
     });
   }
-  const toVersionParam = parseOptionalVersionParam(ac.url.searchParams.get("to"), "to must be a version number");
+  const toVersionParam = parseOptionalVersionParam(
+    ac.url.searchParams.get("to"),
+    "to must be a version number",
+  );
   const project = getProject(ac.ctx.sql, projectId);
   if (project === undefined) throw notFound("config project not found");
   const fromRevision = getRevision(ac.ctx.sql, project.id, fromVersion);
   const toVersion = toVersionParam ?? project.activeVersion;
   const toRevision =
-    toVersion !== null && toVersion !== undefined ? getRevision(ac.ctx.sql, project.id, toVersion) : undefined;
+    toVersion !== null && toVersion !== undefined
+      ? getRevision(ac.ctx.sql, project.id, toVersion)
+      : undefined;
   if (fromRevision === undefined || toRevision === undefined) {
     throw notFound("config revision not found");
   }
@@ -187,7 +192,11 @@ export function handleValidateConfig(ac: PanelApiContext, rawBody: unknown): Res
     partials: getPartialContentMap(ac.ctx.sql),
   });
   if (!compiled.ok) {
-    const body: ConfigValidateResponse = { ok: false, errors: compiled.errors, warnings: compiled.warnings };
+    const body: ConfigValidateResponse = {
+      ok: false,
+      errors: compiled.errors,
+      warnings: compiled.warnings,
+    };
     return jsonResponse(body);
   }
   const warnings = [
@@ -307,7 +316,12 @@ export function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): Respons
     ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
   });
   if (attempt.kind === "saved") {
-    return jsonResponse({ ok: true, projectId: attempt.projectId, version: attempt.version, warnings: attempt.warnings });
+    return jsonResponse({
+      ok: true,
+      projectId: attempt.projectId,
+      version: attempt.version,
+      warnings: attempt.warnings,
+    });
   }
   if (attempt.kind === "conflict") {
     const conflict = {
@@ -331,7 +345,11 @@ export function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): Respons
   });
 }
 
-export function handleActivateConfig(ac: PanelApiContext, projectId: string, rawBody: unknown): Response {
+export function handleActivateConfig(
+  ac: PanelApiContext,
+  projectId: string,
+  rawBody: unknown,
+): Response {
   const input = parseWith(activateSchema, rawBody) as ConfigActivateRequest;
   const project = getProject(ac.ctx.sql, projectId);
   if (project === undefined) throw notFound("config project not found");
@@ -345,13 +363,21 @@ export function handleActivateConfig(ac: PanelApiContext, projectId: string, raw
       warnings: [],
     });
   }
-  return jsonResponse({ ok: true, projectId: result.projectId, version: result.version, sourceVersion: result.sourceVersion });
+  return jsonResponse({
+    ok: true,
+    projectId: result.projectId,
+    version: result.version,
+    sourceVersion: result.sourceVersion,
+  });
 }
 
 export function handleExportConfig(ac: PanelApiContext, projectId: string): Response {
   const project = getProject(ac.ctx.sql, projectId);
   if (project === undefined) throw notFound("config project not found");
-  const versionParam = parseOptionalVersionParam(ac.url.searchParams.get("version"), "version must be a version number");
+  const versionParam = parseOptionalVersionParam(
+    ac.url.searchParams.get("version"),
+    "version must be a version number",
+  );
   let revision: ReturnType<typeof getRevision>;
   if (versionParam !== null) {
     revision = getRevision(ac.ctx.sql, project.id, versionParam);

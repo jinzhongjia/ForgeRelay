@@ -59,9 +59,7 @@ export function ConfigListPage() {
   const [importing, setImporting] = createSignal(false);
   const [importError, setImportError] = createSignal<string | null>(null);
   /** Read-only preview text for the import dialog (paste wins unless a file is chosen). */
-  const importPreview = createMemo(() =>
-    importFile() !== null ? importFileText() : importText(),
-  );
+  const importPreview = createMemo(() => (importFile() !== null ? importFileText() : importText()));
 
   const doImport = async () => {
     setImportError(null);
@@ -83,7 +81,8 @@ export function ConfigListPage() {
     try {
       const repo = repoFromYaml(yaml);
       const projects = configsRes()?.projects ?? [];
-      const existing = repo !== null ? projects.find((project) => project.repo === repo) : undefined;
+      const existing =
+        repo !== null ? projects.find((project) => project.repo === repo) : undefined;
       const saved = await api.saveConfig({
         yaml,
         baseVersion: existing !== undefined ? existing.activeVersion : null,
@@ -97,8 +96,17 @@ export function ConfigListPage() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setImportError("导入被拒：版本冲突，请打开对应配置项目先对比当前生效版本");
-      } else if (error instanceof ApiError && error.details !== null && typeof error.details === "object" && "errors" in error.details) {
-        const errors = (error.details as { errors?: Array<{ path: readonly (string | number)[]; message: string }> }).errors;
+      } else if (
+        error instanceof ApiError &&
+        error.details !== null &&
+        typeof error.details === "object" &&
+        "errors" in error.details
+      ) {
+        const errors = (
+          error.details as {
+            errors?: Array<{ path: readonly (string | number)[]; message: string }>;
+          }
+        ).errors;
         const first = errors?.[0];
         setImportError(
           first !== undefined
@@ -144,7 +152,12 @@ export function ConfigListPage() {
           <Table
             loading
             caption="配置项目"
-            columns={[{ label: "仓库" }, { label: "生效版本" }, { label: "更新时间" }, { label: "操作" }]}
+            columns={[
+              { label: "仓库" },
+              { label: "生效版本" },
+              { label: "更新时间" },
+              { label: "操作" },
+            ]}
           />
         </Match>
         <Match when={configsRes.error !== undefined}>
@@ -174,7 +187,9 @@ export function ConfigListPage() {
                       <td>
                         <A href={`/config/${seg(project.id)}`}>{project.repo}</A>
                       </td>
-                      <td>{project.activeVersion === null ? "（无）" : `v${project.activeVersion}`}</td>
+                      <td>
+                        {project.activeVersion === null ? "（无）" : `v${project.activeVersion}`}
+                      </td>
                       <td>
                         <RelativeTime time={project.updatedAt} />
                       </td>

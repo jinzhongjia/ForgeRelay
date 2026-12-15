@@ -31,13 +31,10 @@ export function daemonFeaturesMetaKey(daemonId: string): string {
 }
 
 export function hasAgentRpcSupport(features: DaemonFeatures | null): boolean {
-  return features !== null && features.hubAgentRpc && features.agentRequestReceipts;
+  return features?.hubAgentRpc === true && features.agentRequestReceipts;
 }
 
-export function getDaemonFeatures(
-  ctx: HubContext,
-  daemonId: string,
-): DaemonFeatures | null {
+export function getDaemonFeatures(ctx: HubContext, daemonId: string): DaemonFeatures | null {
   const row = ctx.sql.one<{ value: string | null }>(
     "SELECT value FROM meta WHERE key = ?",
     daemonFeaturesMetaKey(daemonId),
@@ -226,11 +223,7 @@ export const accept = acceptSession;
  * Close-out for a socket: only the current generation flips connected=0
  * and loses its pending RPCs; a superseded socket closing changes nothing.
  */
-export function closeSession(
-  ctx: HubContext,
-  daemonId: string,
-  generation: number,
-): void {
+export function closeSession(ctx: HubContext, daemonId: string, generation: number): void {
   const row = getDaemonRow(ctx, daemonId);
   if (row === undefined || row.generation !== generation) return;
   ctx.sql.transaction(() => {
@@ -243,13 +236,9 @@ export function closeSession(
   });
 }
 
-export function samePermissions(
-  actual: readonly string[],
-  expected: readonly string[],
-): boolean {
+export function samePermissions(actual: readonly string[], expected: readonly string[]): boolean {
   return (
-    actual.length === expected.length &&
-    expected.every((permission) => actual.includes(permission))
+    actual.length === expected.length && expected.every((permission) => actual.includes(permission))
   );
 }
 
@@ -324,11 +313,7 @@ export async function handleFrame(
     });
     const now = ctx.now();
     ctx.sql.transaction(() => {
-      ctx.sql.run(
-        "UPDATE daemons SET connected = 1, last_seen_at = ? WHERE id = ?",
-        now,
-        daemonId,
-      );
+      ctx.sql.run("UPDATE daemons SET connected = 1, last_seen_at = ? WHERE id = ?", now, daemonId);
       const version = stringField(payload, "version");
       if (version !== null) {
         ctx.sql.run("UPDATE daemons SET version = ? WHERE id = ?", version, daemonId);

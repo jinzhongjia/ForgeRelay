@@ -148,7 +148,8 @@ async function fetchJson(baseUrl, path) {
       // Debug export is limited to 60/min per key server-side; wait out
       // the window and retry the same page instead of failing the pull.
       const retryAfter = Number(response.headers.get("retry-after") ?? "");
-      const waitSeconds = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 120) : 2;
+      const waitSeconds =
+        Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 120) : 2;
       await sleep(waitSeconds * 1000);
       continue;
     }
@@ -172,10 +173,16 @@ async function pullAllTables(baseUrl) {
   }
   const exported = [];
   for (const info of tablesResponse.tables) {
-    if (typeof info?.name !== "string" || !IDENT_RE.test(info.name) || !Array.isArray(info.columns)) {
+    if (
+      typeof info?.name !== "string" ||
+      !IDENT_RE.test(info.name) ||
+      !Array.isArray(info.columns)
+    ) {
       throw new Error("debug export returned a table with an invalid name or columns");
     }
-    const columns = info.columns.filter((column) => typeof column === "string" && IDENT_RE.test(column));
+    const columns = info.columns.filter(
+      (column) => typeof column === "string" && IDENT_RE.test(column),
+    );
     if (columns.length !== info.columns.length) {
       throw new Error(`debug export returned invalid column names for ${info.name}`);
     }
@@ -187,12 +194,19 @@ async function pullAllTables(baseUrl) {
         ? `?table=${encodeURIComponent(info.name)}&limit=${PAGE_LIMIT}&cursor=${encodeURIComponent(cursor)}`
         : `?table=${encodeURIComponent(info.name)}&limit=${PAGE_LIMIT}`;
       const snapshot = await fetchJson(baseUrl, `/panel/api/debug/snapshot${query}`);
-      if (snapshot?.table !== info.name || !Array.isArray(snapshot.rows) || !Array.isArray(snapshot.columns)) {
+      if (
+        snapshot?.table !== info.name ||
+        !Array.isArray(snapshot.rows) ||
+        !Array.isArray(snapshot.columns)
+      ) {
         throw new Error(`debug export returned an unexpected snapshot for ${info.name}`);
       }
       pageColumns = snapshot.columns;
       rows.push(...snapshot.rows);
-      cursor = typeof snapshot.nextCursor === "string" && snapshot.nextCursor !== "" ? snapshot.nextCursor : null;
+      cursor =
+        typeof snapshot.nextCursor === "string" && snapshot.nextCursor !== ""
+          ? snapshot.nextCursor
+          : null;
       if (cursor === null) break;
       if (page === MAX_PAGES_PER_TABLE - 1) {
         throw new Error(`debug export pagination for ${info.name} did not terminate`);

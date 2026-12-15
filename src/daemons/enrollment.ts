@@ -1,12 +1,7 @@
 import { z } from "zod";
 import type { HubContext } from "../hub/context";
 import { audit } from "../hub/audit";
-import {
-  base64urlEncode,
-  hmacSha256Bytes,
-  sha256Bytes,
-  timingSafeEqual,
-} from "../security/crypto";
+import { base64urlEncode, hmacSha256Bytes, sha256Bytes, timingSafeEqual } from "../security/crypto";
 
 // Daemon enrollment / patch / delete (design §2.2, §4.2; plan §5).
 // JSON contracts and status codes ported from upstream
@@ -96,10 +91,7 @@ const DAEMON_COLUMNS =
   "idempotency_key, status, generation, max_concurrent, connected, last_seen_at, created_at";
 
 export function getDaemonRow(ctx: HubContext, daemonId: string): DaemonRow | undefined {
-  return ctx.sql.one<DaemonRow>(
-    `SELECT ${DAEMON_COLUMNS} FROM daemons WHERE id = ?`,
-    daemonId,
-  );
+  return ctx.sql.one<DaemonRow>(`SELECT ${DAEMON_COLUMNS} FROM daemons WHERE id = ?`, daemonId);
 }
 
 export function getDaemonById(ctx: HubContext, daemonId: string): DaemonRecord | undefined {
@@ -108,17 +100,12 @@ export function getDaemonById(ctx: HubContext, daemonId: string): DaemonRecord |
 }
 
 export function getDaemonBySlug(ctx: HubContext, slug: string): DaemonRecord | undefined {
-  const row = ctx.sql.one<DaemonRow>(
-    `SELECT ${DAEMON_COLUMNS} FROM daemons WHERE slug = ?`,
-    slug,
-  );
+  const row = ctx.sql.one<DaemonRow>(`SELECT ${DAEMON_COLUMNS} FROM daemons WHERE slug = ?`, slug);
   return row === undefined ? undefined : rowToDaemon(row);
 }
 
 export function listDaemonRows(ctx: HubContext): DaemonRow[] {
-  return ctx.sql.all<DaemonRow>(
-    `SELECT ${DAEMON_COLUMNS} FROM daemons ORDER BY slug ASC, id ASC`,
-  );
+  return ctx.sql.all<DaemonRow>(`SELECT ${DAEMON_COLUMNS} FROM daemons ORDER BY slug ASC, id ASC`);
 }
 
 export { rowToDaemon as daemonRowToRecord };
@@ -260,9 +247,7 @@ export async function createEnrollmentToken(
   options: CreateEnrollmentTokenOptions | string[] = {},
 ): Promise<{ token: string; expiresAt: number }> {
   const requested = Array.isArray(options) ? options : options.permissions;
-  const permissions = [
-    ...new Set(requested ?? DEFAULT_ENROLLMENT_PERMISSIONS),
-  ];
+  const permissions = [...new Set(requested ?? DEFAULT_ENROLLMENT_PERMISSIONS)];
   const token = base64urlEncode(ctx.randomBytes(32));
   const verifier = await verifierFor(ctx, token);
   const now = ctx.now();
@@ -336,10 +321,7 @@ export function enrollmentPermissions(input: {
 /** Maximum enrollment/PATCH body size read before JSON parsing (F11). */
 export const MAX_ENROLLMENT_BODY_BYTES = 64 * 1024;
 
-type BoundedJson =
-  | { kind: "ok"; value: unknown }
-  | { kind: "too_large" }
-  | { kind: "invalid" };
+type BoundedJson = { kind: "ok"; value: unknown } | { kind: "too_large" } | { kind: "invalid" };
 
 /**
  * Read at most MAX_ENROLLMENT_BODY_BYTES from the request body (streaming,
@@ -543,20 +525,14 @@ export async function handleIssueEnrollmentToken(
   if (outcome.kind !== "ok") {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
-  return Response.json(
-    { token, expiresAt: new Date(expiresAt).toISOString() },
-    { status: 201 },
-  );
+  return Response.json({ token, expiresAt: new Date(expiresAt).toISOString() }, { status: 201 });
 }
 
 function daemonSlugConflict(slug: string): Response {
   return Response.json({ error: "daemon_slug_conflict", slug }, { status: 409 });
 }
 
-export async function handleEnroll(
-  ctx: HubContext,
-  request: Request,
-): Promise<Response> {
+export async function handleEnroll(ctx: HubContext, request: Request): Promise<Response> {
   // Fix 2: a mismatched PUBLIC_URL origin fails 409 before the one-time
   // token is looked up or consumed.
   const mismatch = publicUrlMismatchResponse(ctx, request);
@@ -625,7 +601,11 @@ export async function handleEnroll(
       }
     }
 
-    const tokenRow = ctx.sql.one<{ verifier: string; expires_at: number; permissions: string | null }>(
+    const tokenRow = ctx.sql.one<{
+      verifier: string;
+      expires_at: number;
+      permissions: string | null;
+    }>(
       "SELECT verifier, expires_at, permissions FROM enrollment_tokens WHERE verifier = ?",
       tokenVerifier,
     );
@@ -774,7 +754,11 @@ export async function handleDaemonPatch(
     daemon.permissions.includes(permission),
   );
   ctx.sql.transaction(() => {
-    ctx.sql.run("UPDATE daemons SET permissions = ? WHERE id = ?", JSON.stringify(permissions), daemonId);
+    ctx.sql.run(
+      "UPDATE daemons SET permissions = ? WHERE id = ?",
+      JSON.stringify(permissions),
+      daemonId,
+    );
     audit(ctx, `daemon:${daemonId}`, "daemon.permissions.update", daemonId, { permissions });
   });
   return Response.json({ permissions });
@@ -810,10 +794,7 @@ export async function handleDaemonDelete(
   const daemon = await authenticatedForPath(ctx, request, daemonId);
   if (daemon === null) return Response.json({ error: "unauthorized" }, { status: 401 });
   ctx.sql.transaction(() => {
-    ctx.sql.run(
-      "UPDATE daemons SET status = 'revoked', connected = 0 WHERE id = ?",
-      daemonId,
-    );
+    ctx.sql.run("UPDATE daemons SET status = 'revoked', connected = 0 WHERE id = ?", daemonId);
     ctx.sql.run(
       "UPDATE pending_rpcs SET status = 'lost' WHERE daemon_id = ? AND status = 'sent'",
       daemonId,

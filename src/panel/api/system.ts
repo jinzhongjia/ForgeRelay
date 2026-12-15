@@ -47,7 +47,8 @@ export function handleListAudit(ac: PanelApiContext): Response {
   );
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
-  const nextCursor = rows.length > limit && last !== undefined ? encodeCursor({ at: last.at, id: last.id }) : null;
+  const nextCursor =
+    rows.length > limit && last !== undefined ? encodeCursor({ at: last.at, id: last.id }) : null;
   const body: AuditResponse = {
     audit: page.map((row) => ({
       id: row.id,

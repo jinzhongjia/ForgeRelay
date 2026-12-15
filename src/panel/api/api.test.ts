@@ -112,7 +112,10 @@ function makeFakeServices(ctx: TestContext): FakeServices {
   const fake: FakeServices = {
     calls,
     connectedIds,
-    simulateResult: { matched: true, perTrigger: [{ name: "fix", matched: true, reason: "pattern ok" }] },
+    simulateResult: {
+      matched: true,
+      perTrigger: [{ name: "fix", matched: true, reason: "pattern ok" }],
+    },
     generateConfigResult: {
       ok: true,
       yaml: yamlWithPrompt("generated prompt"),
@@ -131,7 +134,11 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     },
     async renameDaemon(daemonId, slug, actor) {
       calls.renameDaemon.push([daemonId, slug, actor]);
-      const taken = ctx.sql.one<{ id: string }>("SELECT id FROM daemons WHERE slug = ? AND id != ?", slug, daemonId);
+      const taken = ctx.sql.one<{ id: string }>(
+        "SELECT id FROM daemons WHERE slug = ? AND id != ?",
+        slug,
+        daemonId,
+      );
       if (taken !== undefined) return undefined;
       ctx.sql.run("UPDATE daemons SET slug = ? WHERE id = ?", slug, daemonId);
       return { id: daemonId, slug };
@@ -142,11 +149,18 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     },
     async setDaemonExecute(daemonId, enabled, actor) {
       calls.setDaemonExecute.push([daemonId, enabled, actor]);
-      const row = ctx.sql.one<{ permissions: string }>("SELECT permissions FROM daemons WHERE id = ?", daemonId);
+      const row = ctx.sql.one<{ permissions: string }>(
+        "SELECT permissions FROM daemons WHERE id = ?",
+        daemonId,
+      );
       const permissions = new Set<string>(JSON.parse(row?.permissions ?? "[]") as string[]);
       if (enabled) permissions.add("hub.execute");
       else permissions.delete("hub.execute");
-      ctx.sql.run("UPDATE daemons SET permissions = ? WHERE id = ?", JSON.stringify([...permissions]), daemonId);
+      ctx.sql.run(
+        "UPDATE daemons SET permissions = ? WHERE id = ?",
+        JSON.stringify([...permissions]),
+        daemonId,
+      );
     },
     async setDaemonMaxConcurrent(daemonId, n, actor) {
       calls.setDaemonMaxConcurrent.push([daemonId, n, actor]);
@@ -244,7 +258,12 @@ function postJson(path: string, body: unknown, extraHeaders: Record<string, stri
   });
 }
 
-function postRaw(path: string, body: string, headers: Record<string, string>, method = "POST"): Request {
+function postRaw(
+  path: string,
+  body: string,
+  headers: Record<string, string>,
+  method = "POST",
+): Request {
   return new Request(`${BASE}${path}`, { method, headers, body });
 }
 
@@ -337,7 +356,9 @@ function expectNoSecretKeys(payload: unknown): void {
   expect(bad).toEqual([]);
 }
 
-function auditRows(ctx: TestContext): Array<{ actor: string; action: string; target: string | null; detail: string | null }> {
+function auditRows(
+  ctx: TestContext,
+): Array<{ actor: string; action: string; target: string | null; detail: string | null }> {
   return ctx.sql.all("SELECT actor, action, target, detail FROM audit_log ORDER BY id ASC");
 }
 
@@ -449,13 +470,20 @@ function seedRouting(ctx: TestContext, runId: string): void {
   );
 }
 
-function seedProject(ctx: TestContext, prompt = "version one prompt", author: string = USERNAME): { projectId: string } {
+function seedProject(
+  ctx: TestContext,
+  prompt = "version one prompt",
+  author: string = USERNAME,
+): { projectId: string } {
   const result = saveConfig(ctx, { yaml: yamlWithPrompt(prompt), author, baseVersion: null });
   if (!result.ok) throw new Error("seed project failed");
   return { projectId: result.projectId };
 }
 
-function seedEverything(ctx: TestContext, services: FakeServices): { projectId: string; runId: string; receiptId: string } {
+function seedEverything(
+  ctx: TestContext,
+  services: FakeServices,
+): { projectId: string; runId: string; receiptId: string } {
   const daemonId = seedDaemon(ctx);
   services.connectedIds.add(daemonId);
   ctx.sql.run(
@@ -466,10 +494,21 @@ function seedEverything(ctx: TestContext, services: FakeServices): { projectId: 
     "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 100, 'owner/repo', 1)",
   );
   const receiptId = seedReceipt(ctx, { status: "processed" });
-  seedReceipt(ctx, { id: "receipt-dropped", status: "dropped", drop_reason: "no matching trigger", sender_login: "stranger" });
+  seedReceipt(ctx, {
+    id: "receipt-dropped",
+    status: "dropped",
+    drop_reason: "no matching trigger",
+    sender_login: "stranger",
+  });
   const runId = seedRun(ctx, { receipt_id: receiptId });
   seedRouting(ctx, runId);
-  seedRun(ctx, { id: "run-queued", receipt_id: receiptId, status: "queued", trigger_name: "review", item_number: 8 });
+  seedRun(ctx, {
+    id: "run-queued",
+    receipt_id: receiptId,
+    status: "queued",
+    trigger_name: "review",
+    item_number: 8,
+  });
   ctx.sql.run(
     "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES ('run-queued', ?, ?)",
     ctx.now(),
@@ -508,7 +547,9 @@ describe("panel API: authentication & routing", () => {
     expect(me.status).toBe(401);
     expect(me.headers.get("content-type")).toContain("application/json");
     expect(me.headers.get("location")).toBeNull();
-    expect(await jsonBody(me)).toEqual({ error: { code: "unauthorized", message: "authentication required" } });
+    expect(await jsonBody(me)).toEqual({
+      error: { code: "unauthorized", message: "authentication required" },
+    });
     expectSecurityHeaders(me);
 
     const pairing = await api(
@@ -592,8 +633,16 @@ describe("panel API: no principal injection backdoor", () => {
     // Type level: PanelApiDeps must not declare `principal`. If the field
     // is ever re-added, this @ts-expect-error becomes an unused directive
     // and `pnpm typecheck` fails.
-    // @ts-expect-error principal is not a field of PanelApiDeps (backdoor removed)
-    const typeCrafted: PanelApiDeps = { ...baseDeps, principal: { kind: "session", accountId: "crafted", username: USERNAME, sessionIdHash: "crafted" } };
+    const typeCrafted: PanelApiDeps = {
+      ...baseDeps,
+      // @ts-expect-error principal is not a field of PanelApiDeps (backdoor removed)
+      principal: {
+        kind: "session",
+        accountId: "crafted",
+        username: USERNAME,
+        sessionIdHash: "crafted",
+      },
+    };
     void typeCrafted;
 
     // Runtime: even a JS-style cast smuggling a principal past the types
@@ -601,7 +650,12 @@ describe("panel API: no principal injection backdoor", () => {
     // debug API key), never deps.
     const craftedSession = {
       ...baseDeps,
-      principal: { kind: "session", accountId: "crafted", username: USERNAME, sessionIdHash: "crafted" },
+      principal: {
+        kind: "session",
+        accountId: "crafted",
+        username: USERNAME,
+        sessionIdHash: "crafted",
+      },
     } as unknown as PanelApiDeps;
 
     const me = await handlePanelApi(get("/panel/api/me"), craftedSession);
@@ -728,9 +782,7 @@ describe("panel API: devices", () => {
     const response = await pending;
     expect(response.status).toBe(200);
     expect(await jsonBody(response)).toEqual({
-      projects: [
-        { id: "project-1", name: "decky-music", rootPath: "/Users/jin/code/decky-music" },
-      ],
+      projects: [{ id: "project-1", name: "decky-music", rootPath: "/Users/jin/code/decky-music" }],
     });
 
     ctx.sql.run(
@@ -747,7 +799,10 @@ describe("panel API: devices", () => {
     const services = makeFakeServices(ctx);
     const deps = makeDeps(ctx, services);
 
-    const withExec = await api(postJson("/panel/api/devices/pairing-keys", { execute: true }), deps);
+    const withExec = await api(
+      postJson("/panel/api/devices/pairing-keys", { execute: true }),
+      deps,
+    );
     expect(withExec.status).toBe(200);
     const withExecBody = await jsonBody(withExec);
     expect(withExecBody.key).toBe("pairing-key-123");
@@ -762,7 +817,10 @@ describe("panel API: devices", () => {
     expect(rows[0]?.actor).toBe(USERNAME);
     expect(rows[0]?.detail ?? "").not.toContain("pairing-key-123");
 
-    const withoutExec = await api(postJson("/panel/api/devices/pairing-keys", { execute: false }), deps);
+    const withoutExec = await api(
+      postJson("/panel/api/devices/pairing-keys", { execute: false }),
+      deps,
+    );
     const withoutBody = await jsonBody(withoutExec);
     expect(withoutBody.command).toContain("--api-key pairing-key-123");
     expect(withoutBody.command).not.toContain("--permission");
@@ -776,33 +834,54 @@ describe("panel API: devices", () => {
     seedDaemon(ctx, { id: "daemon-2", slug: "taken-box", machine_id: "machine-2" });
     const deps = makeDeps(ctx, services);
 
-    const exec = await api(postJson(`/panel/api/devices/${daemonId}/execute`, { enabled: false }), deps);
+    const exec = await api(
+      postJson(`/panel/api/devices/${daemonId}/execute`, { enabled: false }),
+      deps,
+    );
     expect(exec.status).toBe(200);
     expect(await jsonBody(exec)).toEqual({ ok: true, deviceId: daemonId, enabled: false });
     expect(services.calls.setDaemonExecute).toEqual([[daemonId, false, USERNAME]]);
 
-    const maxRes = await api(postJson(`/panel/api/devices/${daemonId}/max-concurrent`, { value: 3 }), deps);
+    const maxRes = await api(
+      postJson(`/panel/api/devices/${daemonId}/max-concurrent`, { value: 3 }),
+      deps,
+    );
     expect(maxRes.status).toBe(200);
     expect(await jsonBody(maxRes)).toEqual({ ok: true, deviceId: daemonId, value: 3 });
     expect(services.calls.setDaemonMaxConcurrent).toEqual([[daemonId, 3, USERNAME]]);
 
-    const conflict = await api(postJson(`/panel/api/devices/${daemonId}/rename`, { slug: "taken-box" }), deps);
+    const conflict = await api(
+      postJson(`/panel/api/devices/${daemonId}/rename`, { slug: "taken-box" }),
+      deps,
+    );
     expect(conflict.status).toBe(409);
     expect((await jsonBody(conflict)).error.code).toBe("slug_conflict");
 
-    const rename = await api(postJson(`/panel/api/devices/${daemonId}/rename`, { slug: "new-box" }), deps);
+    const rename = await api(
+      postJson(`/panel/api/devices/${daemonId}/rename`, { slug: "new-box" }),
+      deps,
+    );
     expect(rename.status).toBe(200);
     expect(await jsonBody(rename)).toEqual({ ok: true, deviceId: daemonId, slug: "new-box" });
     expect(services.calls.renameDaemon.at(-1)).toEqual([daemonId, "new-box", USERNAME]);
 
-    const wrongRevoke = await api(postJson(`/panel/api/devices/${daemonId}/revoke`, { confirmSlug: "other" }), deps);
+    const wrongRevoke = await api(
+      postJson(`/panel/api/devices/${daemonId}/revoke`, { confirmSlug: "other" }),
+      deps,
+    );
     expect(wrongRevoke.status).toBe(400);
     expect(services.calls.revokeDaemon).toEqual([]);
 
-    const revoke = await api(postJson(`/panel/api/devices/${daemonId}/revoke`, { confirmSlug: "new-box" }), deps);
+    const revoke = await api(
+      postJson(`/panel/api/devices/${daemonId}/revoke`, { confirmSlug: "new-box" }),
+      deps,
+    );
     expect(revoke.status).toBe(200);
     expect(services.calls.revokeDaemon).toEqual([[daemonId, USERNAME]]);
-    const row = ctx.sql.one<{ status: string }>("SELECT status FROM daemons WHERE id = ?", daemonId);
+    const row = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM daemons WHERE id = ?",
+      daemonId,
+    );
     expect(row?.status).toBe("revoked");
 
     const missing = await api(postJson("/panel/api/devices/nope/execute", { enabled: true }), deps);
@@ -813,7 +892,11 @@ describe("panel API: devices", () => {
     expect(actions).toContain("daemon.max_concurrent.set");
     expect(actions).toContain("daemon.rename");
     expect(actions).toContain("daemon.revoke");
-    expect(nonSetupAuditRows(ctx).every((entry) => entry.actor === USERNAME || entry.actor === "me@example.com")).toBe(true);
+    expect(
+      nonSetupAuditRows(ctx).every(
+        (entry) => entry.actor === USERNAME || entry.actor === "me@example.com",
+      ),
+    ).toBe(true);
   });
 
   it("device queue lists queued runs and cancel rejects the run (both audited)", async () => {
@@ -833,7 +916,9 @@ describe("panel API: devices", () => {
     expect(cancel.status).toBe(200);
     expect(await jsonBody(cancel)).toEqual({ ok: true, runId: "run-queued" });
     expect(services.calls.cancelQueuedRun).toEqual([["run-queued", USERNAME]]);
-    expect(auditRows(ctx).some((row) => row.action === "run.cancel_queued" && row.actor === USERNAME)).toBe(true);
+    expect(
+      auditRows(ctx).some((row) => row.action === "run.cancel_queued" && row.actor === USERNAME),
+    ).toBe(true);
   });
 });
 
@@ -855,8 +940,17 @@ describe("panel API: github", () => {
     expect(body.webhookConfigured).toBe(true);
     expect(body.pepperConfigured).toBe(true);
     expect(body.completionConfigured).toBe(true);
-    expect(body.installations[0]).toMatchObject({ installationId: 42, accountLogin: "owner", suspended: false });
-    expect(body.repositories[0]).toMatchObject({ installationId: 42, repositoryId: 100, fullName: "owner/repo", enabled: true });
+    expect(body.installations[0]).toMatchObject({
+      installationId: 42,
+      accountLogin: "owner",
+      suspended: false,
+    });
+    expect(body.repositories[0]).toMatchObject({
+      installationId: 42,
+      repositoryId: 100,
+      fullName: "owner/repo",
+      enabled: true,
+    });
     expect(body.lastSync).toMatchObject({ ok: true, installations: 2, repositories: 5 });
     expect(body.recentReceipts.length).toBeGreaterThanOrEqual(1);
     const text = JSON.stringify(body);
@@ -881,14 +975,27 @@ describe("panel API: github", () => {
     expect(await jsonBody(failedSync)).toMatchObject({ ok: false, error: "boom" });
     services.calls.syncResult = { ok: true, installations: 2, repositories: 3 };
 
-    const toggle = await api(postJson("/panel/api/github/repositories/42/100/enabled", { enabled: false }), deps);
+    const toggle = await api(
+      postJson("/panel/api/github/repositories/42/100/enabled", { enabled: false }),
+      deps,
+    );
     expect(toggle.status).toBe(200);
-    expect(await jsonBody(toggle)).toEqual({ ok: true, installationId: 42, repositoryId: 100, enabled: false });
+    expect(await jsonBody(toggle)).toEqual({
+      ok: true,
+      installationId: 42,
+      repositoryId: 100,
+      enabled: false,
+    });
     expect(services.calls.setRepositoryEnabled).toEqual([[42, 100, false, USERNAME]]);
-    const repo = ctx.sql.one<{ enabled: number }>("SELECT enabled FROM github_repositories WHERE installation_id = 42");
+    const repo = ctx.sql.one<{ enabled: number }>(
+      "SELECT enabled FROM github_repositories WHERE installation_id = 42",
+    );
     expect(repo?.enabled).toBe(0);
 
-    const badIds = await api(postJson("/panel/api/github/repositories/abc/100/enabled", { enabled: true }), deps);
+    const badIds = await api(
+      postJson("/panel/api/github/repositories/abc/100/enabled", { enabled: true }),
+      deps,
+    );
     expect(badIds.status).toBe(400);
 
     const replay = await api(postJson("/panel/api/receipts/receipt-1/replay", {}), deps);
@@ -917,13 +1024,22 @@ describe("panel API: configs", () => {
     expect(starterBody.yaml).toContain("contents: write");
 
     const { projectId } = seedProject(ctx, "version one prompt");
-    const second = saveConfig(ctx, { yaml: yamlWithPrompt("version two prompt"), author: "me@example.com", baseVersion: 1, projectId });
+    const second = saveConfig(ctx, {
+      yaml: yamlWithPrompt("version two prompt"),
+      author: "me@example.com",
+      baseVersion: 1,
+      projectId,
+    });
     expect(second.ok).toBe(true);
 
     const list = await api(get("/panel/api/configs"), deps);
     const listBody = await jsonBody(list);
     expect(listBody.projects).toHaveLength(1);
-    expect(listBody.projects[0]).toMatchObject({ id: projectId, repo: "owner/repo", activeVersion: 2 });
+    expect(listBody.projects[0]).toMatchObject({
+      id: projectId,
+      repo: "owner/repo",
+      activeVersion: 2,
+    });
     expect(listBody.projects[0].updatedAt).toBe(ctx.now());
 
     const detail = await api(get(`/panel/api/configs/${projectId}`), deps);
@@ -947,8 +1063,16 @@ describe("panel API: configs", () => {
     const diffBody = await jsonBody(diffRes);
     expect(diffBody.fromVersion).toBe(1);
     expect(diffBody.toVersion).toBe(2);
-    expect(diffBody.lines.some((line: any) => line.op === "-" && line.line.includes("version one prompt"))).toBe(true);
-    expect(diffBody.lines.some((line: any) => line.op === "+" && line.line.includes("version two prompt"))).toBe(true);
+    expect(
+      diffBody.lines.some(
+        (line: any) => line.op === "-" && line.line.includes("version one prompt"),
+      ),
+    ).toBe(true);
+    expect(
+      diffBody.lines.some(
+        (line: any) => line.op === "+" && line.line.includes("version two prompt"),
+      ),
+    ).toBe(true);
 
     const diffDefault = await api(get(`/panel/api/configs/${projectId}/diff?from=1`), deps);
     expect((await jsonBody(diffDefault)).toVersion).toBe(2);
@@ -967,20 +1091,30 @@ describe("panel API: configs", () => {
     const services = makeFakeServices(ctx);
     const deps = makeDeps(ctx, services);
 
-    const badValidate = await api(postJson("/panel/api/configs/validate", { yaml: yamlWithoutAllowlist() }), deps);
+    const badValidate = await api(
+      postJson("/panel/api/configs/validate", { yaml: yamlWithoutAllowlist() }),
+      deps,
+    );
     expect(badValidate.status).toBe(200);
     const badBody = await jsonBody(badValidate);
     expect(badBody.ok).toBe(false);
     expect(badBody.errors[0].path).toEqual(["triggers", 0, "filters"]);
     expect(listProjects(ctx.sql)).toHaveLength(0);
 
-    const goodValidate = await api(postJson("/panel/api/configs/validate", { yaml: yamlWithPrompt("ok prompt") }), deps);
+    const goodValidate = await api(
+      postJson("/panel/api/configs/validate", { yaml: yamlWithPrompt("ok prompt") }),
+      deps,
+    );
     const goodBody = await jsonBody(goodValidate);
     expect(goodBody).toEqual({ ok: true, errors: [], warnings: goodBody.warnings });
     expect(Array.isArray(goodBody.warnings)).toBe(true);
 
     const save = await api(
-      postJson("/panel/api/configs/save", { yaml: yamlWithPrompt("first prompt"), baseVersion: null, note: "first" }),
+      postJson("/panel/api/configs/save", {
+        yaml: yamlWithPrompt("first prompt"),
+        baseVersion: null,
+        note: "first",
+      }),
       deps,
     );
     expect(save.status).toBe(200);
@@ -988,9 +1122,14 @@ describe("panel API: configs", () => {
     expect(saveBody.ok).toBe(true);
     expect(saveBody.version).toBe(1);
     expect(listProjects(ctx.sql)).toHaveLength(1);
-    expect(auditRows(ctx).some((row) => row.action === "config.save" && row.actor === USERNAME)).toBe(true);
+    expect(
+      auditRows(ctx).some((row) => row.action === "config.save" && row.actor === USERNAME),
+    ).toBe(true);
 
-    const badSave = await api(postJson("/panel/api/configs/save", { yaml: yamlWithoutAllowlist(), baseVersion: null }), deps);
+    const badSave = await api(
+      postJson("/panel/api/configs/save", { yaml: yamlWithoutAllowlist(), baseVersion: null }),
+      deps,
+    );
     expect(badSave.status).toBe(400);
     const badSaveBody = await jsonBody(badSave);
     expect(badSaveBody.error.code).toBe("validation_failed");
@@ -1024,8 +1163,14 @@ describe("panel API: configs", () => {
     });
     expect(body.yaml).toContain("generated prompt");
     expect(body.warnings).toEqual(expect.any(Array));
-    expect(body.diff.some((line: any) => line.op === "-" && line.line.includes("edited baseline prompt"))).toBe(true);
-    expect(body.diff.some((line: any) => line.op === "+" && line.line.includes("generated prompt"))).toBe(true);
+    expect(
+      body.diff.some(
+        (line: any) => line.op === "-" && line.line.includes("edited baseline prompt"),
+      ),
+    ).toBe(true);
+    expect(
+      body.diff.some((line: any) => line.op === "+" && line.line.includes("generated prompt")),
+    ).toBe(true);
 
     expect(services.calls.generateConfig).toHaveLength(1);
     const input = services.calls.generateConfig[0]!;
@@ -1035,7 +1180,7 @@ describe("panel API: configs", () => {
     expect(input.daemons).toEqual([
       expect.objectContaining({ slug: "linux-box", name: "Linux Box", connected: true }),
     ]);
-    expect("credential_verifier" in (input.daemons?.[0] as object)).toBe(false);
+    expect("credential_verifier" in (input.daemons![0] as object)).toBe(false);
 
     // No config revision is written by generation.
     expect(getActiveConfig(ctx.sql, projectId)?.version).toBe(1);
@@ -1061,7 +1206,10 @@ describe("panel API: configs", () => {
     expect(services.calls.generateConfig[0]?.currentYaml).toContain("active baseline prompt");
 
     const missing = await api(
-      postJson("/panel/api/configs/generate", { description: "tweak", projectId: "no-such-project" }),
+      postJson("/panel/api/configs/generate", {
+        description: "tweak",
+        projectId: "no-such-project",
+      }),
       deps,
     );
     expect(missing.status).toBe(404);
@@ -1091,7 +1239,11 @@ describe("panel API: configs", () => {
     const failedBody = await jsonBody(failed);
     expect(failedBody.error.code).toBe("config_generation_failed");
     expect(failedBody.error.details.issues[0].message).toBe("allowlist required");
-    expect(auditRows(ctx).some((row) => row.action === "config.ai_generate" && row.detail?.includes('"ok":false'))).toBe(true);
+    expect(
+      auditRows(ctx).some(
+        (row) => row.action === "config.ai_generate" && row.detail?.includes('"ok":false'),
+      ),
+    ).toBe(true);
 
     services.generateConfigResult = {
       ok: true,
@@ -1101,11 +1253,17 @@ describe("panel API: configs", () => {
       attempts: 1,
     };
     for (let i = 0; i < 4; i += 1) {
-      const res = await api(postJson("/panel/api/configs/generate", { description: `req ${i}` }), deps);
+      const res = await api(
+        postJson("/panel/api/configs/generate", { description: `req ${i}` }),
+        deps,
+      );
       expect(res.status).toBe(200);
     }
     // 1 failed + 4 successful calls already used the 5/min account bucket.
-    const limited = await api(postJson("/panel/api/configs/generate", { description: "one too many" }), deps);
+    const limited = await api(
+      postJson("/panel/api/configs/generate", { description: "one too many" }),
+      deps,
+    );
     expect(limited.status).toBe(429);
     expect((await jsonBody(limited)).error.code).toBe("rate_limited");
   });
@@ -1138,8 +1296,16 @@ describe("panel API: configs", () => {
     expect(body.error.code).toBe("conflict");
     expect(body.conflict.currentVersion).toBe(2);
     expect(body.conflict.currentYaml).toContain("second current prompt");
-    expect(body.conflict.diff.some((line: any) => line.op === "+" && line.line.includes("stale-user-text here"))).toBe(true);
-    expect(body.conflict.diff.some((line: any) => line.op === "-" && line.line.includes("second current prompt"))).toBe(true);
+    expect(
+      body.conflict.diff.some(
+        (line: any) => line.op === "+" && line.line.includes("stale-user-text here"),
+      ),
+    ).toBe(true);
+    expect(
+      body.conflict.diff.some(
+        (line: any) => line.op === "-" && line.line.includes("second current prompt"),
+      ),
+    ).toBe(true);
     expect(body.error.details.conflict).toEqual(body.conflict);
     expect(getActiveConfig(ctx.sql, projectId)?.version).toBe(2);
   });
@@ -1149,9 +1315,17 @@ describe("panel API: configs", () => {
     const services = makeFakeServices(ctx);
     const deps = makeDeps(ctx, services);
     const { projectId } = seedProject(ctx, "activated prompt");
-    saveConfig(ctx, { yaml: yamlWithPrompt("newer prompt"), author: "me@example.com", baseVersion: 1, projectId });
+    saveConfig(ctx, {
+      yaml: yamlWithPrompt("newer prompt"),
+      author: "me@example.com",
+      baseVersion: 1,
+      projectId,
+    });
 
-    const res = await api(postJson(`/panel/api/configs/${projectId}/activate`, { version: 1 }), deps);
+    const res = await api(
+      postJson(`/panel/api/configs/${projectId}/activate`, { version: 1 }),
+      deps,
+    );
     expect(res.status).toBe(200);
     expect(await jsonBody(res)).toEqual({ ok: true, projectId, version: 3, sourceVersion: 1 });
     const active = getActiveConfig(ctx.sql, projectId);
@@ -1159,9 +1333,14 @@ describe("panel API: configs", () => {
     expect(active?.config.triggers[0]?.steps[0]?.prompt).toEqual([
       { kind: "text", value: "activated prompt" },
     ]);
-    expect(auditRows(ctx).some((row) => row.action === "config.activate" && row.actor === USERNAME)).toBe(true);
+    expect(
+      auditRows(ctx).some((row) => row.action === "config.activate" && row.actor === USERNAME),
+    ).toBe(true);
 
-    const missing = await api(postJson(`/panel/api/configs/${projectId}/activate`, { version: 99 }), deps);
+    const missing = await api(
+      postJson(`/panel/api/configs/${projectId}/activate`, { version: 99 }),
+      deps,
+    );
     expect(missing.status).toBe(404);
   });
 });
@@ -1186,7 +1365,9 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(body.result.matched).toBe(true);
     expect(body.result.perTrigger[0].reason).toBe("pattern ok");
     expect(services.calls.simulate).toHaveLength(1);
-    const input = services.calls.simulate[0] as NonNullable<(typeof services.calls.simulate)[number]>;
+    const input = services.calls.simulate[0] as NonNullable<
+      (typeof services.calls.simulate)[number]
+    >;
     expect(input.eventName).toBe("github.issue_comment_created");
     expect(input.payload).toEqual({ action: "created", issue: { number: 3 } });
     expect(input.callAi).toBe(true);
@@ -1206,7 +1387,10 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     const body = await jsonBody(res);
     expect(body.id).toBe("receipt-load");
     expect(body.eventName).toBe("github.issue_comment_created");
-    expect(body.payload).toEqual({ action: "created", issue: { number: 7, title: "Seeded issue" } });
+    expect(body.payload).toEqual({
+      action: "created",
+      issue: { number: 7, title: "Seeded issue" },
+    });
 
     const missing = await api(get("/panel/api/receipts/nope"), deps);
     expect(missing.status).toBe(404);
@@ -1273,14 +1457,22 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(detail.run.id).toBe(runId);
     expect(detail.run.prompt).toBe("fix it please");
     expect(detail.run.queuedNoticeSent).toBe(false);
-    expect(detail.routing).toMatchObject({ source: "explicit", daemonSlug: "linux-box", environment: "linux" });
+    expect(detail.routing).toMatchObject({
+      source: "explicit",
+      daemonSlug: "linux-box",
+      environment: "linux",
+    });
     // Timeline anchors: execution created at dispatch, step running
     // transition at updated_at, not finished while the run is running.
     expect(detail.run.dispatchedAt).toBe(ctx.now());
     expect(detail.run.startedAt).toBe(ctx.now());
     expect(detail.run.finishedAt).toBeNull();
     expect(detail.stepRuns[0]).toMatchObject({ ordinal: 0, stepId: "fix", executionId: "exec-1" });
-    expect(detail.executions[0]).toMatchObject({ id: "exec-1", daemonId: "daemon-1", agentId: "agent-123" });
+    expect(detail.executions[0]).toMatchObject({
+      id: "exec-1",
+      daemonId: "daemon-1",
+      agentId: "agent-123",
+    });
 
     const missing = await api(get("/panel/api/runs/nope"), deps);
     expect(missing.status).toBe(404);
@@ -1295,7 +1487,11 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     const inboxRes = await api(get("/panel/api/inbox"), deps);
     const inbox = await jsonBody(inboxRes);
     expect(inbox.receipts).toHaveLength(1);
-    expect(inbox.receipts[0]).toMatchObject({ id: "receipt-dropped", dropReason: "no matching trigger", senderLogin: "stranger" });
+    expect(inbox.receipts[0]).toMatchObject({
+      id: "receipt-dropped",
+      dropReason: "no matching trigger",
+      senderLogin: "stranger",
+    });
     expect(inbox.nextCursor).toBeNull();
 
     const systemRes = await api(get("/panel/api/system"), deps);
@@ -1323,14 +1519,20 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     const allBody = await jsonBody(all);
     // Aside from the harness's one-time setup enrolment rows, exactly the
     // two rows this test wrote are present, newest first.
-    const nonSetup = (allBody.audit as any[]).filter((row) => !String(row.action).startsWith("auth.setup"));
+    const nonSetup = (allBody.audit as any[]).filter(
+      (row) => !String(row.action).startsWith("auth.setup"),
+    );
     expect(nonSetup).toHaveLength(2);
     expect(nonSetup[0].actor).toBe("me@example.com");
 
     const filtered = await api(get("/panel/api/audit?action=daemon.execute"), deps);
     const filteredBody = await jsonBody(filtered);
     expect(filteredBody.audit).toHaveLength(1);
-    expect(filteredBody.audit[0]).toMatchObject({ actor: USERNAME, action: "daemon.execute.set", target: "daemon-1" });
+    expect(filteredBody.audit[0]).toMatchObject({
+      actor: USERNAME,
+      action: "daemon.execute.set",
+      target: "daemon-1",
+    });
   });
 });
 
@@ -1379,7 +1581,10 @@ describe("panel API: CSRF gate (§2)", () => {
       const services = makeFakeServices(ctx);
       const daemonId = seedDaemon(ctx);
       const deps = makeDeps(ctx, services);
-      const before = ctx.sql.one<{ permissions: string }>("SELECT permissions FROM daemons WHERE id = ?", daemonId);
+      const before = ctx.sql.one<{ permissions: string }>(
+        "SELECT permissions FROM daemons WHERE id = ?",
+        daemonId,
+      );
 
       const res = await api(makeRequest(`/panel/api/devices/${daemonId}/execute`), deps);
       expect(res.status).toBe(403);
@@ -1387,7 +1592,10 @@ describe("panel API: CSRF gate (§2)", () => {
       expect(body.error.code).toBe("csrf_failed");
       expectSecurityHeaders(res);
       expect(services.calls.setDaemonExecute).toEqual([]);
-      const after = ctx.sql.one<{ permissions: string }>("SELECT permissions FROM daemons WHERE id = ?", daemonId);
+      const after = ctx.sql.one<{ permissions: string }>(
+        "SELECT permissions FROM daemons WHERE id = ?",
+        daemonId,
+      );
       expect(after?.permissions).toBe(before?.permissions);
       expect(nonSetupAuditRows(ctx)).toHaveLength(0);
     });
@@ -1416,7 +1624,10 @@ describe("panel API: validation & body limits (§2)", () => {
     const services = makeFakeServices(ctx);
     seedDaemon(ctx);
     const deps = makeDeps(ctx, services);
-    const res = await api(postRaw("/panel/api/devices/daemon-1/execute", "{not json", validMutationHeaders()), deps);
+    const res = await api(
+      postRaw("/panel/api/devices/daemon-1/execute", "{not json", validMutationHeaders()),
+      deps,
+    );
     expect(res.status).toBe(400);
     const text = await res.text();
     const body = JSON.parse(text) as any;
@@ -1431,22 +1642,37 @@ describe("panel API: validation & body limits (§2)", () => {
     seedDaemon(ctx);
     const deps = makeDeps(ctx, services);
 
-    const unknownField = await api(postJson("/panel/api/devices/pairing-keys", { execute: true, extra: 1 }), deps);
+    const unknownField = await api(
+      postJson("/panel/api/devices/pairing-keys", { execute: true, extra: 1 }),
+      deps,
+    );
     expect(unknownField.status).toBe(400);
     expect((await jsonBody(unknownField)).error.code).toBe("validation_failed");
     expect(services.calls.pairingCount).toBe(0);
 
-    const wrongType = await api(postJson("/panel/api/devices/daemon-1/execute", { enabled: "yes" }), deps);
+    const wrongType = await api(
+      postJson("/panel/api/devices/daemon-1/execute", { enabled: "yes" }),
+      deps,
+    );
     expect(wrongType.status).toBe(400);
     expect(services.calls.setDaemonExecute).toEqual([]);
 
-    const badSlug = await api(postJson("/panel/api/devices/daemon-1/rename", { slug: "Bad Slug!" }), deps);
+    const badSlug = await api(
+      postJson("/panel/api/devices/daemon-1/rename", { slug: "Bad Slug!" }),
+      deps,
+    );
     expect(badSlug.status).toBe(400);
     expect(services.calls.renameDaemon).toEqual([]);
 
-    const tooBig = await api(postJson("/panel/api/devices/daemon-1/max-concurrent", { value: 101 }), deps);
+    const tooBig = await api(
+      postJson("/panel/api/devices/daemon-1/max-concurrent", { value: 101 }),
+      deps,
+    );
     expect(tooBig.status).toBe(400);
-    const fractional = await api(postJson("/panel/api/devices/daemon-1/max-concurrent", { value: 1.5 }), deps);
+    const fractional = await api(
+      postJson("/panel/api/devices/daemon-1/max-concurrent", { value: 1.5 }),
+      deps,
+    );
     expect(fractional.status).toBe(400);
 
     const missingPayload = await api(
@@ -1463,7 +1689,11 @@ describe("panel API: validation & body limits (§2)", () => {
     const deps = makeDeps(ctx, services);
 
     const bigDefault = await api(
-      postRaw("/panel/api/devices/pairing-keys", JSON.stringify({ execute: true, pad: "x".repeat(70_000) }), validMutationHeaders()),
+      postRaw(
+        "/panel/api/devices/pairing-keys",
+        JSON.stringify({ execute: true, pad: "x".repeat(70_000) }),
+        validMutationHeaders(),
+      ),
       deps,
     );
     expect(bigDefault.status).toBe(413);
@@ -1472,7 +1702,11 @@ describe("panel API: validation & body limits (§2)", () => {
     expect(services.calls.pairingCount).toBe(0);
 
     const bigConfig = await api(
-      postRaw("/panel/api/configs/validate", JSON.stringify({ yaml: "y".repeat(300_000) }), validMutationHeaders()),
+      postRaw(
+        "/panel/api/configs/validate",
+        JSON.stringify({ yaml: "y".repeat(300_000) }),
+        validMutationHeaders(),
+      ),
       deps,
     );
     expect(bigConfig.status).toBe(413);
@@ -1480,7 +1714,11 @@ describe("panel API: validation & body limits (§2)", () => {
     const bigSimulate = await api(
       postRaw(
         "/panel/api/simulate",
-        JSON.stringify({ eventName: "github.issue_comment_created", payload: "z".repeat(1_100_000), callAi: false }),
+        JSON.stringify({
+          eventName: "github.issue_comment_created",
+          payload: "z".repeat(1_100_000),
+          callAi: false,
+        }),
         validMutationHeaders(),
       ),
       deps,
@@ -1493,7 +1731,10 @@ describe("panel API: validation & body limits (§2)", () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
     const deps = makeDeps(ctx, services);
-    const res = await api(postJson("/panel/api/configs/validate", { yaml: yamlWithPrompt("p".repeat(70_000)) }), deps);
+    const res = await api(
+      postJson("/panel/api/configs/validate", { yaml: yamlWithPrompt("p".repeat(70_000)) }),
+      deps,
+    );
     expect(res.status).toBe(200);
     expect((await jsonBody(res)).ok).toBe(true);
   });
@@ -1566,7 +1807,10 @@ describe("panel API: pagination", () => {
     expect(page1.runs[0].id).toBe("run-059");
     expect(typeof page1.nextCursor).toBe("string");
 
-    const page2Res = await api(get(`/panel/api/runs?cursor=${encodeURIComponent(page1.nextCursor)}`), deps);
+    const page2Res = await api(
+      get(`/panel/api/runs?cursor=${encodeURIComponent(page1.nextCursor)}`),
+      deps,
+    );
     const page2 = await jsonBody(page2Res);
     expect(page2.runs).toHaveLength(10);
     expect(page2.nextCursor).toBeNull();
@@ -1604,7 +1848,12 @@ describe("panel API: pagination", () => {
     expect(page1.receipts).toHaveLength(100);
     expect(page1.nextCursor).not.toBeNull();
 
-    const page2 = await jsonBody(await api(get(`/panel/api/inbox?limit=200&cursor=${encodeURIComponent(page1.nextCursor)}`), deps));
+    const page2 = await jsonBody(
+      await api(
+        get(`/panel/api/inbox?limit=200&cursor=${encodeURIComponent(page1.nextCursor)}`),
+        deps,
+      ),
+    );
     expect(page2.receipts).toHaveLength(5);
     expect(page2.nextCursor).toBeNull();
   });
@@ -1629,7 +1878,12 @@ describe("panel API: pagination", () => {
     expect(page1.audit).toHaveLength(50);
     expect(page1.nextCursor).not.toBeNull();
 
-    const page2 = await jsonBody(await api(get(`/panel/api/audit?action=test.page&cursor=${encodeURIComponent(page1.nextCursor)}`), deps));
+    const page2 = await jsonBody(
+      await api(
+        get(`/panel/api/audit?action=test.page&cursor=${encodeURIComponent(page1.nextCursor)}`),
+        deps,
+      ),
+    );
     expect(page2.audit).toHaveLength(5);
     expect(page2.nextCursor).toBeNull();
   });
@@ -1675,7 +1929,9 @@ describe("panel API: identity + system checklist (auth-plan §4/§5)", () => {
     expect(res.status).toBe(200);
     const body = await jsonBody(res);
     expect(body.checklist.some((entry: any) => entry.label.includes("Access"))).toBe(false);
-    const accountItem = body.checklist.find((entry: any) => entry.label.includes("账户已设置并启用 TOTP"));
+    const accountItem = body.checklist.find((entry: any) =>
+      entry.label.includes("账户已设置并启用 TOTP"),
+    );
     expect(accountItem).toMatchObject({ ok: true, detail: "已设置" });
   });
 
@@ -1695,7 +1951,10 @@ describe("panel API: identity + system checklist (auth-plan §4/§5)", () => {
 
     // Session is already cached by ensureAuth, so an empty setupToken
     // here only flips the checklist's SETUP_TOKEN presence flag.
-    const deleted = await api(get("/panel/api/system"), makeDeps(ctx, services, { setupToken: "" }));
+    const deleted = await api(
+      get("/panel/api/system"),
+      makeDeps(ctx, services, { setupToken: "" }),
+    );
     const deletedBody = await jsonBody(deleted);
     const passItem = deletedBody.checklist.find((entry: any) =>
       entry.label.includes("SETUP_TOKEN 已在设置完成后删除"),
@@ -1708,7 +1967,13 @@ describe("panel API: run timeline anchors (S2)", () => {
   function seedStep(
     ctx: TestContext,
     runId: string,
-    overrides: { id?: string; executionId?: string; status?: string; createdAt?: number; updatedAt?: number } = {},
+    overrides: {
+      id?: string;
+      executionId?: string;
+      status?: string;
+      createdAt?: number;
+      updatedAt?: number;
+    } = {},
   ): void {
     const now = ctx.now();
     ctx.sql.run(
@@ -1754,7 +2019,11 @@ describe("panel API: run timeline anchors (S2)", () => {
     const services = makeFakeServices(ctx);
     const deps = makeDeps(ctx, services);
     const base = ctx.now();
-    const runId = seedRun(ctx, { id: "run-queued-noexec", status: "queued", receipt_id: "receipt-q" });
+    const runId = seedRun(ctx, {
+      id: "run-queued-noexec",
+      status: "queued",
+      receipt_id: "receipt-q",
+    });
     // Device offline: the step exists, but nothing was ever dispatched.
     seedStep(ctx, runId, { status: "pending", createdAt: base - 5_000, updatedAt: base - 5_000 });
 
@@ -1771,7 +2040,12 @@ describe("panel API: run timeline anchors (S2)", () => {
     const base = ctx.now();
     const runId = seedRun(ctx, { id: "run-spawning", status: "queued", receipt_id: "receipt-s" });
     seedStep(ctx, runId, { status: "spawning", createdAt: base, updatedAt: base + 5_000 });
-    seedExecution(ctx, runId, { status: "spawning", agentId: null, createdAt: base, updatedAt: base + 5_000 });
+    seedExecution(ctx, runId, {
+      status: "spawning",
+      agentId: null,
+      createdAt: base,
+      updatedAt: base + 5_000,
+    });
 
     const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
     expect(detail.run.dispatchedAt).toBe(base);
@@ -1786,7 +2060,12 @@ describe("panel API: run timeline anchors (S2)", () => {
     const base = ctx.now();
     const runId = seedRun(ctx, { id: "run-running", status: "running", receipt_id: "receipt-r" });
     seedStep(ctx, runId, { status: "running", createdAt: base, updatedAt: base + 2_000 });
-    seedExecution(ctx, runId, { status: "running", agentId: "agent-1", createdAt: base, updatedAt: base + 9_000 });
+    seedExecution(ctx, runId, {
+      status: "running",
+      agentId: "agent-1",
+      createdAt: base,
+      updatedAt: base + 9_000,
+    });
 
     const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
     expect(detail.run.dispatchedAt).toBe(base);
@@ -1800,16 +2079,29 @@ describe("panel API: run timeline anchors (S2)", () => {
     const deps = makeDeps(ctx, services);
     const base = ctx.now();
 
-    const okRun = seedRun(ctx, { id: "run-succeeded", status: "succeeded", receipt_id: "receipt-ok" });
+    const okRun = seedRun(ctx, {
+      id: "run-succeeded",
+      status: "succeeded",
+      receipt_id: "receipt-ok",
+    });
     seedStep(ctx, okRun, { status: "succeeded", createdAt: base, updatedAt: base + 9_000 });
-    seedExecution(ctx, okRun, { status: "succeeded", agentId: "agent-1", createdAt: base, updatedAt: base + 9_000 });
+    seedExecution(ctx, okRun, {
+      status: "succeeded",
+      agentId: "agent-1",
+      createdAt: base,
+      updatedAt: base + 9_000,
+    });
     ctx.sql.run("UPDATE trigger_runs SET updated_at = ? WHERE id = ?", base + 10_000, okRun);
     const okDetail = await jsonBody(await api(get(`/panel/api/runs/${okRun}`), deps));
     expect(okDetail.run.dispatchedAt).toBe(base);
     expect(okDetail.run.startedAt).toBe(base + 9_000);
     expect(okDetail.run.finishedAt).toBe(base + 10_000);
 
-    const rejectedRun = seedRun(ctx, { id: "run-rejected", status: "rejected", receipt_id: "receipt-rej" });
+    const rejectedRun = seedRun(ctx, {
+      id: "run-rejected",
+      status: "rejected",
+      receipt_id: "receipt-rej",
+    });
     seedStep(ctx, rejectedRun, { status: "pending", createdAt: base, updatedAt: base });
     ctx.sql.run("UPDATE trigger_runs SET updated_at = ? WHERE id = ?", base + 3_000, rejectedRun);
     const rejectedDetail = await jsonBody(await api(get(`/panel/api/runs/${rejectedRun}`), deps));
@@ -1899,15 +2191,18 @@ describe("panel prompt partials API", () => {
       deps,
     );
     expect(conflict.status).toBe(409);
-    expect(((await jsonBody(conflict)).error.details.currentVersion)).toBe(1);
+    expect((await jsonBody(conflict)).error.details.currentVersion).toBe(1);
 
     // routing.* in content -> 422.
     const invalid = await api(
-      putPartial("partials/shared.md", { content: "on ${{ routing.environment }}", baseVersion: 1 }),
+      putPartial("partials/shared.md", {
+        content: "on ${{ routing.environment }}",
+        baseVersion: 1,
+      }),
       deps,
     );
     expect(invalid.status).toBe(422);
-    expect(((await jsonBody(invalid)).error.details.errors[0].path)).toEqual(["content"]);
+    expect((await jsonBody(invalid)).error.details.errors[0].path).toEqual(["content"]);
 
     // A config including the partial blocks deletion (409 + usages).
     const saved = saveConfig(ctx, {
@@ -1963,7 +2258,11 @@ describe("panel prompt partials API", () => {
     expect(textSaved.ok).toBe(true);
     const deleted = await api(deletePartial("partials/shared.md", "?baseVersion=1"), deps);
     expect(deleted.status).toBe(200);
-    expect(await jsonBody(deleted)).toEqual({ ok: true, path: "partials/shared.md", deleted: true });
+    expect(await jsonBody(deleted)).toEqual({
+      ok: true,
+      path: "partials/shared.md",
+      deleted: true,
+    });
     const deleteAudit = auditRows(ctx).filter((row) => row.action === "partial.delete");
     expect(deleteAudit).toHaveLength(1);
     expect(deleteAudit[0]?.actor).toBe(USERNAME);
@@ -1986,8 +2285,18 @@ describe("panel prompt partials API", () => {
       });
     }
 
-    expect((await api(putPartial("partials/shared.md", { content: "panel alpha", baseVersion: null }), deps)).status).toBe(200);
-    expect((await api(putPartial("partials/shared.md", { content: "panel beta", baseVersion: 1 }), deps)).status).toBe(200);
+    expect(
+      (
+        await api(
+          putPartial("partials/shared.md", { content: "panel alpha", baseVersion: null }),
+          deps,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await api(putPartial("partials/shared.md", { content: "panel beta", baseVersion: 1 }), deps))
+        .status,
+    ).toBe(200);
 
     // ?revisions newest-first without content; ?version=N with content.
     const revisions = await jsonBody(await api(get(`${base}?revisions`), deps));
@@ -2000,12 +2309,19 @@ describe("panel prompt partials API", () => {
     expect(revisions.revisions[0].content).toBeUndefined();
 
     const single = await jsonBody(await api(get(`${base}?version=1`), deps));
-    expect(single).toMatchObject({ path: "partials/shared.md", version: 1, content: "panel alpha", deleted: false });
+    expect(single).toMatchObject({
+      path: "partials/shared.md",
+      version: 1,
+      content: "panel alpha",
+      deleted: false,
+    });
 
     expect((await api(get(`${base}?version=99`), deps)).status).toBe(404);
     expect((await api(get(`${base}?version=abc`), deps)).status).toBe(400);
     expect((await api(get(`${base}?revisions&version=1`), deps)).status).toBe(400);
-    expect((await api(get(`/panel/api/partials/${enc("partials/nope.md")}?revisions`), deps)).status).toBe(404);
+    expect(
+      (await api(get(`/panel/api/partials/${enc("partials/nope.md")}?revisions`), deps)).status,
+    ).toBe(404);
 
     // Bare POST (no ?restore) is 405; restore without CSRF header is 403 and writes nothing.
     expect((await api(restorePartial({ version: 1, baseVersion: 2 }, ""), deps)).status).toBe(405);
@@ -2019,18 +2335,18 @@ describe("panel prompt partials API", () => {
       deps,
     );
     expect(noCsrf.status).toBe(403);
-    expect(((await jsonBody(await api(get(base), deps))).version)).toBe(2);
+    expect((await jsonBody(await api(get(base), deps))).version).toBe(2);
 
     // Stale baseVersion -> 409 with currentVersion in details.
     const conflict = await api(restorePartial({ version: 1, baseVersion: 1 }), deps);
     expect(conflict.status).toBe(409);
-    expect(((await jsonBody(conflict)).error.details.currentVersion)).toBe(2);
+    expect((await jsonBody(conflict)).error.details.currentVersion).toBe(2);
 
     // Successful restore: new version, old content, audit actor = session user.
     const restored = await api(restorePartial({ version: 1, baseVersion: 2 }), deps);
     expect(restored.status).toBe(200);
     expect(await jsonBody(restored)).toEqual({ path: "partials/shared.md", version: 3 });
-    expect(((await jsonBody(await api(get(base), deps))).content)).toBe("panel alpha");
+    expect((await jsonBody(await api(get(base), deps))).content).toBe("panel alpha");
     const restoreAudit = auditRows(ctx).filter((row) => row.action === "prompt_partial.restore");
     expect(restoreAudit).toHaveLength(1);
     expect(restoreAudit[0]?.actor).toBe(USERNAME);
@@ -2042,12 +2358,21 @@ describe("panel prompt partials API", () => {
     expect(restoreAudit[0]?.detail ?? "").not.toContain("panel alpha");
 
     // Delete, then the deleted list + deletion-row refusal + bring-back flow.
-    expect((await api(deletePartial("partials/shared.md", "?baseVersion=3"), deps)).status).toBe(200);
+    expect((await api(deletePartial("partials/shared.md", "?baseVersion=3"), deps)).status).toBe(
+      200,
+    );
     const plainList = await jsonBody(await api(get("/panel/api/partials"), deps));
     expect(plainList.deleted).toBeUndefined();
-    const withDeleted = await jsonBody(await api(get("/panel/api/partials?includeDeleted=1"), deps));
+    const withDeleted = await jsonBody(
+      await api(get("/panel/api/partials?includeDeleted=1"), deps),
+    );
     expect(withDeleted.deleted).toEqual([
-      expect.objectContaining({ path: "partials/shared.md", version: 4, deleted: true, updatedBy: USERNAME }),
+      expect.objectContaining({
+        path: "partials/shared.md",
+        version: 4,
+        deleted: true,
+        updatedBy: USERNAME,
+      }),
     ]);
 
     const deletionRestore = await api(restorePartial({ version: 4, baseVersion: null }), deps);
@@ -2056,6 +2381,6 @@ describe("panel prompt partials API", () => {
     const back = await api(restorePartial({ version: 2, baseVersion: null }), deps);
     expect(back.status).toBe(200);
     expect(await jsonBody(back)).toEqual({ path: "partials/shared.md", version: 5 });
-    expect(((await jsonBody(await api(get(base), deps))).content)).toBe("panel beta");
+    expect((await jsonBody(await api(get(base), deps))).content).toBe("panel beta");
   });
 });

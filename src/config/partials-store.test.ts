@@ -117,11 +117,20 @@ describe("prompt partial store", () => {
     ]);
     expect(revisions[1]?.content).toBe("Review v2 ${{ event.number }}");
 
-    const audits = ctx.sql.all<{ actor: string; action: string; target: string | null; detail: string | null }>(
+    const audits = ctx.sql.all<{
+      actor: string;
+      action: string;
+      target: string | null;
+      detail: string | null;
+    }>(
       "SELECT actor, action, target, detail FROM audit_log WHERE action LIKE 'partial.%' ORDER BY id ASC",
     );
     expect(audits).toHaveLength(2);
-    expect(audits[0]).toMatchObject({ actor: ACTOR, action: "partial.put", target: "partials/review.md" });
+    expect(audits[0]).toMatchObject({
+      actor: ACTOR,
+      action: "partial.put",
+      target: "partials/review.md",
+    });
     // Content is never audited/logged.
     expect(JSON.stringify(audits)).not.toContain("Review v2");
     expect(JSON.stringify(ctx.fakes.logs)).not.toContain("Review");
@@ -141,7 +150,11 @@ describe("prompt partial store", () => {
     expect(badPath.errors[0]?.path).toEqual(["path"]);
     expect(badPath.errors[0]?.message).toContain("invalid prompt partial");
 
-    for (const content of ["on ${{ routing.environment }}", "v=${{ inputs.device }}", "${{ event.bogus }}"]) {
+    for (const content of [
+      "on ${{ routing.environment }}",
+      "v=${{ inputs.device }}",
+      "${{ event.bogus }}",
+    ]) {
       const res = await putPromptPartial(ctx, {
         path: "partials/x.md",
         content,
@@ -323,7 +336,9 @@ describe("prompt partial store", () => {
     );
     expect(saved2.ok).toBe(true);
     expect(findPromptPartialUsages(ctx.sql, "partials/shared.md")).toEqual([]);
-    expect(deletePromptPartial(ctx, { path: "partials/shared.md", actor: ACTOR, baseVersion: 1 }).ok).toBe(true);
+    expect(
+      deletePromptPartial(ctx, { path: "partials/shared.md", actor: ACTOR, baseVersion: 1 }).ok,
+    ).toBe(true);
   });
 
   it("getPromptPartialRevision returns content/hash/creator/deleted; unknown -> undefined", async () => {
@@ -362,7 +377,9 @@ describe("prompt partial store", () => {
     });
     expect(getPromptPartialRevision(ctx.sql, "partials/rev.md", 99)).toBeUndefined();
     expect(getPromptPartialRevision(ctx.sql, "partials/nope.md", 1)).toBeUndefined();
-    expect(() => getPromptPartialRevision(ctx.sql, "../bad.md", 1)).toThrow(/invalid prompt partial/);
+    expect(() => getPromptPartialRevision(ctx.sql, "../bad.md", 1)).toThrow(
+      /invalid prompt partial/,
+    );
   });
 
   it("restore creates a new version with the old content, audits prompt_partial.restore, and is live next dispatch", async () => {
@@ -401,21 +418,35 @@ describe("prompt partial store", () => {
       version: 3,
       updatedBy: "restorer",
     });
-    expect(getPromptPartial(ctx.sql, "partials/restore-me.md")?.contentHash).toBe(restored.contentHash);
+    expect(getPromptPartial(ctx.sql, "partials/restore-me.md")?.contentHash).toBe(
+      restored.contentHash,
+    );
     expect(getPartialContentMap(ctx.sql).get("partials/restore-me.md")).toBe("alpha line");
     expect(
-      listPromptPartialRevisions(ctx.sql, "partials/restore-me.md").map((r) => [r.version, r.content]),
+      listPromptPartialRevisions(ctx.sql, "partials/restore-me.md").map((r) => [
+        r.version,
+        r.content,
+      ]),
     ).toEqual([
       [1, "alpha line"],
       [2, "beta line"],
       [3, "alpha line"],
     ]);
 
-    const auditRows = ctx.sql.all<{ actor: string; action: string; target: string | null; detail: string | null }>(
+    const auditRows = ctx.sql.all<{
+      actor: string;
+      action: string;
+      target: string | null;
+      detail: string | null;
+    }>(
       "SELECT actor, action, target, detail FROM audit_log WHERE action = 'prompt_partial.restore'",
     );
     expect(auditRows).toHaveLength(1);
-    expect(auditRows[0]).toMatchObject({ actor: "restorer", action: "prompt_partial.restore", target: "partials/restore-me.md" });
+    expect(auditRows[0]).toMatchObject({
+      actor: "restorer",
+      action: "prompt_partial.restore",
+      target: "partials/restore-me.md",
+    });
     const detail = JSON.parse(auditRows[0]?.detail ?? "{}") as Record<string, unknown>;
     expect(detail).toMatchObject({ path: "partials/restore-me.md", fromVersion: 1, version: 3 });
     // Content never appears in the audit detail or logs.
@@ -439,13 +470,28 @@ describe("prompt partial store", () => {
     });
 
     expect(
-      await restorePromptPartial(ctx, { path: "partials/conf.md", version: 1, baseVersion: 1, actor: ACTOR }),
+      await restorePromptPartial(ctx, {
+        path: "partials/conf.md",
+        version: 1,
+        baseVersion: 1,
+        actor: ACTOR,
+      }),
     ).toEqual({ ok: false, kind: "conflict", currentVersion: 2 });
     expect(
-      await restorePromptPartial(ctx, { path: "partials/conf.md", version: 99, baseVersion: 2, actor: ACTOR }),
+      await restorePromptPartial(ctx, {
+        path: "partials/conf.md",
+        version: 99,
+        baseVersion: 2,
+        actor: ACTOR,
+      }),
     ).toEqual({ ok: false, kind: "not_found" });
     expect(
-      await restorePromptPartial(ctx, { path: "partials/missing.md", version: 1, baseVersion: null, actor: ACTOR }),
+      await restorePromptPartial(ctx, {
+        path: "partials/missing.md",
+        version: 1,
+        baseVersion: null,
+        actor: ACTOR,
+      }),
     ).toEqual({ ok: false, kind: "not_found" });
 
     deletePromptPartial(ctx, { path: "partials/conf.md", actor: ACTOR, baseVersion: 2 });
@@ -489,7 +535,12 @@ describe("prompt partial store", () => {
 
     // A non-null baseVersion against a deleted partial conflicts (create semantics).
     expect(
-      await restorePromptPartial(ctx, { path: "partials/gone.md", version: 1, baseVersion: 2, actor: ACTOR }),
+      await restorePromptPartial(ctx, {
+        path: "partials/gone.md",
+        version: 1,
+        baseVersion: 2,
+        actor: ACTOR,
+      }),
     ).toEqual({ ok: false, kind: "conflict", currentVersion: null });
 
     const restored = await restorePromptPartial(ctx, {
@@ -557,7 +608,9 @@ describe("prompt partial store", () => {
       now: 1_700_000_123_000,
     });
     expect(restored.ok).toBe(true);
-    expect(getPromptPartialRevision(ctx.sql, "partials/sql-overload.md", 3)?.createdAt).toBe(1_700_000_123_000);
+    expect(getPromptPartialRevision(ctx.sql, "partials/sql-overload.md", 3)?.createdAt).toBe(
+      1_700_000_123_000,
+    );
     const auditRow = ctx.sql.one<{ at: number }>(
       "SELECT at FROM audit_log WHERE action = 'prompt_partial.restore' ORDER BY id DESC LIMIT 1",
     );
