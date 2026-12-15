@@ -46,6 +46,8 @@ import {
   handleCreatePairingKey,
   handleDeviceQueue,
   handleListDeviceProjects,
+  handleListDeviceProviders,
+  handleRefreshDeviceProviders,
   handleListDevices,
   handleRenameDevice,
   handleRevokeDevice,
@@ -331,6 +333,14 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a !== undefined && rest.length === 3 && b === "projects") {
         assertMethod(request, "GET");
         return handleListDeviceProjects(ac, a);
+      }
+      if (a !== undefined && rest.length === 3 && b === "providers") {
+        assertMethod(request, "GET");
+        return handleListDeviceProviders(ac, a);
+      }
+      if (a !== undefined && rest.length === 4 && b === "providers" && c === "refresh") {
+        assertMethod(request, "POST");
+        return handleRefreshDeviceProviders(ac, a, await mutationBody());
       }
       throw notFound("api route not found");
     }

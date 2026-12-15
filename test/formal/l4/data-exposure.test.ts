@@ -547,6 +547,7 @@ describe("L4 data exposure: behavioural sweep", () => {
       "/panel/api/overview",
       "/panel/api/devices",
       `/panel/api/devices/${ids.daemonId}/queue`,
+      `/panel/api/devices/${ids.daemonId}/providers`,
       "/panel/api/runs",
       `/panel/api/runs/${ids.runId}`,
       "/panel/api/github",

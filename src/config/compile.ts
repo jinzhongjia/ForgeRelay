@@ -133,8 +133,8 @@ const REVIEW_DEDUP_EVENTS: readonly string[] = [
 ];
 
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
-const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
-const INPUT_ENVIRONMENT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
+export const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
+export const INPUT_ENVIRONMENT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
 /** Exactly `${{ event.number }}` (whitespace inside the braces tolerated). */
 const EVENT_NUMBER_REF = /^\$\{\{\s*event\.number\s*\}\}$/u;
 

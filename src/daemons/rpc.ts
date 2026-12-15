@@ -836,6 +836,18 @@ async function handleCreateFailure(
 }
 
 /**
+ * RPC kinds whose reply is only a suggestion/validation answer for a
+ * waiting in-memory caller: no execution side effects, response body not
+ * stored.
+ */
+export const EPHEMERAL_RPC_KINDS: ReadonlySet<string> = new Set([
+  "project_list",
+  "providers_snapshot",
+  "providers_refresh",
+  "agent_validate",
+]);
+
+/**
  * Resolve a daemon RPC response against pending_rpcs and advance the
  * execution state machine. Returns true when a pending row was matched and
  * answered. Stale-generation / non-'sent' rows are ignored (design I8).
@@ -876,9 +888,13 @@ export async function resolveRpc(
   if (daemon !== undefined && pending.generation !== daemon.generation) return false;
   if (pending.status !== "sent") return false;
 
+  // Catalog/validation replies are consumed in memory by their waiting
+  // caller (projects.ts / providers.ts); only the bookkeeping is persisted,
+  // never the daemon-supplied body.
+  const ephemeral = EPHEMERAL_RPC_KINDS.has(pending.kind);
   const updated = ctx.sql.run(
     "UPDATE pending_rpcs SET status = 'answered', response = ? WHERE request_id = ? AND status = 'sent'",
-    JSON.stringify(payload),
+    ephemeral ? null : JSON.stringify(payload),
     requestId,
   );
   if (updated.changes === 0) return false;
@@ -1074,7 +1090,7 @@ export async function resolveRpc(
   // Optional daemon project catalog: the waiting caller consumes the
   // response from session.handleFrame; the persisted row is only the
   // generation/reply bookkeeping and has no execution side effects.
-  if (pending.kind === "project_list") return true;
+  if (ephemeral) return true;
 
   if (pending.kind === "send_agent_message") {
     if (pending.executionId !== null) {
