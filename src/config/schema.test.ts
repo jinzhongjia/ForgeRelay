@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HubConfigSchema, parseDurationMs } from "./schema";
+import { HubConfigSchema, WorktreeTargetSchema, parseDurationMs } from "./schema";
 
 describe("parseDurationMs", () => {
   it("parses all supported units", () => {
@@ -72,6 +72,43 @@ describe("HubConfigSchema", () => {
     ).toBe(false);
     expect(
       HubConfigSchema.safeParse({ ...valid, repo: "a/b/c" }).success,
+    ).toBe(false);
+  });
+
+  it("accepts checkout-pr prNumber as a positive integer or the event.number template string", () => {
+    expect(
+      WorktreeTargetSchema.safeParse({ mode: "checkout-pr", prNumber: 42 }).success,
+    ).toBe(true);
+    const templated = WorktreeTargetSchema.safeParse({
+      mode: "checkout-pr",
+      prNumber: "${{ event.number }}",
+    });
+    expect(templated.success).toBe(true);
+    if (templated.success) {
+      expect(templated.data).toEqual({ mode: "checkout-pr", prNumber: "${{ event.number }}" });
+    }
+    expect(
+      WorktreeTargetSchema.safeParse({ mode: "checkout-pr", prNumber: "${{event.number}}" })
+        .success,
+    ).toBe(true);
+    // The full document schema accepts it too (compile.ts narrows strings).
+    const doc = structuredClone(valid);
+    (doc.environments[0]! as Record<string, unknown>)["worktree"] = {
+      mode: "checkout-pr",
+      prNumber: "${{ event.number }}",
+    };
+    expect(HubConfigSchema.safeParse(doc).success).toBe(true);
+  });
+
+  it("rejects checkout-pr prNumber 0, -1 and 1.5 (and stays strict)", () => {
+    for (const prNumber of [0, -1, 1.5]) {
+      expect(
+        WorktreeTargetSchema.safeParse({ mode: "checkout-pr", prNumber }).success,
+        `prNumber=${prNumber}`,
+      ).toBe(false);
+    }
+    expect(
+      WorktreeTargetSchema.safeParse({ mode: "checkout-pr", prNumber: 42, bogus: 1 }).success,
     ).toBe(false);
   });
 

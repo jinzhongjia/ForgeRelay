@@ -97,7 +97,7 @@ export const CONFIG_SCHEMA_REFERENCE = [
   "- daemon: enrolled daemon slug from the available list (literal, no templates)",
   "- cwd: literal absolute path on that daemon (no templates)",
   "- profile: optional one-line device/profile description used by AI routing",
-  "- worktree: optional { mode: \"branch-off\", newBranch: string, base?: string } | { mode: \"checkout-branch\", branch: string } | { mode: \"checkout-pr\", prNumber: positive integer }",
+  "- worktree: optional { mode: \"branch-off\", newBranch: string, base?: string } | { mode: \"checkout-branch\", branch: string } | { mode: \"checkout-pr\", prNumber: positive integer or \"${{ event.number }}\" (pull-request triggers only) }",
   "",
   "triggers[]:",
   "- name: identifier ^[a-z][a-z0-9_-]*$ (unique)",

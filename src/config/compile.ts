@@ -122,6 +122,18 @@ const REVIEW_DEDUP_EVENTS: readonly string[] = [
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
 const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
 const INPUT_ENVIRONMENT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
+/** Exactly `${{ event.number }}` (whitespace inside the braces tolerated). */
+const EVENT_NUMBER_REF = /^\$\{\{\s*event\.number\s*\}\}$/u;
+
+/** Pull-request events: the only triggers that may use a templated prNumber. */
+const PULL_REQUEST_EVENTS: readonly string[] = [
+  "github.pull_request_created",
+  "github.pull_request_ready_for_review",
+  "github.pull_request_synchronized",
+  "github.pull_request_comment_created",
+  "github.pull_request_label_added",
+];
+const PULL_REQUEST_EVENT_SET: ReadonlySet<string> = new Set(PULL_REQUEST_EVENTS);
 const DEFAULT_MIN_CONFIDENCE = 0.6;
 
 // Reserved env keys owned by the step-level github authority (upstream
@@ -311,6 +323,9 @@ export function compileConfig(yamlText: string): CompileResult {
 
   // --- environments ---------------------------------------------------------
   const environmentNames = new Set<string>();
+  // Environments whose checkout-pr prNumber is the `${{ event.number }}`
+  // template; only pull-request triggers may use these (checked per step).
+  const templatedPrEnvironmentNames = new Set<string>();
   authored.environments.forEach((environment, index) => {
     const path: (string | number)[] = ["environments", index, "name"];
     if (!IDENTIFIER.test(environment.name)) {
@@ -361,6 +376,21 @@ export function compileConfig(yamlText: string): CompileResult {
         false,
         errors,
       );
+    } else if (environment.worktree?.mode === "checkout-pr") {
+      const prNumber = environment.worktree.prNumber;
+      if (typeof prNumber === "string") {
+        if (EVENT_NUMBER_REF.test(prNumber)) {
+          templatedPrEnvironmentNames.add(environment.name);
+        } else {
+          errors.push({
+            path: ["environments", index, "worktree", "prNumber"],
+            message:
+              `environment ${environment.name} worktree.prNumber "${prNumber}" is invalid: ` +
+              `a string prNumber must be exactly \${{ event.number }} ` +
+              `(pull-request triggers only), or a positive integer`,
+          });
+        }
+      }
     }
   });
 
@@ -622,6 +652,44 @@ export function compileConfig(yamlText: string): CompileResult {
           errors.push({
             path: environmentPath,
             message: `step ${step.id} references unknown environment ${environmentRef}`,
+          });
+        }
+      }
+
+      // A templated checkout-pr prNumber (${{ event.number }}) only resolves
+      // on pull-request events, so an environment using it may only be
+      // referenced by steps of pull-request triggers. Resolve every
+      // environment the step can select (literal name, every routing
+      // candidate, or every finite input choice) and reject non-PR triggers.
+      if (!PULL_REQUEST_EVENT_SET.has(trigger.on)) {
+        const referencedEnvironments: string[] = [];
+        if (ROUTING_ENVIRONMENT_REF.test(environmentRef)) {
+          if (trigger.routing !== undefined) {
+            referencedEnvironments.push(...trigger.routing.candidates);
+          }
+        } else {
+          const inputRef = INPUT_ENVIRONMENT_REF.exec(environmentRef);
+          if (inputRef !== null) {
+            const choices = declaredInputs[inputRef[1]!]?.choices;
+            if (choices !== undefined) {
+              for (const choice of choices) {
+                if (typeof choice === "string") referencedEnvironments.push(choice);
+              }
+            }
+          } else if (!environmentRef.includes("${{")) {
+            referencedEnvironments.push(environmentRef);
+          }
+        }
+        const templatedUsed = referencedEnvironments.filter((name) =>
+          templatedPrEnvironmentNames.has(name),
+        );
+        if (templatedUsed.length > 0) {
+          errors.push({
+            path: environmentPath,
+            message:
+              `step ${step.id} environment ${templatedUsed.join(", ")} has worktree checkout-pr ` +
+              `with prNumber \${{ event.number }}, which is only allowed on pull-request triggers ` +
+              `(${PULL_REQUEST_EVENTS.join(", ")}); trigger ${trigger.name} on "${trigger.on}" is not a pull-request event`,
           });
         }
       }

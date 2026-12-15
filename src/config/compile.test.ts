@@ -691,6 +691,159 @@ describe("compileConfig: environment template fields (R6)", () => {
   });
 });
 
+describe("compileConfig: checkout-pr templated prNumber", () => {
+  const ISSUE_EVENTS = [
+    "github.issue_created",
+    "github.issue_comment_created",
+    "github.issue_label_added",
+  ] as const;
+  const PR_EVENTS = [
+    "github.pull_request_created",
+    "github.pull_request_ready_for_review",
+    "github.pull_request_synchronized",
+    "github.pull_request_comment_created",
+    "github.pull_request_label_added",
+  ] as const;
+
+  function envOf(doc: Doc, index = 0): Record<string, unknown> {
+    return (doc["environments"] as Record<string, unknown>[])[index]!;
+  }
+
+  /** linux env with a checkout-pr worktree; one literal-linux step, no routing. */
+  function docWithPrNumber(prNumber: unknown, on = "github.pull_request_created"): Doc {
+    const doc = validDoc();
+    envOf(doc)["worktree"] = { mode: "checkout-pr", prNumber };
+    const trigger = triggersOf(doc)[0]!;
+    trigger["on"] = on;
+    delete trigger["routing"];
+    const step = stepsOf(doc)[0]!;
+    step["environment"] = "linux";
+    step["prompt"] = [{ text: "plain" }];
+    return doc;
+  }
+
+  it("accepts a literal positive integer and ${{ event.number }} (whitespace tolerated)", () => {
+    for (const prNumber of [
+      42,
+      "${{ event.number }}",
+      "${{event.number}}",
+      "${{  event.number  }}",
+    ] as const) {
+      const result = expectOk(compileDoc(docWithPrNumber(prNumber)));
+      expect(result.config.environments[0]!.worktree).toEqual({
+        mode: "checkout-pr",
+        prNumber,
+      });
+    }
+  });
+
+  it("rejects string prNumber values that are not exactly ${{ event.number }}", () => {
+    for (const prNumber of [
+      "${{ event.title }}",
+      "pr-${{ event.number }}",
+      "${{ inputs.x }}",
+      "12",
+      "",
+      "${{ event.number }} ",
+      " ${{ event.number }}",
+      "${{ event.number }}${{ event.number }}",
+    ]) {
+      const errors = expectErrors(compileDoc(docWithPrNumber(prNumber)));
+      expectIssue(errors, ["environments", 0, "worktree", "prNumber"], /event\.number/);
+      expectIssue(errors, ["environments", 0, "worktree", "prNumber"], /exactly/);
+    }
+  });
+
+  it("rejects prNumber 0, -1 and 1.5 at the prNumber path", () => {
+    for (const prNumber of [0, -1, 1.5]) {
+      const errors = expectErrors(compileDoc(docWithPrNumber(prNumber)));
+      expect(
+        errors.some(
+          (issue) =>
+            JSON.stringify(issue.path) ===
+            JSON.stringify(["environments", 0, "worktree", "prNumber"]),
+        ),
+        `prNumber=${prNumber}: ${JSON.stringify(errors)}`,
+      ).toBe(true);
+    }
+  });
+
+  it("accepts a literal prNumber on issue triggers (restriction is template-only)", () => {
+    expectOk(compileDoc(docWithPrNumber(42, "github.issue_created")));
+    expectOk(compileDoc(docWithPrNumber(42, "github.issue_comment_created")));
+  });
+
+  it("rejects a templated-pr environment used by issue-event steps (literal name)", () => {
+    for (const on of ISSUE_EVENTS) {
+      const errors = expectErrors(
+        compileDoc(docWithPrNumber("${{ event.number }}", on)),
+      );
+      expectIssue(
+        errors,
+        ["triggers", 0, "steps", 0, "environment"],
+        /pull-request/,
+      );
+      expectIssue(
+        errors,
+        ["triggers", 0, "steps", 0, "environment"],
+        /event\.number/,
+      );
+    }
+  });
+
+  it("accepts a templated-pr environment on every pull-request trigger (literal name)", () => {
+    for (const on of PR_EVENTS) {
+      expectOk(compileDoc(docWithPrNumber("${{ event.number }}", on)));
+    }
+  });
+
+  it("rejects a templated-pr routing candidate used by an issue step, accepts it on a PR step", () => {
+    const issueDoc = docWithPrNumber("${{ event.number }}", "github.issue_comment_created");
+    const issueTrigger = triggersOf(issueDoc)[0]!;
+    issueTrigger["routing"] = { candidates: ["linux", "win"], default: "linux" };
+    stepsOf(issueDoc)[0]!["environment"] = "${{ routing.environment }}";
+    stepsOf(issueDoc)[0]!["prompt"] = [{ text: "on ${{ routing.environment }}" }];
+    expectIssue(
+      expectErrors(compileDoc(issueDoc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /pull-request/,
+    );
+
+    const prDoc = docWithPrNumber("${{ event.number }}", "github.pull_request_comment_created");
+    const prTrigger = triggersOf(prDoc)[0]!;
+    prTrigger["routing"] = { candidates: ["linux", "win"], default: "linux" };
+    stepsOf(prDoc)[0]!["environment"] = "${{ routing.environment }}";
+    stepsOf(prDoc)[0]!["prompt"] = [{ text: "on ${{ routing.environment }}" }];
+    expectOk(compileDoc(prDoc));
+  });
+
+  it("rejects a templated-pr environment named by input choices on an issue step, accepts it on a PR step", () => {
+    const issueDoc = docWithPrNumber("${{ event.number }}", "github.issue_created");
+    triggersOf(issueDoc)[0]!["inputs"] = {
+      device: { type: "string", choices: ["linux", "win"] },
+    };
+    stepsOf(issueDoc)[0]!["environment"] = "${{ inputs.device }}";
+    expectIssue(
+      expectErrors(compileDoc(issueDoc)),
+      ["triggers", 0, "steps", 0, "environment"],
+      /pull-request/,
+    );
+
+    const prDoc = docWithPrNumber("${{ event.number }}", "github.pull_request_comment_created");
+    triggersOf(prDoc)[0]!["inputs"] = {
+      device: { type: "string", choices: ["win", "linux"] },
+    };
+    stepsOf(prDoc)[0]!["environment"] = "${{ inputs.device }}";
+    expectOk(compileDoc(prDoc));
+  });
+
+  it("accepts an unused templated-pr environment on an issue trigger", () => {
+    const doc = docWithPrNumber("${{ event.number }}", "github.issue_created");
+    stepsOf(doc)[0]!["environment"] = "win";
+    expectOk(compileDoc(doc));
+  });
+});
+
 describe("compileConfig: review_dedup event restriction (R9)", () => {
   it("rejects review_dedup on an issue comment trigger, explaining the head SHA", () => {
     const doc = validDoc();

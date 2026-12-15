@@ -184,7 +184,14 @@ export const WorktreeTargetSchema = z.discriminatedUnion("mode", [
     })
     .strict(),
   z.object({ mode: z.literal("checkout-branch"), branch: z.string().min(1) }).strict(),
-  z.object({ mode: z.literal("checkout-pr"), prNumber: z.number().int().positive() }).strict(),
+  z
+    .object({
+      mode: z.literal("checkout-pr"),
+      // A positive integer, or (validated in compile.ts) exactly the string
+      // template "${{ event.number }}" for pull-request triggers only.
+      prNumber: z.union([z.number().int().positive(), z.string()]),
+    })
+    .strict(),
 ]);
 
 export type WorktreeTarget = z.infer<typeof WorktreeTargetSchema>;

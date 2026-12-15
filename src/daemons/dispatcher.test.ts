@@ -195,6 +195,65 @@ function seedRun(
   return runId;
 }
 
+function checkoutPrYaml(): string {
+  return [
+    "repo: owner/repo",
+    "environments:",
+    "  - name: linux",
+    "    kind: daemon",
+    "    daemon: linux-box",
+    "    cwd: /src/repo",
+    '    worktree: { mode: checkout-pr, prNumber: "${{ event.number }}" }',
+    "triggers:",
+    "  - name: fix",
+    "    on: github.pull_request_created",
+    "    max_runtime: 2h",
+    "    filters: { from_users: [me] }",
+    "    steps:",
+    "      - id: fix",
+    "        environment: linux",
+    "        max_runtime: 1h",
+    "        idle_timeout: 5m",
+    "        startup_timeout: 30m",
+    "        agent: { provider: claude, model: m1, mode: bypassPermissions }",
+    "        prompt:",
+    '          - text: "Review PR ${{ event.number }}"',
+    "",
+  ].join("\n");
+}
+
+function seedCheckoutPrProject(ctx: TestContext): { projectId: string; version: number } {
+  const result = saveConfig(
+    { sql: ctx.sql, now: ctx.now, uuid: ctx.uuid },
+    { yaml: checkoutPrYaml(), author: "test", baseVersion: null },
+  );
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error("seed checkout-pr config failed");
+  return { projectId: result.projectId, version: result.version };
+}
+
+/** Rewrite a seeded run's event number (context + item_number column). */
+function setRunEventNumber(ctx: TestContext, runId: string, value: unknown): void {
+  const row = ctx.sql.one<{ context: string }>(
+    "SELECT context FROM trigger_runs WHERE id = ?",
+    runId,
+  );
+  if (row === undefined) throw new Error(`run ${runId} missing`);
+  const context = JSON.parse(row.context) as Record<string, unknown>;
+  if (value === undefined) {
+    delete context["number"];
+  } else {
+    context["number"] = value;
+  }
+  const itemNumber = typeof value === "number" ? value : null;
+  ctx.sql.run(
+    "UPDATE trigger_runs SET context = ?, item_number = ? WHERE id = ?",
+    JSON.stringify(context),
+    itemNumber,
+    runId,
+  );
+}
+
 function frames(ctx: TestContext, daemonId: string): Array<Record<string, unknown>> {
   return ctx.fakes.sockets.framesFor(daemonId).map(
     (frame) => JSON.parse(frame) as Record<string, unknown>,
@@ -1480,4 +1539,48 @@ describe("dispatcher", () => {
     expect(ctx.sql.one("SELECT id FROM executions")).toBeUndefined();
     expect(ctx.fakes.github.calls.filter((c) => c.method === "mintScopedToken")).toEqual([]);
   });
+
+  it("checkout-pr: renders event.number 42 as numeric prNumber 42 in the daemon message", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedCheckoutPrProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    setRunEventNumber(ctx, "run-1", 42);
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const message = messageOf(frames(ctx, daemonId)[0] as Record<string, unknown>);
+    expect(message["type"]).toBe("create_agent_request");
+    expect(message["worktree"]).toEqual({ mode: "checkout-pr", prNumber: 42 });
+    expect(typeof (message["worktree"] as Record<string, unknown>)["prNumber"]).toBe("number");
+  });
+
+  for (const [label, value] of [
+    ["missing event.number", undefined],
+    ["event.number 0", 0],
+    ["non-numeric event.number", "not-a-number"],
+    ["negative event.number", -7],
+    ["fractional event.number", 1.5],
+    ["unsafe-integer event.number", "9007199254740993"],
+  ] as const) {
+    it(`checkout-pr: refuses to dispatch when ${label} and sends nothing to the daemon`, async () => {
+      const ctx = makeTestContext();
+      const dispatcher = installDispatcher(ctx);
+      const { daemonId, generation } = await openSession(ctx);
+      await sendServerInfo(ctx, daemonId, generation);
+      const project = seedCheckoutPrProject(ctx);
+      seedRun(ctx, project, { waitingForDaemonId: daemonId });
+      setRunEventNumber(ctx, "run-1", value);
+
+      expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("failed");
+      // The daemon receives nothing at all.
+      expect(frames(ctx, daemonId)).toEqual([]);
+      expect(framesOfType(ctx, daemonId, "create_agent_request")).toEqual([]);
+      const exec = executionRow(ctx, "exec-1");
+      expect(exec.status).toBe("failed");
+      expect(exec.error).toBe("invalid_worktree_pr_number");
+    });
+  }
 });

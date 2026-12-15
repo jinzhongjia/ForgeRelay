@@ -182,6 +182,34 @@ function buildTemplateVars(
   return vars;
 }
 
+const PR_NUMBER_TEXT = /^[1-9][0-9]*$/u;
+
+/**
+ * Resolve a checkout-pr prNumber to a validated number. A string prNumber
+ * (compile-validated to be exactly `${{ event.number }}`) is rendered from
+ * webhook-derived vars and must come back as a positive safe integer; the
+ * daemon must never receive 0/NaN/empty/a non-numeric value. Throws on any
+ * other shape — the caller turns that into the permanent dispatch-failure
+ * path before anything is sent.
+ */
+function resolvePrNumber(prNumber: number | string, vars: Record<string, unknown>): number {
+  if (typeof prNumber === "number") {
+    if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
+      throw new Error("checkout-pr prNumber is not a positive safe integer");
+    }
+    return prNumber;
+  }
+  const rendered = renderTemplate(prNumber, vars);
+  if (!PR_NUMBER_TEXT.test(rendered)) {
+    throw new Error("checkout-pr prNumber did not render to a positive integer");
+  }
+  const parsed = Number(rendered);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error("checkout-pr prNumber exceeds the safe integer range");
+  }
+  return parsed;
+}
+
 function renderWorktree(
   worktree: WorktreeTarget,
   vars: Record<string, unknown>,
@@ -196,7 +224,7 @@ function renderWorktree(
     case "checkout-branch":
       return { mode: "checkout-branch", branch: renderTemplate(worktree.branch, vars) };
     case "checkout-pr":
-      return { mode: "checkout-pr", prNumber: worktree.prNumber };
+      return { mode: "checkout-pr", prNumber: resolvePrNumber(worktree.prNumber, vars) };
   }
 }
 
@@ -396,8 +424,22 @@ export async function tryDispatchRun(
   for (const [key, value] of Object.entries(step.env ?? {})) {
     authoredEnv[key] = renderTemplate(value, vars);
   }
-  const worktree =
-    environment.worktree !== undefined ? renderWorktree(environment.worktree, vars) : undefined;
+  let worktree: Record<string, unknown> | undefined;
+  try {
+    worktree =
+      environment.worktree !== undefined ? renderWorktree(environment.worktree, vars) : undefined;
+  } catch (error) {
+    // Security gate: a templated checkout-pr prNumber that does not render
+    // to a positive safe integer must never reach the daemon. Fail the run
+    // permanently (same path as a missing environment) before any send,
+    // without logging the raw rendered value.
+    ctx.log("warn", "dispatcher.worktree_render_failed", {
+      runId: run.id,
+      stepId: step.id,
+      error: error instanceof Error ? error.message : "worktree render failed",
+    });
+    return failBeforeSend(ctx, run, stepRun, daemon.id, "invalid_worktree_pr_number");
+  }
   const publicBase = ctx.publicUrl.endsWith("/") ? ctx.publicUrl.slice(0, -1) : ctx.publicUrl;
   const toolPolicy = {
     preapproved: [
