@@ -1,21 +1,24 @@
 import type { Component, JSX } from "solid-js";
-import { createResource, For, Show } from "solid-js";
-import { A, useLocation } from "@solidjs/router";
+import { createSignal, For } from "solid-js";
+import { A, useLocation, useNavigate } from "@solidjs/router";
 import {
   Activity,
   FlaskConical,
   GitBranch,
-  Globe,
   House,
   Inbox,
+  LogOut,
   MonitorSmartphone,
   ServerCog,
+  ShieldCheck,
   SlidersHorizontal,
   User,
   Zap,
 } from "lucide-solid";
-import { api } from "../api/client";
-import { safeHttpsUrl } from "../pages/format";
+import { api as defaultApi } from "../api/client";
+import type { ApiClient } from "../api/client";
+import { useAuth } from "../auth/context";
+import { Button } from "./Button";
 
 interface NavItem {
   href: string;
@@ -23,7 +26,7 @@ interface NavItem {
   icon: Component<{ class?: string; size?: number }>;
 }
 
-const NAV_ITEMS: readonly NavItem[] = [
+export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "首页", icon: House },
   { href: "/devices", label: "设备", icon: MonitorSmartphone },
   { href: "/github", label: "GitHub", icon: GitBranch },
@@ -32,6 +35,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { href: "/activity", label: "活动", icon: Activity },
   { href: "/inbox", label: "未匹配", icon: Inbox },
   { href: "/system", label: "系统", icon: ServerCog },
+  { href: "/account", label: "账户与安全", icon: ShieldCheck },
 ];
 
 /** Strip the /panel base when present so active-state checks work either way. */
@@ -46,24 +50,30 @@ export function isNavActive(itemHref: string, current: string): boolean {
   return current === itemHref || current.startsWith(`${itemHref}/`);
 }
 
-/** Persistent red banner shown on every page while the dev login bypass is on (S1). */
-export function DevBypassBanner(props: { active: boolean }) {
-  return (
-    <Show when={props.active}>
-      <p class="dev-bypass-banner" role="alert">
-        开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1），面板无需登录即可访问——生产环境必须关闭
-      </p>
-    </Show>
-  );
-}
-
-export function Sidebar(props: { children: JSX.Element }) {
+export function Sidebar(props: { children: JSX.Element; client?: ApiClient }) {
   const location = useLocation();
-  const [me] = createResource(() => api.me());
+  const navigate = useNavigate();
+  const auth = useAuth();
+  const client = props.client ?? defaultApi;
+  const [loggingOut, setLoggingOut] = createSignal(false);
 
   const currentPath = () => routePath(location.pathname);
-  const publicUrl = () => me()?.publicUrl ?? "";
-  const safePublicUrl = () => safeHttpsUrl(publicUrl());
+
+  const logout = async () => {
+    if (loggingOut()) return;
+    setLoggingOut(true);
+    try {
+      await client.logout();
+    } catch {
+      // Session already gone (or network down): still leave for the login
+      // page — the server-side session, if any, is revoked by the call
+      // above when it succeeds, and a 401 routes here via the auth gate.
+    } finally {
+      auth.markUnauthenticated();
+      setLoggingOut(false);
+      navigate("/login", { replace: true });
+    }
+  };
 
   return (
     <div class="app-shell">
@@ -98,27 +108,26 @@ export function Sidebar(props: { children: JSX.Element }) {
           </For>
         </nav>
         <div class="sidebar-footer">
-          <span class="footer-line" title={me()?.email ?? ""}>
+          <span class="footer-line" title={auth.username() ?? ""}>
             <User size={14} aria-hidden="true" />
-            <span>{me()?.email ?? "…"}</span>
+            <span>{auth.username() ?? "…"}</span>
           </span>
-          <span class="footer-line" title={publicUrl()}>
-            <Globe size={14} aria-hidden="true" />
-            {safePublicUrl() !== null ? (
-              <a href={safePublicUrl()!} target="_blank" rel="noopener noreferrer">
-                {publicUrl()}
-              </a>
-            ) : (
-              <span>{publicUrl() || "…"}</span>
-            )}
+          <span class="footer-line">
+            <Button
+              variant="ghost"
+              size="sm"
+              loading={loggingOut()}
+              disabled={loggingOut()}
+              onClick={() => void logout()}
+            >
+              <LogOut size={14} />
+              退出登录
+            </Button>
           </span>
         </div>
       </aside>
       <div class="main-area">
-        <div class="page-inner">
-          <DevBypassBanner active={me()?.devBypass === true} />
-          {props.children}
-        </div>
+        <div class="page-inner">{props.children}</div>
       </div>
     </div>
   );

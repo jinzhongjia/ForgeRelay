@@ -80,12 +80,11 @@ import { handleGetSystem, handleListAudit } from "./system";
 // carries the §2 security headers and `cache-control: no-store`.
 
 export interface PanelApiDeps extends PanelDeps {
-  /**
-   * Pre-resolved principal, for internal callers that already
-   * authenticated. Production wiring never sets this — handlePanelApi
-   * resolves the session/API key from the request itself.
-   */
-  principal?: PanelPrincipal;
+  // Deliberately NO pre-resolved principal field: handlePanelApi resolves
+  // the principal ONLY from the request itself (session cookie, or a
+  // debug API key on GET /panel/api/debug/*). A caller-supplied
+  // `principal` property (e.g. via a crafted/cast deps object) is ignored
+  // at runtime and rejected at compile time — there is no test backdoor.
   /** Pre-resolved boolean secret-presence flags (see resolveSecretFlags). */
   secretFlags?: PanelSecretFlags;
 }
@@ -419,7 +418,6 @@ async function resolvePrincipal(
   url: URL,
 ): Promise<PanelPrincipal | Response> {
   const { ctx } = deps;
-  if (deps.principal !== undefined) return deps.principal;
 
   const authorization = request.headers.get("authorization");
   if (authorization !== null && authorization.trim() !== "") {

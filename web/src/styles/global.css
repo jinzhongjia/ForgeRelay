@@ -670,17 +670,7 @@ a:hover {
   }
 }
 
-/* Dev login bypass banner (S1): layout level, top of every page. */
-.dev-bypass-banner {
-  margin: 0;
-  background: var(--color-danger);
-  color: #fff;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  line-height: 1.5;
-  border-radius: var(--radius-md);
-  padding: var(--space-md) var(--space-lg);
-}
+/* (Dev login bypass banner removed with own-auth migration.) */
 
 .switch-wrap {
   display: inline-flex;
@@ -1475,4 +1465,120 @@ details.raw-json summary {
   font-weight: 600;
   color: var(--color-gray-700);
   padding: var(--space-xs) 0;
+}
+
+/* --- Auth pages (login / setup / gate splash) --- */
+
+.auth-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--space-2xl) var(--space-md);
+  background: var(--color-gray-100);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 440px;
+  background: #fff;
+  border: 1px solid var(--color-gray-200);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: var(--space-xl);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.auth-card-wide {
+  max-width: 560px;
+}
+
+.auth-brand {
+  padding: 0;
+}
+
+.auth-title {
+  font-size: var(--font-size-xl);
+  font-weight: 600;
+  margin: 0 0 var(--space-xs);
+  line-height: 1.35;
+}
+
+.auth-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+  font-size: var(--font-size-sm);
+  color: var(--color-gray-500);
+}
+
+.auth-steps li.is-current {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.stack-tight {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* --- QR code (SVG rects only; fills via classes, never inline style) --- */
+
+.qr-wrap {
+  display: inline-block;
+  align-self: flex-start;
+  background: #fff;
+  border: 1px solid var(--color-gray-200);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+}
+
+.qr-code {
+  display: block;
+  width: 200px;
+  height: 200px;
+}
+
+.qr-bg {
+  fill: #fff;
+}
+
+.qr-dark {
+  fill: #111827;
+}
+
+.secret-value {
+  font-size: var(--font-size-base);
+  letter-spacing: 0.06em;
+  word-break: break-all;
+}
+
+/* --- Recovery codes (one-time display) --- */
+
+.recovery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-xs) var(--space-lg);
+}
+
+.recovery-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.recovery-code {
+  font-size: var(--font-size-base);
+  letter-spacing: 0.04em;
+  user-select: all;
 }

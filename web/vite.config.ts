@@ -18,7 +18,7 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     proxy: {
-      // `wrangler dev` with DEV_ALLOW_UNAUTHENTICATED=1 on port 8787.
+      // `wrangler dev` on port 8787 (real setup/login flow applies).
       "/panel/api": {
         target: "http://127.0.0.1:8787",
         changeOrigin: true,
@@ -39,7 +39,8 @@ export default defineConfig({
           if (
             id.includes("node_modules/solid-js") ||
             id.includes("node_modules/@solidjs/router") ||
-            id.includes("node_modules/lucide-solid")
+            id.includes("node_modules/lucide-solid") ||
+            id.includes("node_modules/qrcode-generator")
           ) {
             return "vendor";
           }

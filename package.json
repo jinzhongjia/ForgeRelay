@@ -14,13 +14,15 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "e2e": "node test/e2e/smoke.mjs",
-    "e2e:real": "node test/e2e/real-daemon.mjs"
+    "e2e:real": "node test/e2e/real-daemon.mjs",
+    "data:pull": "node scripts/data-pull.mjs"
   },
   "dependencies": {
     "@shikijs/langs": "4.6.1",
     "@shikijs/themes": "4.6.1",
     "@solidjs/router": "1.0.3",
     "lucide-solid": "1.91.0",
+    "qrcode-generator": "2.0.4",
     "shiki": "4.6.1",
     "solid-js": "1.9.21",
     "yaml": "^2.9.1",

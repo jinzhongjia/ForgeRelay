@@ -1,11 +1,8 @@
-import type { JSX } from "solid-js";
-import { Route, Router } from "@solidjs/router";
+import { Route, Router, A } from "@solidjs/router";
 import { House } from "lucide-solid";
-import { Sidebar } from "./ui/Sidebar";
-import { ToastProvider } from "./ui/Toast";
+import { AuthGate } from "./auth/AuthGate";
 import { EmptyState } from "./ui/EmptyState";
 import { buttonClass } from "./ui/Button";
-import { A } from "@solidjs/router";
 import { HomePage } from "./pages/Home";
 import { DevicesPage } from "./pages/Devices";
 import { GithubPage } from "./pages/Github";
@@ -17,15 +14,14 @@ import { ActivityPage } from "./pages/Activity";
 import { ActivityDetailPage } from "./pages/ActivityDetail";
 import { InboxPage } from "./pages/Inbox";
 import { SystemPage } from "./pages/System";
+import { LoginPage } from "./pages/Login";
+import { SetupPage } from "./pages/Setup";
+import { AccountPage } from "./pages/Account";
 import { usePageTitle } from "./pages/format";
 
-function RootLayout(props: { children?: JSX.Element }) {
-  return (
-    <ToastProvider>
-      <Sidebar>{props.children}</Sidebar>
-    </ToastProvider>
-  );
-}
+// Router root is the auth gate: it probes /panel/api/auth/me, renders the
+// login/setup pages bare when unauthenticated, and wraps every other page
+// in the sidebar layout once a session exists (docs/auth-plan.md §5).
 
 function NotFoundPage() {
   usePageTitle("页面不存在");
@@ -45,7 +41,9 @@ function NotFoundPage() {
 
 export default function App() {
   return (
-    <Router base="/panel" root={RootLayout}>
+    <Router base="/panel" root={AuthGate}>
+      <Route path="/login" component={LoginPage} />
+      <Route path="/setup" component={SetupPage} />
       <Route path="/" component={HomePage} />
       <Route path="/devices" component={DevicesPage} />
       <Route path="/github" component={GithubPage} />
@@ -58,6 +56,7 @@ export default function App() {
       <Route path="/activity/:runId" component={ActivityDetailPage} />
       <Route path="/inbox" component={InboxPage} />
       <Route path="/system" component={SystemPage} />
+      <Route path="/account" component={AccountPage} />
       <Route path="*" component={NotFoundPage} />
     </Router>
   );

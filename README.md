@@ -197,24 +197,29 @@ pnpm test        # vitest 单元/集成测试（Worker 与 web 各一套）
 pnpm web:build   # 构建面板 SPA 到 web/dist（wrangler deploy 时自动执行）
 pnpm web:check   # 检查构建产物（无 source map、无内联 script/style 等）
 pnpm e2e         # 对 wrangler dev 的端到端冒烟测试（见下）
+pnpm data:pull   # 用只读 API Key 拉调试数据到 .debug-data/<时间戳>/（见下与 docs/debug-data.md）
 pnpm dev         # wrangler dev 本地运行（Worker，含从 web/dist 服务 SPA）
 pnpm web:dev     # Vite 开发服务器（热更新；/panel/api 代理到 127.0.0.1:8787 的 wrangler dev）
 ```
 
-本地调面板 UI 时两个服务一起开：`pnpm dev`（Worker，需 `.dev.vars` 里配好 `SETUP_TOKEN`）+ `pnpm web:dev`（Vite，浏览器开它打印的地址，API 请求经代理打到 Worker）。只开 `pnpm dev` 也能看面板——它会直接从 `web/dist` 服务构建好的 SPA（改前端代码后需重新 `pnpm web:build`）。本地没有免登录捷径了：首次打开按页面完成设置（密码 + TOTP），之后每次走真实登录流程（密码 → 验证器 6 位码）。本地 `PUBLIC_URL` 是 `http://127.0.0.1:…`/`http://localhost:…` 时，会话 Cookie 用不带 `__Host-` 前缀、不带 `Secure` 的同名 Cookie（由 `PUBLIC_URL` 决定，与请求头无关），其余属性（HttpOnly、SameSite=Strict、Path=/）不变。
+本地调面板 UI 时两个服务一起开：`pnpm dev`（Worker，需 `.dev.vars` 里配好 `SETUP_TOKEN`）+ `pnpm web:dev`（Vite，浏览器开它打印的地址，API 请求经代理打到 Worker）。只开 `pnpm dev` 也能看面板——它会直接从 `web/dist` 服务构建好的 SPA（改前端代码后需重新 `pnpm web:build`）。本地没有免登录捷径了：全新的本地状态下首次打开会自动跳到设置页，也可以直接开 <http://127.0.0.1:8787/panel/setup>，先填 `.dev.vars` 里的 `SETUP_TOKEN`、再设密码并绑定验证器 TOTP（页面返回的 secret/otpauth 链接照着录入，保存好一次性恢复码）；账号建立后设置页永久关闭，之后每次走真实登录流程（密码 → 验证器 6 位码）。本地 `PUBLIC_URL` 是 `http://127.0.0.1:…`/`http://localhost:…` 时，会话 Cookie 用不带 `__Host-` 前缀、不带 `Secure` 的同名 Cookie（由 `PUBLIC_URL` 决定，与请求头无关），其余属性（HttpOnly、SameSite=Strict、Path=/）不变。
 
 本地运行需要一个 `.dev.vars`（已被 `.gitignore` 忽略，**不要提交**），键名与 Secrets 相同，另加：
 
 ```
 PUBLIC_URL=http://127.0.0.1:8787
-SETUP_TOKEN=local-dev-setup-token-0123456789
+SETUP_TOKEN=local-dev-setup-token-0123456789   # 换成 openssl rand -hex 32 生成的随机值；仅全新的本地状态首次设置时需要
 GITHUB_API_BASE=                  # 留空走官方 API；测试脚本会指向假 GitHub
 AI_MODEL=@cf/meta/llama-3.1-8b-instruct
 ```
 
+本地状态（含已建立的账号）存在 wrangler dev 的本地持久化目录里，删掉该目录就等于重置本地账号，需要重新走上面的首次设置（`SETUP_TOKEN` 仍在 `.dev.vars` 里则直接可用）。
+
 把私钥写成 `GITHUB_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"`（双引号内 `\n` 转义）即可。
 
-`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥与随机 secret）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 用面板 JSON API（`/panel/api/*`，JSON + `x-forge-csrf` 头）保存配置、生成配对码 → 像真实 CLI 一样先调 `/api/v1/daemons/enrollment-tokens` 换 enrollment token、再假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发 → 再断言 SPA 分发门禁（shell 的 CSP/`X-Frame-Options` 头、哈希资产的 immutable 缓存、资源穿越/缺失文件 404 不回退到 shell、表单编码的 mutation 被 403 拒绝、`/webhook` 与 `/health` 行为不变）。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。注意 e2e 用 `wrangler dev --infer-origin-from-routes=false` 启动：否则 wrangler 会按 `wrangler.jsonc` 的自定义域名 route 改写请求 Origin，与本地 `PUBLIC_URL` 不一致导致 CSRF 403（根因与证据见 `test/e2e/lib.mjs` 注释）。注意：e2e 脚本正在迁移到真实登录流程（setup→login→MFA），迁移完成前 `pnpm e2e` 会失败，这是预期的中间状态。
+`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥、随机 secret 与 `SETUP_TOKEN`，不再有免登录开关）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 先走真实鉴权自举：未登录调 `/panel/api/overview` 应 401 JSON（m）、用 `SETUP_TOKEN` 走 setup/start + setup/finish（测试内按收到的 secret 计算 TOTP）拿到本地会话 Cookie、错密码登录应是通用错误且同 IP 第 6 次快速尝试 429（n）、账号建好后 setup/start 应 404（o）→ 之后用面板 JSON API（`/panel/api/*`，JSON + `x-forge-csrf` 头 + 会话 Cookie）保存配置、生成配对码 → 像真实 CLI 一样先调 `/api/v1/daemons/enrollment-tokens` 换 enrollment token、再假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发 → 再断言 SPA 分发门禁（shell 的 CSP/`X-Frame-Options` 头、哈希资产的 immutable 缓存、资源穿越/缺失文件 404 不回退到 shell、表单编码的 mutation 被 403 拒绝、`/webhook` 与 `/health` 行为不变）→ 再断言调试导出与会话门禁：新建的 `debug:read` API Key 在 `GET /panel/api/debug/tables` 上 200、在 overview 与 POST mutation 上 401（p），快照不含被排除的列与凭证校验值、`launch_intent.env` 被剥离（q），真实运行一遍 `pnpm data:pull` 把本地数据拉进临时目录，断言 `snapshot.json`/`hub.sqlite` 存在、权限 0700/0600、有行数且不含被排除的表/列与 Key 明文（s），最后 logout 后旧会话 Cookie 应 401（r）。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。注意 e2e 用 `wrangler dev --infer-origin-from-routes=false` 启动：否则 wrangler 会按 `wrangler.jsonc` 的自定义域名 route 改写请求 Origin，与本地 `PUBLIC_URL` 不一致导致 CSRF 403（根因与证据见 `test/e2e/lib.mjs` 注释）。
+
+调试数据拉取：`pnpm data:pull` 用面板「账户」页创建的只读 API Key（存 macOS 钥匙串，服务 `forge-relay`；也可用 `FORGE_DEBUG_API_KEY` 环境变量覆盖，目标地址用 `FORGE_HUB_URL`，默认生产域名；远程必须 https、本机回环除外）把全部允许导出的表逐页拉到 `.debug-data/<UTC 时间戳>/snapshot.json` 并用真实 schema 建成 `hub.sqlite`（目录 0700、文件 0600，只保留最近 5 次），然后可以用 `sqlite3 .debug-data/<时间戳>/hub.sqlite` 离线查询。建 Key、存钥匙串、被排除的表/列清单与原因、吊销方法见 [`docs/debug-data.md`](./docs/debug-data.md)。
 
 ## 运维要点
 

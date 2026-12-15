@@ -4,12 +4,11 @@ import { makeTestContext, type TestContext } from "../../../test/helpers";
 import { getActiveConfig, listProjects, saveConfig } from "../../config/store";
 import { audit } from "../../hub/audit";
 import { ACCOUNT_USERNAME as USERNAME } from "../../auth/setup";
-import { hashPassword } from "../../auth/password";
-import { createSession, sessionCookieName } from "../../auth/sessions";
-import { generateTotpSecret } from "../../auth/totp";
-import { encryptToken } from "../../security/crypto";
+import { sessionCookieName } from "../../auth/sessions";
+import { base32Decode, totpCodeAt } from "../../auth/totp";
 import { handlePanel } from "../router";
-import { handlePanelApi } from "./router";
+import { handlePanelApi, type PanelApiDeps } from "./router";
+import { responseCookieValue } from "./http";
 import { PANEL_CONTENT_SECURITY_POLICY } from "../security-headers";
 import type { PanelDeps, PanelServices } from "../services";
 
@@ -178,6 +177,9 @@ function makeFakeServices(ctx: TestContext): FakeServices {
   return fake;
 }
 
+const TEST_SETUP_TOKEN_API = "api-test-setup-token-0123456789ab";
+const TEST_PASSWORD_API = "api-test-password-42!";
+
 function makeDeps(
   ctx: TestContext,
   services: PanelServices,
@@ -187,53 +189,22 @@ function makeDeps(
     ctx,
     services,
     env: {},
-    setupToken: overrides.setupToken ?? "",
+    // Default to the harness setup token so ensureAuth can run the real
+    // first-time setup flow; tests that assert "SETUP_TOKEN deleted"
+    // pass setupToken: "" explicitly.
+    setupToken: overrides.setupToken ?? TEST_SETUP_TOKEN_API,
     passwordIterations: 1000,
     fetch: (async () => Response.json({ keys: [] })) as never,
   };
 }
 
-// Real session auth (auth-plan §5) replaces the old DEV bypass: seed the
-// single account + a session directly, then let api() present its cookie
-// on every request unless the request carries x-test-no-auth: 1.
+// Real session auth (auth-plan §5) replaces the old DEV bypass: run the
+// real first-time setup flow (setup/start + setup/finish with a TOTP code
+// computed in-test) once per ctx, then let api() present the resulting
+// session cookie on every request unless the request carries
+// x-test-no-auth: 1. No deps-level principal injection (A3 backdoor
+// removal) — the cookie is the only source of authentication.
 const authByCtx = new WeakMap<object, { cookie: string }>();
-
-async function ensureAuth(ctx: TestContext): Promise<string> {
-  const cached = authByCtx.get(ctx);
-  if (cached !== undefined) return cached.cookie;
-  let account = ctx.sql.one<{ id: string }>(
-    "SELECT id FROM accounts WHERE username = ?",
-    USERNAME,
-  );
-  if (account === undefined) {
-    const passwordHash = await hashPassword("test-auth-password-42!", ctx.secrets.pepper, {
-      iterations: 1000,
-      randomBytes: (n) => ctx.randomBytes(n),
-    });
-    const { base32 } = generateTotpSecret((n) => ctx.randomBytes(n));
-    const ciphertext = await encryptToken(ctx.secrets.pepper, base32);
-    const id = ctx.uuid();
-    ctx.sql.run(
-      "INSERT INTO accounts (id, username, password_hash, totp_secret_ciphertext, totp_last_counter, failed_logins, locked_until, password_changed_at, created_at) " +
-        "VALUES (?, ?, ?, ?, NULL, 0, NULL, ?, ?)",
-      id,
-      USERNAME,
-      passwordHash,
-      ciphertext,
-      ctx.now(),
-      ctx.now(),
-    );
-    account = { id };
-  }
-  const session = await createSession(ctx.sql, {
-    accountId: account.id,
-    nowMs: ctx.now(),
-    randomBytes: (n) => ctx.randomBytes(n),
-  });
-  const cookie = `${sessionCookieName(ctx.publicUrl)}=${session.token}`;
-  authByCtx.set(ctx, { cookie });
-  return cookie;
-}
 
 const BASE = "https://hub.test";
 
@@ -268,11 +239,45 @@ function noAuth(request: Request): Request {
   return request;
 }
 
+/**
+ * Authenticate through the real setup flow: POST setup/start (setupToken
+ * from deps + test password) returns the one-time TOTP secret; compute
+ * the current code in-test and POST setup/finish, whose Set-Cookie is the
+ * session cookie every later api() call presents.
+ */
+async function ensureAuth(ctx: TestContext, deps: PanelDeps): Promise<string> {
+  const cached = authByCtx.get(ctx);
+  if (cached !== undefined) return cached.cookie;
+  const setupToken = deps.setupToken ?? TEST_SETUP_TOKEN_API;
+  if (setupToken === "") {
+    throw new Error("ensureAuth: SETUP_TOKEN is empty and no session is cached yet");
+  }
+  const startRes = await handlePanel(
+    postJson("/panel/api/auth/setup/start", { setupToken, password: TEST_PASSWORD_API }),
+    deps,
+  );
+  if (startRes === null || startRes.status !== 200) {
+    throw new Error(`ensureAuth setup/start failed with status ${startRes?.status ?? "null"}`);
+  }
+  const start = (await startRes.json()) as { secret: string };
+  const code = await totpCodeAt(base32Decode(start.secret), ctx.now());
+  const finishRes = await handlePanel(postJson("/panel/api/auth/setup/finish", { code }), deps);
+  if (finishRes === null || finishRes.status !== 200) {
+    throw new Error(`ensureAuth setup/finish failed with status ${finishRes?.status ?? "null"}`);
+  }
+  const name = sessionCookieName(ctx.publicUrl);
+  const value = responseCookieValue(finishRes, name);
+  if (value === null) throw new Error("ensureAuth: setup/finish set no session cookie");
+  const cookie = `${name}=${value}`;
+  authByCtx.set(ctx, { cookie });
+  return cookie;
+}
+
 async function api(request: Request, deps: PanelDeps): Promise<Response> {
   if (request.headers.get("x-test-no-auth") === "1") {
     request.headers.delete("x-test-no-auth");
   } else if (!request.headers.has("cookie")) {
-    request.headers.set("cookie", await ensureAuth(deps.ctx as TestContext));
+    request.headers.set("cookie", await ensureAuth(deps.ctx as TestContext, deps));
   }
   const response = await handlePanel(request, deps);
   if (response === null) throw new Error(`handlePanel returned null for ${request.url}`);
@@ -319,6 +324,16 @@ function expectNoSecretKeys(payload: unknown): void {
 
 function auditRows(ctx: TestContext): Array<{ actor: string; action: string; target: string | null; detail: string | null }> {
   return ctx.sql.all("SELECT actor, action, target, detail FROM audit_log ORDER BY id ASC");
+}
+
+/**
+ * Audit rows excluding the harness's one-time setup enrolment
+ * (auth.setup.* written by ensureAuth). Assertions that a rejected/
+ * read-only operation wrote NO audit row use this, so the real setup
+ * flow the harness performs does not count as the operation's audit.
+ */
+function nonSetupAuditRows(ctx: TestContext) {
+  return auditRows(ctx).filter((row) => !row.action.startsWith("auth.setup"));
 }
 
 function seedDaemon(ctx: TestContext, overrides: Record<string, unknown> = {}): string {
@@ -502,7 +517,7 @@ describe("panel API: authentication & routing", () => {
     // With a valid session cookie the direct entry point resolves the
     // principal itself and serves the session username.
     const authed = get("/panel/api/me");
-    authed.headers.set("cookie", await ensureAuth(ctx));
+    authed.headers.set("cookie", await ensureAuth(ctx, makeDeps(ctx, services)));
     const ok = await handlePanelApi(authed, { ...makeDeps(ctx, services) });
     expect(ok.status).toBe(200);
     expect(await jsonBody(ok)).toEqual({ username: USERNAME, setupRequired: false });
@@ -550,6 +565,74 @@ describe("panel API: authentication & routing", () => {
     const routed = overview.recentRuns.find((run: any) => run.id === "run-1");
     expect(routed.daemonSlug).toBe("linux-box");
     expect(routed.repoFullName).toBe("owner/repo");
+  });
+});
+
+describe("panel API: no principal injection backdoor", () => {
+  it("a crafted deps object cannot inject a principal (runtime + type level)", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const baseDeps = makeDeps(ctx, services);
+
+    // Type level: PanelApiDeps must not declare `principal`. If the field
+    // is ever re-added, this @ts-expect-error becomes an unused directive
+    // and `pnpm typecheck` fails.
+    // @ts-expect-error principal is not a field of PanelApiDeps (backdoor removed)
+    const typeCrafted: PanelApiDeps = { ...baseDeps, principal: { kind: "session", accountId: "crafted", username: USERNAME, sessionIdHash: "crafted" } };
+    void typeCrafted;
+
+    // Runtime: even a JS-style cast smuggling a principal past the types
+    // is ignored — resolvePrincipal reads only the request (cookie /
+    // debug API key), never deps.
+    const craftedSession = {
+      ...baseDeps,
+      principal: { kind: "session", accountId: "crafted", username: USERNAME, sessionIdHash: "crafted" },
+    } as unknown as PanelApiDeps;
+
+    const me = await handlePanelApi(get("/panel/api/me"), craftedSession);
+    expect(me.status).toBe(401);
+    expect((await jsonBody(me)).error.code).toBe("unauthorized");
+
+    const overview = await handlePanelApi(get("/panel/api/overview"), craftedSession);
+    expect(overview.status).toBe(401);
+    expect((await jsonBody(overview)).error.code).toBe("unauthorized");
+
+    const mutation = await handlePanelApi(
+      postJson("/panel/api/devices/pairing-keys", { execute: true }),
+      craftedSession,
+    );
+    expect(mutation.status).toBe(401);
+    expect((await jsonBody(mutation)).error.code).toBe("unauthorized");
+    expect(services.calls.pairingCount).toBe(0);
+
+    const craftedApikey = {
+      ...baseDeps,
+      principal: {
+        kind: "apikey",
+        accountId: "crafted",
+        username: USERNAME,
+        apiKeyId: "crafted",
+        prefix: "frk_crafted",
+        scopes: ["debug:read"],
+      },
+    } as unknown as PanelApiDeps;
+    const debugRes = await handlePanelApi(get("/panel/api/debug/tables"), craftedApikey);
+    expect(debugRes.status).toBe(401);
+    expect((await jsonBody(debugRes)).error.code).toBe("unauthorized");
+
+    // Positive control: authentication still works, but only via the real
+    // setup-flow session cookie on the request — the crafted principal
+    // neither helps without it nor is needed with it.
+    const cookie = await ensureAuth(ctx, baseDeps);
+    const stillAnon = await handlePanelApi(get("/panel/api/me"), craftedSession);
+    expect(stillAnon.status).toBe(401);
+    await jsonBody(stillAnon);
+
+    const authed = get("/panel/api/me");
+    authed.headers.set("cookie", cookie);
+    const ok = await handlePanelApi(authed, craftedSession);
+    expect(ok.status).toBe(200);
+    expect(await jsonBody(ok)).toEqual({ username: USERNAME, setupRequired: false });
   });
 });
 
@@ -646,7 +729,7 @@ describe("panel API: devices", () => {
     expect(actions).toContain("daemon.max_concurrent.set");
     expect(actions).toContain("daemon.rename");
     expect(actions).toContain("daemon.revoke");
-    expect(auditRows(ctx).every((entry) => entry.actor === USERNAME || entry.actor === "me@example.com")).toBe(true);
+    expect(nonSetupAuditRows(ctx).every((entry) => entry.actor === USERNAME || entry.actor === "me@example.com")).toBe(true);
   });
 
   it("device queue lists queued runs and cancel rejects the run (both audited)", async () => {
@@ -910,8 +993,8 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(input.payload).toEqual({ action: "created", issue: { number: 3 } });
     expect(input.callAi).toBe(true);
     expect("yaml" in input).toBe(false);
-    // Simulating is read-only: no audit row.
-    expect(auditRows(ctx)).toHaveLength(0);
+    // Simulating is read-only: no audit row (setup enrolment aside).
+    expect(nonSetupAuditRows(ctx)).toHaveLength(0);
   });
 
   it("receipt detail loads the payload for the simulator and 404s when missing", async () => {
@@ -1040,8 +1123,11 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
 
     const all = await api(get("/panel/api/audit"), deps);
     const allBody = await jsonBody(all);
-    expect(allBody.audit.length).toBe(2);
-    expect(allBody.audit[0].actor).toBe("me@example.com");
+    // Aside from the harness's one-time setup enrolment rows, exactly the
+    // two rows this test wrote are present, newest first.
+    const nonSetup = (allBody.audit as any[]).filter((row) => !String(row.action).startsWith("auth.setup"));
+    expect(nonSetup).toHaveLength(2);
+    expect(nonSetup[0].actor).toBe("me@example.com");
 
     const filtered = await api(get("/panel/api/audit?action=daemon.execute"), deps);
     const filteredBody = await jsonBody(filtered);
@@ -1105,7 +1191,7 @@ describe("panel API: CSRF gate (§2)", () => {
       expect(services.calls.setDaemonExecute).toEqual([]);
       const after = ctx.sql.one<{ permissions: string }>("SELECT permissions FROM daemons WHERE id = ?", daemonId);
       expect(after?.permissions).toBe(before?.permissions);
-      expect(auditRows(ctx)).toHaveLength(0);
+      expect(nonSetupAuditRows(ctx)).toHaveLength(0);
     });
   }
 
@@ -1122,7 +1208,7 @@ describe("panel API: CSRF gate (§2)", () => {
     );
     expect(res.status).toBe(403);
     expect(services.calls.pairingCount).toBe(0);
-    expect(auditRows(ctx)).toHaveLength(0);
+    expect(nonSetupAuditRows(ctx)).toHaveLength(0);
   });
 });
 
@@ -1409,7 +1495,9 @@ describe("panel API: identity + system checklist (auth-plan §4/§5)", () => {
     );
     expect(warnItem).toMatchObject({ ok: false, detail: "设置完成后请删除 SETUP_TOKEN secret" });
 
-    const deleted = await api(get("/panel/api/system"), makeDeps(ctx, services));
+    // Session is already cached by ensureAuth, so an empty setupToken
+    // here only flips the checklist's SETUP_TOKEN presence flag.
+    const deleted = await api(get("/panel/api/system"), makeDeps(ctx, services, { setupToken: "" }));
     const deletedBody = await jsonBody(deleted);
     const passItem = deletedBody.checklist.find((entry: any) =>
       entry.label.includes("SETUP_TOKEN 已在设置完成后删除"),

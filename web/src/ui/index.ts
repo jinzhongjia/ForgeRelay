@@ -23,6 +23,12 @@ export type {
 } from "./Form";
 export { CodeBlock } from "./CodeBlock";
 export type { CodeBlockProps } from "./CodeBlock";
+export { QrCode, qrMatrix } from "./QrCode";
+export type { QrCodeProps } from "./QrCode";
+export { RecoveryCodes } from "./RecoveryCodes";
+export type { RecoveryCodesProps } from "./RecoveryCodes";
+export { TotpSecretDisplay } from "./TotpSecret";
+export type { TotpSecretDisplayProps } from "./TotpSecret";
 export { HighlightedCode, TokenLines } from "./HighlightedCode";
 export type { HighlightedCodeProps } from "./HighlightedCode";
 export { YamlEditor, YAML_LINE_HEIGHT_PX } from "./YamlEditor";

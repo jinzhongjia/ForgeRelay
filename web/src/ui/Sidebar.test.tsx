@@ -1,9 +1,11 @@
-import { cleanup, render, screen } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it } from "vitest";
-import { DevBypassBanner, isNavActive } from "./Sidebar";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { MemoryRouter, Route } from "@solidjs/router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isNavActive, NAV_ITEMS, Sidebar } from "./Sidebar";
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 // B1: the root item must not prefix-match every page.
@@ -22,20 +24,57 @@ describe("isNavActive", () => {
     expect(isNavActive("/activity", "/activityx")).toBe(false);
     expect(isNavActive("/devices", "/")).toBe(false);
   });
+
+  it("includes the account security entry", () => {
+    expect(NAV_ITEMS.map((item) => item.href)).toContain("/account");
+    expect(NAV_ITEMS.map((item) => item.label)).toContain("账户与安全");
+    expect(isNavActive("/account", "/account")).toBe(true);
+  });
 });
 
-// S1 (web side): the layout banner appears only while the bypass is on.
-describe("DevBypassBanner", () => {
-  it("renders the red warning while devBypass is active", () => {
-    render(() => <DevBypassBanner active={true} />);
-    const banner = screen.getByRole("alert");
-    expect(banner.textContent).toContain("开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1）");
-    expect(banner.textContent).toContain("生产环境必须关闭");
-    expect(banner.className).toContain("dev-bypass-banner");
-  });
+describe("Sidebar logout", () => {
+  it("posts to the logout endpoint and routes to the login page", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        return {
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({ ok: true }),
+        } as unknown as Response;
+      }),
+    );
 
-  it("renders nothing when the bypass is off", () => {
-    render(() => <DevBypassBanner active={false} />);
-    expect(screen.queryByRole("alert")).toBeNull();
+    function Homeish() {
+      return (
+        <Sidebar>
+          <p>受保护内容</p>
+        </Sidebar>
+      );
+    }
+    function Loginish() {
+      return <p>登录页面</p>;
+    }
+
+    render(() => (
+      <MemoryRouter>
+        <Route path="/" component={Homeish} />
+        <Route path="/login" component={Loginish} />
+      </MemoryRouter>
+    ));
+
+    expect(screen.getByText("账户与安全")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /退出登录/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText("登录页面")).not.toBeNull();
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("/panel/api/auth/logout");
+    expect(calls[0]!.init?.method).toBe("POST");
+    const headers = (calls[0]!.init?.headers ?? {}) as Record<string, string>;
+    expect(headers["x-forge-csrf"]).toBe("1");
   });
 });

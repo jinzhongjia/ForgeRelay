@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, createApiClient } from "./client";
+import { ApiError, createApiClient, setUnauthorizedHandler } from "./client";
 
 function fakeResponse(status: number, body: unknown): Response {
   return {
@@ -10,6 +10,7 @@ function fakeResponse(status: number, body: unknown): Response {
 }
 
 afterEach(() => {
+  setUnauthorizedHandler(null);
   vi.restoreAllMocks();
 });
 
@@ -39,7 +40,7 @@ describe("api client mutations", () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init: init ?? {} });
-      return fakeResponse(200, { email: "a@example.com", publicUrl: "https://hub.example.com" });
+      return fakeResponse(200, { username: "jinzhongjia", setupRequired: false });
     }) as typeof fetch;
     const client = createApiClient({ fetchFn, onUnauthorized: () => undefined });
 
@@ -50,6 +51,56 @@ describe("api client mutations", () => {
     const headers = (init.headers ?? {}) as Record<string, string>;
     expect(headers["x-forge-csrf"]).toBeUndefined();
     expect(calls[0]!.url).toBe("/panel/api/me");
+  });
+
+  it("authMe returns the 401 body without invoking the unauthorized handler", async () => {
+    const onUnauthorized = vi.fn();
+    const fetchFn = (async () =>
+      fakeResponse(401, { username: null, setupRequired: true })) as typeof fetch;
+    const client = createApiClient({ fetchFn, onUnauthorized });
+
+    const result = await client.authMe();
+    expect(result.status).toBe(401);
+    expect(result.body).toEqual({ username: null, setupRequired: true });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("surfaces credential 401s with the server message and no navigation", async () => {
+    const onUnauthorized = vi.fn();
+    const fetchFn = (async () =>
+      fakeResponse(401, {
+        error: { code: "invalid_credentials", message: "用户名、密码或验证码错误" },
+      })) as typeof fetch;
+    const client = createApiClient({ fetchFn, onUnauthorized });
+
+    await expect(client.login({ username: "jinzhongjia", password: "wrong" })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 401,
+      code: "invalid_credentials",
+      message: "用户名、密码或验证码错误",
+    });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("carries Retry-After on 429 responses", async () => {
+    const fetchFn = (async () =>
+      ({
+        status: 429,
+        ok: false,
+        headers: { get: (name: string) => (name === "retry-after" ? "42" : null) },
+        text: async () =>
+          JSON.stringify({
+            error: { code: "rate_limited", message: "请求过于频繁，请稍后再试" },
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const client = createApiClient({ fetchFn, onUnauthorized: () => undefined });
+
+    await expect(client.mfa({ code: "123456" })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 429,
+      code: "rate_limited",
+      retryAfterSeconds: 42,
+    });
   });
 
   it("surfaces the server error envelope as a typed ApiError", async () => {
@@ -87,19 +138,31 @@ describe("api client 401 handling", () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
-  it("reloads the page by default on 401 so Access can re-authenticate", async () => {
+  it("invokes the registered unauthorized handler (auth gate) instead of reloading", async () => {
     const fetchFn = (async () =>
       fakeResponse(401, { error: { code: "unauthorized", message: "authentication required" } })) as typeof fetch;
-    const reload = vi.fn();
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    const client = createApiClient({ fetchFn });
+
+    await expect(client.devices()).rejects.toBeInstanceOf(ApiError);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("without a registered handler, navigates to /panel/login preserving the path", async () => {
+    const fetchFn = (async () =>
+      fakeResponse(401, { error: { code: "unauthorized", message: "authentication required" } })) as typeof fetch;
     const originalLocation = window.location;
-    Object.defineProperty(window, "location", {
-      value: { href: originalLocation.href, reload },
-      configurable: true,
-    });
+    const location = {
+      pathname: "/panel/devices",
+      search: "?pair=1",
+      href: "http://localhost/panel/devices?pair=1",
+    };
+    Object.defineProperty(window, "location", { value: location, configurable: true });
     try {
       const client = createApiClient({ fetchFn });
-      await expect(client.me()).rejects.toBeInstanceOf(ApiError);
-      expect(reload).toHaveBeenCalledTimes(1);
+      await expect(client.devices()).rejects.toBeInstanceOf(ApiError);
+      expect(location.href).toBe("/panel/login?next=%2Fpanel%2Fdevices%3Fpair%3D1");
     } finally {
       Object.defineProperty(window, "location", {
         value: originalLocation,

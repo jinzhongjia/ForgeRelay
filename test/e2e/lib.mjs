@@ -4,6 +4,7 @@
 // Worker exactly the same way.
 
 import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -165,7 +166,21 @@ export function minimalEnv() {
 // (verified: checklist ok=true, pairing-keys POST 200). This does NOT
 // weaken checkCsrf and does NOT touch the production route — it only
 // tells the local dev server to stop impersonating the custom domain.
-export function startWrangler(port, persistDir, logs) {
+//
+// SETUP_TOKEN plumbing (verified in the first migrated e2e run, setup/start
+// answered 404): wrangler dev surfaces only .dev.vars keys that are declared
+// vars or required secrets, and SETUP_TOKEN is deliberately NOT in
+// wrangler.jsonc `secrets.required` (it must stay deletable after setup in
+// production), so the generated token written to .dev.vars never reached
+// env.SETUP_TOKEN locally. The e2e scripts therefore also pass the same
+// ephemeral generated value via `--var` (local dev only; production still
+// gets it as a real secret). The .dev.vars line is kept, per spec, so the
+// file documents the intended secret.
+export function startWrangler(port, persistDir, logs, options = {}) {
+  const extraVars = [];
+  for (const [key, value] of Object.entries(options.vars ?? {})) {
+    extraVars.push("--var", `${key}:${value}`);
+  }
   const child = spawn(
     "pnpm",
     [
@@ -180,6 +195,7 @@ export function startWrangler(port, persistDir, logs) {
       "--infer-origin-from-routes=false",
       "--persist-to",
       persistDir,
+      ...extraVars,
     ],
     { cwd: REPO_ROOT, env: minimalEnv(), stdio: ["ignore", "pipe", "pipe"] },
   );
@@ -197,24 +213,158 @@ export function startWrangler(port, persistDir, logs) {
 // SPA sends (docs/panel-spa-plan.md §2 mutation gate). Origin must equal
 // the PUBLIC_URL origin in .dev.vars (http://127.0.0.1:<port>), which is
 // why startWrangler passes --infer-origin-from-routes=false (see above).
-export function panelPostJson(base, path, body) {
+// Auth (docs/auth-plan.md): pass `options.cookie` (a `name=value` header
+// captured from a real setup/login Set-Cookie) and/or `options.headers`
+// (e.g. Authorization / cf-connecting-ip) — there is no unauthenticated
+// shortcut any more.
+export function panelPostJson(base, path, body, options = {}) {
+  const headers = {
+    "content-type": "application/json",
+    "x-forge-csrf": "1",
+    Origin: base,
+    accept: "application/json",
+    ...(options.headers ?? {}),
+  };
+  if (options.cookie) headers.cookie = options.cookie;
   return fetch(`${base}${path}`, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-forge-csrf": "1",
-      Origin: base,
-      accept: "application/json",
-    },
+    headers,
     body: JSON.stringify(body ?? {}),
   });
 }
 
-export function panelGetJson(base, path) {
+export function panelGetJson(base, path, options = {}) {
+  const headers = { accept: "application/json", ...(options.headers ?? {}) };
+  if (options.cookie) headers.cookie = options.cookie;
   return fetch(`${base}${path}`, {
-    headers: { accept: "application/json" },
+    headers,
     redirect: "manual",
   });
+}
+
+// ---------------------------------------------------------------------------
+// Own-auth helpers (docs/auth-plan.md §3/§4): TOTP (RFC 6238, HMAC-SHA1)
+// computed in-test from the setup/start secret, Set-Cookie capture, and
+// the real first-time setup flow. Local http PUBLIC_URL => cookie names
+// without the __Host- prefix (forge_session / forge_mfa).
+// ---------------------------------------------------------------------------
+
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+export function base32Decode(text) {
+  const clean = String(text).toUpperCase().replace(/[\s-]/g, "").replace(/=+$/, "");
+  const bytes = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const ch of clean) {
+    const value = BASE32_ALPHABET.indexOf(ch);
+    assert(value !== -1, "invalid base32 character in TOTP secret");
+    buffer = (buffer << 5) | value;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function hotpCode(secretBytes, counter) {
+  const counterBytes = Buffer.alloc(8);
+  counterBytes.writeBigUInt64BE(BigInt(counter));
+  const digest = createHmac("sha1", secretBytes).update(counterBytes).digest();
+  const offset = digest[19] & 0x0f;
+  const binary =
+    (((digest[offset] & 0x7f) << 24) |
+      ((digest[offset + 1] & 0xff) << 16) |
+      ((digest[offset + 2] & 0xff) << 8) |
+      (digest[offset + 3] & 0xff)) >>>
+    0;
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+export function totpCode(secretBase32, nowMs = Date.now()) {
+  return hotpCode(base32Decode(secretBase32), Math.floor(nowMs / 30_000));
+}
+
+/**
+ * A sequencer handing out strictly increasing TOTP counters. The server
+ * rejects counter reuse (replay, §3), so successive authenticated
+ * operations (setup finish, create API key, ...) must never reuse the
+ * code of the previous one within the same 30 s window: each call uses
+ * max(current counter, last + 1), waiting for the next window only if
+ * that would exceed the server's ±1 acceptance window.
+ */
+export function createTotpSequencer(secretBase32) {
+  const bytes = base32Decode(secretBase32);
+  let lastCounter = -1;
+  return async function nextTotpCode() {
+    for (;;) {
+      const nowCounter = Math.floor(Date.now() / 30_000);
+      const desired = Math.max(nowCounter, lastCounter + 1);
+      if (desired <= nowCounter + 1) {
+        lastCounter = desired;
+        return hotpCode(bytes, desired);
+      }
+      await sleep(Math.max(50, (nowCounter + 1) * 30_000 - Date.now() + 100));
+    }
+  };
+}
+
+export function getSetCookieValues(response) {
+  if (typeof response.headers.getSetCookie === "function") {
+    return response.headers.getSetCookie();
+  }
+  const combined = response.headers.get("set-cookie");
+  return combined === null ? [] : [combined];
+}
+
+/** `name=value` Cookie header for `forge_session`/`forge_mfa` (either prefix shape). */
+export function extractCookieHeader(response, baseName) {
+  for (const cookie of getSetCookieValues(response)) {
+    const first = String(cookie).split(";")[0] ?? "";
+    const eq = first.indexOf("=");
+    if (eq <= 0) continue;
+    const name = first.slice(0, eq).trim();
+    if (name === baseName || name === `__Host-${baseName}`) {
+      return `${name}=${first.slice(eq + 1).trim()}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Drive the real first-time setup: setup/start with the .dev.vars
+ * SETUP_TOKEN returns the pending TOTP secret (one-time reveal);
+ * setup/finish with a code computed from it creates the account and
+ * sets the session cookie. Returns the secret (tests keep it only in
+ * memory), recovery codes, the session Cookie header, and a TOTP
+ * sequencer for later authenticated operations.
+ */
+export async function setupFirstAccount(base, { setupToken, password }) {
+  const startRes = await panelPostJson(base, "/panel/api/auth/setup/start", {
+    setupToken,
+    password,
+  });
+  const startText = await startRes.text();
+  assert(startRes.ok, `setup/start failed: ${startRes.status} ${startText.slice(0, 300)}`);
+  const start = JSON.parse(startText);
+  assert(typeof start.secret === "string" && start.secret !== "", "setup/start returned no TOTP secret");
+  const nextTotpCode = createTotpSequencer(start.secret);
+  const finishRes = await panelPostJson(base, "/panel/api/auth/setup/finish", {
+    code: await nextTotpCode(),
+  });
+  const finishText = await finishRes.text();
+  assert(finishRes.ok, `setup/finish failed: ${finishRes.status} ${finishText.slice(0, 300)}`);
+  const finish = JSON.parse(finishText);
+  const sessionCookie = extractCookieHeader(finishRes, "forge_session");
+  assert(sessionCookie !== null, "setup/finish set no forge_session cookie");
+  return {
+    secret: start.secret,
+    recoveryCodes: Array.isArray(finish.recoveryCodes) ? finish.recoveryCodes : [],
+    sessionCookie,
+    nextTotpCode,
+  };
 }
 
 export async function stopWrangler(child) {

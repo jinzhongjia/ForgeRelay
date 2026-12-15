@@ -1,7 +1,10 @@
 import type {
   ApiErrorBody,
+  ApiKeysResponse,
   AuditResponse,
   CancelRunResponse,
+  ChangePasswordRequest,
+  ChangePasswordResponse,
   ConfigActivateRequest,
   ConfigActivateResponse,
   ConfigDetailResponse,
@@ -13,21 +16,38 @@ import type {
   ConfigStarterResponse,
   ConfigValidateRequest,
   ConfigValidateResponse,
+  CreateApiKeyRequest,
+  CreateApiKeyResponse,
   CreatePairingKeyRequest,
   CreatePairingKeyResponse,
   DeviceQueueResponse,
   DevicesResponse,
   GithubResponse,
   InboxResponse,
+  LoginRequest,
+  LoginResponse,
+  LogoutResponse,
   MeResponse,
+  MfaRequest,
+  MfaResponse,
   OverviewResponse,
   ReceiptDetailResponse,
   ReceiptsResponse,
+  RegenerateRecoveryCodesRequest,
+  RegenerateRecoveryCodesResponse,
   RenameDeviceResponse,
   ReplayReceiptResponse,
   RevisionDetailResponse,
+  RevokeApiKeyResponse,
+  RevokeOtherSessionsResponse,
+  RevokeSessionResponse,
   RunDetailResponse,
   RunsResponse,
+  SessionsResponse,
+  SetupFinishRequest,
+  SetupFinishResponse,
+  SetupStartRequest,
+  SetupStartResponse,
   SetDeviceExecuteResponse,
   SetDeviceMaxConcurrentResponse,
   SetRepositoryEnabledResponse,
@@ -35,27 +55,45 @@ import type {
   SimulateResponse,
   SyncGithubResponse,
   SystemResponse,
+  TotpResetRequest,
+  TotpResetResponse,
 } from "../../../src/panel/api/types";
+import { validateReturnPath } from "../auth/returnPath";
 
-// Typed fetch wrapper for /panel/api/* (docs/panel-spa-plan.md §2/§3).
-// Same-origin credentials; mutations are JSON with the x-forge-csrf header;
-// a 401 reloads the page so Cloudflare Access can re-authenticate. Errors
-// surface as ApiError carrying the server code/message/details. The client
-// keeps nothing in browser storage and never logs response bodies.
+// Typed fetch wrapper for /panel/api/* (docs/panel-spa-plan.md §2/§3 and
+// docs/auth-plan.md §5). Same-origin credentials; mutations are JSON with
+// the x-forge-csrf header. A session 401 (code `unauthorized`) hands off to
+// the registered unauthorized handler, which routes to the login page (no
+// page reload, no loop — see web/src/auth/AuthGate.tsx). Credential 401s
+// (`invalid_credentials`: wrong password/TOTP/recovery code on an otherwise
+// valid flow) surface the server's generic message without navigating.
+// Errors surface as ApiError carrying the server code/message/details and,
+// for 429s, the Retry-After delay. The client keeps nothing in browser
+// storage and never logs response bodies.
 
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details: unknown;
   readonly body: unknown;
+  /** Seconds from the Retry-After header (429 rate limit / lockout). */
+  readonly retryAfterSeconds?: number;
 
-  constructor(status: number, code: string, message: string, details?: unknown, body?: unknown) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: unknown,
+    body?: unknown,
+    retryAfterSeconds?: number,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.details = details;
     this.body = body;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -86,25 +124,64 @@ export function configExportUrl(projectId: string, version?: number): string {
   return version === undefined ? base : `${base}?version=${version}`;
 }
 
+/**
+ * Handler registered by the auth gate (App mount). Invoked on a session
+ * 401 instead of reloading the page. Null outside the mounted app
+ * (unit tests, detached pages): the fallback navigates to /panel/login.
+ */
+let registeredUnauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  registeredUnauthorizedHandler = handler;
+}
+
 function defaultOnUnauthorized(): void {
+  if (registeredUnauthorizedHandler !== null) {
+    registeredUnauthorizedHandler();
+    return;
+  }
   try {
-    window.location.reload();
+    const current = `${window.location.pathname}${window.location.search}`;
+    const next = validateReturnPath(current);
+    window.location.href =
+      next === null ? "/panel/login" : `/panel/login?next=${encodeURIComponent(next)}`;
   } catch {
     // Navigation unavailable (e.g. detached document); the ApiError still throws.
   }
 }
 
-function parseErrorEnvelope(status: number, data: unknown): ApiError {
+function retryAfterSecondsOf(response: Response): number | undefined {
+  try {
+    const headers = (response as { headers?: { get?: (name: string) => string | null } }).headers;
+    const raw = typeof headers?.get === "function" ? headers.get("retry-after") : null;
+    if (raw === null || raw === undefined || raw === "") return undefined;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseErrorEnvelope(status: number, data: unknown, retryAfterSeconds?: number): ApiError {
   if (data !== null && typeof data === "object" && "error" in data) {
     const body = data as ApiErrorBody;
     const err = body.error;
     if (err !== null && typeof err === "object") {
       const code = typeof err.code === "string" ? err.code : `http_${status}`;
       const message = typeof err.message === "string" ? err.message : "request failed";
-      return new ApiError(status, code, message, err.details, data);
+      return new ApiError(status, code, message, err.details, data, retryAfterSeconds);
     }
   }
-  return new ApiError(status, `http_${status}`, "request failed", undefined, data);
+  return new ApiError(status, `http_${status}`, "request failed", undefined, data, retryAfterSeconds);
+}
+
+/** Server error code from a parsed body, when it is an error envelope. */
+function errorCodeOf(data: unknown): string | null {
+  if (data !== null && typeof data === "object" && "error" in data) {
+    const err = (data as ApiErrorBody).error;
+    if (err !== null && typeof err === "object" && typeof err.code === "string") return err.code;
+  }
+  return null;
 }
 
 export function isConflictError(error: unknown): error is ApiError {
@@ -136,7 +213,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
     options.fetchFn ??
     ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
 
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function parseBody(response: Response): Promise<unknown> {
+    try {
+      const text = await response.text();
+      if (text.trim() === "") return null;
+      return JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
+  async function request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    options: { suppressUnauthorized?: boolean } = {},
+  ): Promise<T> {
     const mutating = method !== "GET" && method !== "HEAD";
     const headers: Record<string, string> = { accept: "application/json" };
     const init: RequestInit = {
@@ -158,28 +250,95 @@ export function createApiClient(options: ApiClientOptions = {}) {
       throw new ApiError(0, "network_error", message);
     }
 
+    const retryAfterSeconds = retryAfterSecondsOf(response);
+    const data = await parseBody(response);
+
     if (response.status === 401) {
+      const code = errorCodeOf(data);
+      // Credential failures (wrong password/code on the login, MFA, setup
+      // and account-security flows) stay on the page with the server's
+      // generic message. Everything else is a session expiry: hand off to
+      // the auth gate, which routes to /panel/login (never a reload loop).
+      if (options.suppressUnauthorized === true || code === "invalid_credentials") {
+        throw parseErrorEnvelope(401, data, retryAfterSeconds);
+      }
       onUnauthorized();
-      throw new ApiError(401, "unauthorized", "authentication required");
+      const parsed = parseErrorEnvelope(401, data, retryAfterSeconds);
+      throw new ApiError(
+        401,
+        parsed.code === "http_401" ? "unauthorized" : parsed.code,
+        parsed.code === "http_401" ? "authentication required" : parsed.message,
+        parsed.details,
+        parsed.body,
+        retryAfterSeconds,
+      );
     }
 
-    let data: unknown = null;
-    try {
-      const text = await response.text();
-      if (text.trim() !== "") data = JSON.parse(text) as unknown;
-    } catch {
-      data = null;
-    }
-
-    if (!response.ok) throw parseErrorEnvelope(response.status, data);
+    if (!response.ok) throw parseErrorEnvelope(response.status, data, retryAfterSeconds);
     return data as T;
   }
 
   const get = <T>(path: string): Promise<T> => request<T>("GET", path);
-  const post = <T>(path: string, body: unknown = {}): Promise<T> => request<T>("POST", path, body);
+  const post = <T>(path: string, body: unknown = {}, suppressUnauthorized = false): Promise<T> =>
+    request<T>("POST", path, body, { suppressUnauthorized });
+
+  /**
+   * Session probe for the auth gate: `GET /panel/api/auth/me` answers 401
+   * with a `{username: null, setupRequired}` body (not an error envelope),
+   * so this never invokes the unauthorized handler and never throws on 401.
+   */
+  async function authMe(): Promise<{ status: number; body: MeResponse }> {
+    let response: Response;
+    try {
+      response = await doFetch(`${baseUrl}/auth/me`, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { accept: "application/json" },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "network error";
+      throw new ApiError(0, "network_error", message);
+    }
+    const data = await parseBody(response);
+    if (response.status !== 401 && !response.ok) {
+      throw parseErrorEnvelope(response.status, data, retryAfterSecondsOf(response));
+    }
+    const body =
+      data !== null && typeof data === "object"
+        ? (data as MeResponse)
+        : { username: null, setupRequired: false };
+    return { status: response.status, body };
+  }
 
   return {
     me: (): Promise<MeResponse> => get("/me"),
+    authMe,
+    setupStart: (body: SetupStartRequest): Promise<SetupStartResponse> =>
+      post("/auth/setup/start", body, true),
+    setupFinish: (body: SetupFinishRequest): Promise<SetupFinishResponse> =>
+      post("/auth/setup/finish", body, true),
+    login: (body: LoginRequest): Promise<LoginResponse> => post("/auth/login", body, true),
+    mfa: (body: MfaRequest): Promise<MfaResponse> => post("/auth/mfa", body, true),
+    logout: (): Promise<LogoutResponse> => post("/auth/logout", {}),
+
+    sessions: (): Promise<SessionsResponse> => get("/account/sessions"),
+    revokeSession: (sessionId: string): Promise<RevokeSessionResponse> =>
+      post(`/account/sessions/${seg(sessionId)}/revoke`, {}),
+    revokeOtherSessions: (): Promise<RevokeOtherSessionsResponse> =>
+      post("/account/sessions/revoke-others", {}),
+    changePassword: (body: ChangePasswordRequest): Promise<ChangePasswordResponse> =>
+      post("/account/password", body),
+    regenerateRecoveryCodes: (
+      body: RegenerateRecoveryCodesRequest,
+    ): Promise<RegenerateRecoveryCodesResponse> => post("/account/recovery-codes/regenerate", body),
+    resetTotp: (body: TotpResetRequest): Promise<TotpResetResponse> =>
+      post("/account/totp/reset", body),
+    apiKeys: (): Promise<ApiKeysResponse> => get("/account/api-keys"),
+    createApiKey: (body: CreateApiKeyRequest): Promise<CreateApiKeyResponse> =>
+      post("/account/api-keys", body),
+    revokeApiKey: (apiKeyId: string): Promise<RevokeApiKeyResponse> =>
+      post(`/account/api-keys/${seg(apiKeyId)}/revoke`, {}),
+
     overview: (): Promise<OverviewResponse> => get("/overview"),
 
     devices: (): Promise<DevicesResponse> => get("/devices"),

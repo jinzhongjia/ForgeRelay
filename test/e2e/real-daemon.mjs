@@ -18,8 +18,11 @@
 //   - Do not modify anything under ~/.paseo.
 //
 // Flow (mirrors smoke.mjs setup via ./lib.mjs):
-//   1. .dev.vars (backed up/restored), fake GitHub API, `wrangler dev
-//      --local`, PUBLIC_URL=http://127.0.0.1:<port>; fresh git repo at
+//   1. .dev.vars (backed up/restored, generated SETUP_TOKEN), fake GitHub
+//      API, `wrangler dev --local`, PUBLIC_URL=http://127.0.0.1:<port>,
+//      real first-time setup (setup/start + setup/finish, TOTP computed
+//      in-test) whose session cookie authenticates every panel call;
+//      fresh git repo at
 //      /tmp/forge-real/repo; daemon pre-check (hub status).
 //   2/3. Pairing key via the panel JSON API, then the REAL CLI:
 //      `paseo hub connect <origin> --api-key <key> --permission hub.execute
@@ -59,6 +62,7 @@ import {
   freePort,
   panelGetJson,
   panelPostJson,
+  setupFirstAccount,
   sleep,
   startFakeGitHub,
   startWrangler,
@@ -324,8 +328,8 @@ function findHelloFile() {
 // panel devices API (post-SPA: JSON, no HTML scraping)
 // ---------------------------------------------------------------------------
 
-async function fetchDevices(base) {
-  const res = await panelGetJson(base, "/panel/api/devices");
+async function fetchDevices(base, sessionCookie) {
+  const res = await panelGetJson(base, "/panel/api/devices", { cookie: sessionCookie });
   const text = await res.text();
   assert(res.ok, `devices API failed: ${res.status} ${text.slice(0, 300)}`);
   const body = JSON.parse(text);
@@ -344,6 +348,12 @@ async function main() {
   const webhookSecret = randomBytes(32).toString("hex");
   const pepper = randomBytes(32).toString("hex");
   const completionSecret = randomBytes(32).toString("hex");
+  // Own-auth: one-time setup token for the real first-time setup flow
+  // (docs/auth-plan.md §4); the session cookie it mints authenticates
+  // every panel call below.
+  const setupToken = randomBytes(32).toString("hex");
+  const setupPassword = "e2e-forge-password-42!";
+  let sessionCookie = null;
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" });
 
@@ -415,13 +425,19 @@ async function main() {
           `GITHUB_APP_ID=1`,
           `GITHUB_APP_PRIVATE_KEY=${JSON.stringify(privateKeyPem)}`,
           `GITHUB_API_BASE=http://127.0.0.1:${fake.port}`,
-          `DEV_ALLOW_UNAUTHENTICATED=1`,
+          `SETUP_TOKEN=${setupToken}`,
           `PUBLIC_URL=${base}`,
           ``,
         ].join("\n"),
       );
-      wrangler = startWrangler(wranglerPort, persistDir, logs);
+      wrangler = startWrangler(wranglerPort, persistDir, logs, { vars: { SETUP_TOKEN: setupToken } });
       await waitForHealth(base, wrangler, logs);
+
+      // Real first-time setup (no unauthenticated shortcut): mint the
+      // session every panel call below presents.
+      const setup = await setupFirstAccount(base, { setupToken, password: setupPassword });
+      sessionCookie = setup.sessionCookie;
+      assert(sessionCookie.startsWith("forge_session="), "setup returned no local session cookie");
 
       await initFreshRepo();
 
@@ -441,7 +457,7 @@ async function main() {
 
     // (3) pairing + real CLI connect ---------------------------------
     await step("(3) pairing key via panel JSON API + paseo hub connect --permission hub.execute --home (real daemon)", async () => {
-      const res = await panelPostJson(base, "/panel/api/devices/pairing-keys", { execute: true });
+      const res = await panelPostJson(base, "/panel/api/devices/pairing-keys", { execute: true }, { cookie: sessionCookie });
       const text = await res.text();
       assert(res.ok, `pairing-key POST failed: ${res.status} ${text.slice(0, 300)}`);
       const pairing = JSON.parse(text);
@@ -484,7 +500,7 @@ async function main() {
         async () => {
           const status = await hubStatus().catch(() => null);
           if (!status || status.state !== "connected" || status.hubOrigin !== base) return null;
-          const rows = await fetchDevices(base).catch(() => []);
+          const rows = await fetchDevices(base, sessionCookie).catch(() => []);
           const row = rows.find((d) => d.connected === true && typeof d.slug === "string" && d.slug !== "");
           if (!row) return null;
           return { slug: row.slug, daemonId: status.daemonId };
@@ -531,11 +547,16 @@ async function main() {
         ``,
       ].join("\n");
 
-      const res = await panelPostJson(base, "/panel/api/configs/save", {
-        yaml,
-        baseVersion: null,
-        note: "real-daemon e2e",
-      });
+      const res = await panelPostJson(
+        base,
+        "/panel/api/configs/save",
+        {
+          yaml,
+          baseVersion: null,
+          note: "real-daemon e2e",
+        },
+        { cookie: sessionCookie },
+      );
       const text = await res.text();
       assert(res.ok, `expected 200 after config save, got ${res.status}: ${text.slice(0, 600)}`);
       const saved = JSON.parse(text);
@@ -588,7 +609,7 @@ async function main() {
 
     // (6) wait terminal ---------------------------------------------------
     const fetchActivityRuns = async () => {
-      const res = await panelGetJson(base, "/panel/api/runs");
+      const res = await panelGetJson(base, "/panel/api/runs", { cookie: sessionCookie });
       const text = await res.text();
       assert(res.ok, `runs API failed: ${res.status} ${text.slice(0, 200)}`);
       const body = JSON.parse(text);
@@ -637,7 +658,7 @@ async function main() {
         terminalRun = runs[0] ?? null;
       }
       assert(terminalRun !== null, "no run found via the panel runs API at all");
-      const detailRes = await panelGetJson(base, `/panel/api/runs/${encodeURIComponent(terminalRun.runId)}`);
+      const detailRes = await panelGetJson(base, `/panel/api/runs/${encodeURIComponent(terminalRun.runId)}`, { cookie: sessionCookie });
       const detailText = await detailRes.text();
       assert(detailRes.ok, `run detail API failed: ${detailRes.status} ${detailText.slice(0, 200)}`);
       const detailStatus = JSON.parse(detailText).run?.status ?? terminalRun.status;

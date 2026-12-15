@@ -1,4 +1,4 @@
-import type { JSX } from "solid-js";
+import type { JSX, Ref } from "solid-js";
 import { Show } from "solid-js";
 
 /* Field wrapper: label + control + help/error, with htmlFor wiring. */
@@ -43,9 +43,13 @@ export interface InputProps {
   min?: string | number;
   max?: string | number;
   step?: string | number;
+  maxLength?: number;
+  pattern?: string;
+  inputMode?: "none" | "text" | "tel" | "url" | "email" | "numeric" | "decimal" | "search";
   autocomplete?: string;
   ariaLabel?: string;
   class?: string;
+  ref?: Ref<HTMLInputElement>;
   onInput?: (event: InputEvent & { currentTarget: HTMLInputElement }) => void;
   onChange?: (event: Event & { currentTarget: HTMLInputElement }) => void;
 }
@@ -53,6 +57,7 @@ export interface InputProps {
 export function Input(props: InputProps) {
   return (
     <input
+      ref={props.ref}
       id={props.id}
       name={props.name}
       type={props.type ?? "text"}
@@ -64,6 +69,9 @@ export function Input(props: InputProps) {
       min={props.min}
       max={props.max}
       step={props.step}
+      maxlength={props.maxLength}
+      pattern={props.pattern}
+      inputmode={props.inputMode}
       autocomplete={props.autocomplete}
       aria-label={props.ariaLabel}
       onInput={(event) => props.onInput?.(event)}
