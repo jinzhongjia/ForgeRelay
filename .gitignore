@@ -5,3 +5,4 @@ dist/
 .dev.vars
 coverage/
 .debug-data/
+tools/
