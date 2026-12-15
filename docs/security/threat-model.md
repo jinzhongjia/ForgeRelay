@@ -1,0 +1,244 @@
+# ForgeRelay threat model (L1)
+
+Status: L1 of the formal verification plan (`docs/security/formal-plan.md`).
+Authoritative designs: `docs/auth-plan.md` (authentication),
+`paseo-hub-cloudflare-plan.md` §2–§4, §9 (dispatch, invariants I1–I11),
+`docs/implementation-plan.md` §7 (T4/T5 ownership boundary). Where upstream
+Paseo Hub behavior and the design disagree, the design wins (AGENTS.md rule 8).
+
+Layers referenced below, per property:
+
+- **L2** — TLA+ state-machine models checked with TLC: `formal/tla/Auth.tla`,
+  `formal/tla/Dispatch.tla`, run by `scripts/formal/tlc.sh`.
+- **L3** — ProVerif protocol models (Dolev–Yao attacker):
+  `formal/proverif/` (webhook HMAC, daemon enrollment/credential auth,
+  completion-token binding, login/MFA/session fixation, API-key auth/scope).
+- **L4** — Exhaustive checks on the real code (`test/formal/`): authorization
+  table over every registered route × principal × CSRF variant, schema
+  data-exposure allowlist, secret-canary sweep over endpoints/logs/audit.
+- **L5** — Model-based tests (`test/formal/model-based/`, fast-check):
+  random operation sequences against the real auth/dispatcher code
+  (including simulated eviction/reconnect/crashes) asserting the L2
+  invariants after every step.
+
+L2 results in this change are checked by TLC (see `formal/README.md` for
+bounds, state counts, and broken-variant evidence). L3–L5 are assigned
+owners/artifacts per the formal plan; this document states what each layer
+must prove, not that it already has.
+
+## 1. System in one paragraph
+
+A stateless Cloudflare Worker verifies GitHub webhooks (HMAC) and panel
+requests, then calls the single `HubDO` Durable Object, which owns all
+state in SQLite (receipts, runs, routing decisions, executions, persisted
+pending RPCs, daemon registry, token leases, config revisions, audit log)
+and all timers via one Alarm (plus a 10-minute Cron reconcile fallback).
+Owner devices run an unmodified Paseo daemon that dials out over a
+hibernatable WebSocket (Bearer credential, generation-fenced session,
+persisted `pending_rpcs`). The single owner (`jinzhongjia`) uses the panel
+with password + mandatory TOTP sessions; scripts use scoped, expiring,
+revocable API keys for the read-only debug export only. Agents on daemons
+finish via an MCP endpoint authenticated by a per-execution completion
+token, and hold a scoped GitHub App installation token under a lease.
+
+## 2. Assets
+
+| Asset | Why it matters | Storage rule (design) |
+|---|---|---|
+| Owner password | Full panel control | PBKDF2-SHA256 (100k, Workers cap) + HMAC(PEPPER); never logged |
+| TOTP secret, recovery codes | Second factor / account recovery | TOTP secret AES-GCM(pepper-derived); codes only as HMAC(pepper), shown once |
+| Session & MFA-challenge tokens | Authenticated principal | 32 random bytes, only SHA-256 stored; `__Host-` Secure HttpOnly SameSite=Strict cookies |
+| API keys (`frk_…`) | Debug-read principal | Only HMAC(pepper) stored; prefix is display-only; shown once |
+| `SETUP_TOKEN`, `PEPPER`, webhook secret, completion secret, GitHub App private key | Root secrets | Cloudflare secrets only, never in DO SQLite, config, logs, or responses |
+| Daemon credentials, enrollment tokens | Device identity | Only HMAC-SHA256(pepper, credential) verifiers stored; enrollment tokens 10-min, single-use, verifier-only |
+| GitHub installation tokens | Repo write access as the App | Scoped to trigger repo × declared permissions, ≤1 h, AES-GCM encrypted in leases, revoked at terminal |
+| Completion tokens | “This agent finished this execution” | `HMAC(completionSecret, executionId)`, only hash stored |
+| Dispatch integrity (receipts, runs, routing decisions, wakeups, pending RPCs, config revisions) | Exactly-once, stable, auditable automation | DO SQLite transactions + unique keys; decisions/config version pinned per run |
+| Audit log | Attribution of admin/auth/dispatch actions | Append-only in DO; no secrets ever written |
+
+## 3. Trust boundaries
+
+- **TB1 GitHub → Worker (`POST /webhook`).** Anyone can send arbitrary
+  bytes; only HMAC-SHA256 with the configured secret (constant-time,
+  bounded 1 MiB body, 503 fail-closed when unconfigured) crosses into the
+  DO. GitHub-signed events from *outsiders* are authentic but not
+  authorized — the sender allowlist is a second, separate gate (S4).
+- **TB2 Worker → HubDO.** Trusted only with already-verified input;
+  every DO entry point still treats calls as untrusted-shaped data.
+  A single DO instance serializes all state transitions
+  (`transactionSync`), which the exactly-once arguments rely on.
+- **TB3 Owner browser → panel API.** Session cookie + CSRF gate
+  (JSON + `x-forge-csrf: 1` + `Origin = PUBLIC_URL`) on every mutation.
+  A cross-site page is inside the browser but outside the trust zone (S22).
+- **TB4 Daemon ⇄ HubDO (WebSocket).** Credential-verified, generation-
+  fenced. The hub must tolerate stale, duplicated, reordered, or
+  permission-mismatched frames from a buggy/compromised daemon (S7, S8).
+- **TB5 HubDO → GitHub API.** Outbound only, with short-lived scoped
+  App installation tokens; GitHub responses are untrusted input.
+- **TB6 HubDO → Workers AI classifier.** Untrusted output: it may only
+  choose among allowlisted candidate environments (S5).
+- **TB7 DO SQLite at rest / backups / debug export.** A read-only copy is
+  assumed leakable: verifiers/hashes/ciphertext only, export allowlist
+  default-deny (S21, S23).
+- **TB8 HubDO → agent environment on a daemon.** Prompt text (attacker-
+  influenced issue/comment bodies), scoped GitHub token, completion-token
+  MCP config. The agent is prompt-injectable; containment is token scope,
+  mode, and the completion binding (S12, S13), not prompt hygiene.
+- **TB9 Operator ↔ Cloudflare secrets.** `SETUP_TOKEN`/`PEPPER`/webhook
+  and completion secrets, GitHub App key. Compromise here is out of scope
+  (§5); presence/absence of `SETUP_TOKEN` is itself security-relevant (S14).
+
+## 4. Attacker capabilities
+
+- **C1 Network attacker (full Dolev–Yao on Worker-facing traffic).**
+  Controls messages to/from the Worker: can forge, replay, drop, delay,
+  and reorder HTTP/WS frames, attempt webhook forgeries, credential
+  stuffing, and denial of service. Cannot break WebCrypto, cannot read
+  Cloudflare secrets, cannot speak to the DO except through the Worker.
+- **C2 Non-allowlisted GitHub user.** Can create real issues/comments/PRs
+  (validly GitHub-signed webhooks) with arbitrary bodies — including
+  prompt-injection text aimed at routing (TB6) and at agents (TB8).
+  Is stopped only by the sender allowlist (S4) and comment parsing.
+- **C3 Holder of a read-only DO database copy.** Offline attacks only:
+  dictionary/brute-force against stored verifiers, ciphertext theft.
+  Defeated by peppered/slow storage (S21) assuming `PEPPER` is not in the
+  copy. Also learns non-secret operational data (accepted residual risk).
+- **C4 Holder of a leaked API key.** Possesses one valid `debug:read` key
+  until expiry/revocation. Must gain nothing else: no panel, no mutation,
+  no key creation (S20). Revocation/expiry are the containment.
+- **C5 Holder of a stolen session cookie.** Possesses the owner principal
+  until idle/absolute expiry or revocation. Containment: HttpOnly/Secure/
+  Strict transport, idle+absolute expiry, revoke/list, password-change
+  revocation of other sessions (S19). A *fixated* cookie planted before
+  login must be worthless (S15).
+- **C6 Malicious or compromised daemon.** Holds a valid daemon credential
+  (or a revoked one) and can send arbitrary frames: stale generations,
+  replayed RPC responses, wrong `server_info` permissions, agent updates
+  for other executions, floods. Must never move hub state except through
+  the current generation of its own session (S7, S8, S11). It inherently
+  runs its own agents locally — hub guarantees are about hub state and
+  about what the hub asks it to create (S6).
+- **C7 Prompt-injected agent.** Reads attacker text (issue/comment/PR
+  bodies via `paseo.context`) with a scoped GitHub token and a completion
+  token. Worst cases bounded by S5 (routing), S12 (cannot finish another
+  execution), S13 (token scope/TTL/revocation), S25 (bot-loop guard).
+- **C8 Cross-site web page in the owner's browser.** Can cause the browser
+  to issue requests (forms, fetches) but cannot read responses or set
+  cookies for the hub origin. Must not be able to mutate state without
+  the CSRF header/Origin (S22) or fixate a session (S15).
+
+Out of scope: Cloudflare account compromise, owner GitHub account theft,
+a fully compromised owner device *outside* its daemon protocol role
+(C6 covers the protocol surface), physical access, and compromise of the
+`paseo` daemon binary itself beyond C6's message-level powers.
+
+## 5. Trust assumptions
+
+- **T1 WebCrypto primitives** (PBKDF2, HMAC, SHA-256, AES-GCM, RS256
+  signing for the GitHub App JWT) are correct and constant-time compare
+  helpers are used for every secret comparison.
+- **T2 Cloudflare platform semantics:** DO input-gate serialization and
+  `transactionSync` atomicity; Alarm durability (a set alarm eventually
+  fires — L2's weak-fairness assumption; the 10-min Cron reconcile is the
+  backstop, L8); hibernatable WebSocket delivery tagged by daemon;
+  `cf-connecting-ip` integrity for rate-limit keys *only* because requests
+  arrive through the Cloudflare edge (auth-plan §4).
+- **T3 GitHub** correctly HMAC-signs webhooks with the configured secret,
+  RS256-verifies App JWTs, honors installation-token scope/revocation,
+  and redelivers only via the reconciliation API. Secret confidentiality
+  is the operator's (TB9).
+- **T4 Honest daemon implementation** (unmodified Paseo daemon) dedupes
+  `create_agent` by `idempotencyKey` and prompt delivery by `messageId`.
+  A *malicious* daemon (C6) voids agent-effect uniqueness on that device;
+  hub-side send dedupe still holds (S6/S7).
+- **T5 Owner browser + OS keychain** protect cookies at rest and the
+  locally pulled debug key (Keychain/env, `.debug-data/` 0700/0600).
+- **T6 Workers AI output is untrusted** (TB6); only its *choice among
+  candidates* is used, and only when the trigger enables `auto`.
+- **T7 Time** from `ctx.now()` is monotonic enough for deadlines/expiry;
+  no invariant depends on wall-clock precision beyond tick ordering.
+
+## 6. Security properties (S)
+
+| ID | Property | Layers |
+|---|---|---|
+| S1 | **Webhook fail-closed authenticity.** Only requests passing bounded read + HMAC-SHA256 verification (secret configured; 503 otherwise, 401 on failure) reach `hub.ingest`; a tampered body/signature creates no receipt, run, or any state. | L3 primary; L4 (tamper tests); L2 assumes verified ingest |
+| S2 | **Receipt at most once.** Per `delivery_id` (and `signature_hash`) at most one receipt exists; duplicates, GitHub redeliveries, reconciliation redeliveries, and manual replays never create a second receipt or pending-work row. | L2 `ReceiptAtMostOnce`; L5 |
+| S3 | **Run at most once.** Per `(receipt_id, project_id, trigger_name)` at most one run (plus steps/wakeup) is created; concurrent/replayed processing converges. Review triggers additionally dedup on `(repo, PR, head_sha, trigger)`. | L2 `RunAtMostOnce`; L5 |
+| S4 | **Sender allowlist default-deny.** A trigger with neither `from_users` nor `author_associations` admits nobody (compile-time rejected; runtime `admitsActor` denies); a non-allowlisted sender, and any event containing the hub reply marker, creates no run. The App bot is admitted only where explicitly listed. | L2 `AllowlistDefaultDeny`; L4 (compile checks); L5 |
+| S5 | **Routing is stable, in-candidates, and non-escalating.** The routing decision is written once per run and never recomputed (retries/replays read it); its environment is always a configured candidate (`device=`/label validated against choices); AI output is revalidated hub-side and cannot change permissions, agent mode, prompt, repo scope, or whether to dispatch. Prompt injection can at worst pick another allowed device. | L2 `RoutingImmutable`, `RoutingDecisionInCandidates`; L5 (injection cases) |
+| S6 | **Agent created at most once per execution (honest daemon).** `executionId` is a deterministic function of the persisted intent and is persisted before any `create_agent`; resends (timeout, disconnect, eviction, reconnect) reuse `idempotencyKey = executionId` (tool-policy fallback suffix only after a no-agent failure), and the daemon dedupes; prompt resends reuse `messageId = executionId`. | L2 `AgentAtMostOncePerExecution`, `PromptEffectAtMostOnce`; L5 (simulated daemon) |
+| S7 | **Generation fencing.** Messages from a stale socket generation never change hub state: frames are dropped unless generation matches the daemon row, and RPC responses additionally require the persisted row to be `sent` for that generation/daemon. Closing a superseded socket is a no-op. | L2 `StaleGenerationNeverApplies`; L5 |
+| S8 | **Revoked / unauthorized daemon gate.** `create_agent` is sent only if, rechecked at dispatch and again after every await before sending, the daemon is `active`, has `hub.execute`, is connected on the current generation, and negotiated agent-RPC features. Revocation closes 4403 and wins over in-flight frames; `server_info` permission mismatch closes 4403; a daemon cannot re-add `hub.execute` to itself (panel-only). | L2 `RevokedDaemonNeverReceivesCreate` (+ Dispatchable gate); L3 (credential auth); L5 |
+| S9 | **Persist-before-send RPC reconciliation.** Every daemon RPC row is written to `pending_rpcs` before its frame is sent, with tokens redacted from storage (re-derived on resend); responses are matched from the row after DO eviction, never from in-memory promises. | L2 `RpcPersistedBeforeAgent`; L5 (eviction cases) |
+| S10 | **Prompt only after watch.** The agent prompt is sent only after the per-generation watch sequence (fetch_agents → timeline subscription → fetch_agent snapshot) has been answered; a lost prompt RPC is resent only after re-watching on the new generation. | L2 `PromptOnlyAfterWatch`; L5 |
+| S11 | **Terminal stability.** Once an execution/run is terminal (`succeeded`/`failed`/`timed_out`/`rejected`), no late, stale, or duplicate message (agent update, RPC response, MCP finish, event replay) changes its status. | L2 `TerminalExecutionStable`, `TerminalRunStable`; L5 |
+| S12 | **Completion-token binding.** `finish_execution` succeeds only with the token derived from `completionSecret` for that `executionId` (hash compared); a token for execution A cannot finish B, and a leaked database hash cannot be replayed as a token. | L3 primary (binding/secrecy); L2 `CompletionTokenBinding`; L4/L5 |
+| S13 | **Least-privilege GitHub tokens under lease.** The installation token minted per execution is scoped to the trigger repository and the trigger's declared permissions (compile-checked against installation permissions), lives ≤1 h, is lease-persisted (encrypted) before it can enter an agent environment, and is revoked on terminal state — deletion on revoke success or expiry, with capped backoff between. | L2 `LeaseBeforeAgent`, `LeaseBounded`; L4 (scope/compile); L5 |
+| S14 | **Setup is single-shot; break-glass is the only reopening.** `setup/start|finish` work only while no account exists (404 forever after, even with the correct token) and only with a configured `SETUP_TOKEN`. Break-glass `POST /auth/reset` requires a freshly configured token, atomically deletes account/sessions/keys/codes/challenges, and is audited; with no token configured it does not exist. | L2 `SetupAtMostOnce`; L4 (endpoint table); L5 |
+| S15 | **Password + MFA in the same challenge; no fixation.** No session is created without a correct password *and* a fresh TOTP or unused recovery code within the same live MFA challenge (5-min TTL, ≤5 attempts, superseded by any newer password login, consumed on success). MFA-challenge-only principals authorize nothing else. Every login mints a brand-new session id. | L2 `NoSessionWithoutPasswordAndMfa`, `DistinctChallengePerActiveSession`; L3 (fixation); L4 (principal table) |
+| S16 | **TOTP replay protection.** RFC 6238 codes are accepted only in the ±1-step window and only with counter strictly greater than `totp_last_counter`; every counter is accepted at most once across login/step-up operations (MFA, password change, recovery regeneration, TOTP reset, API-key creation). | L2 `TotpCounterAcceptedAtMostOnce`; L5 |
+| S17 | **Recovery codes are single-use.** Each HMAC-stored code authenticates at most once (marked used atomically); regeneration (session + fresh TOTP) replaces the whole set; malformed codes never match. | L2 `RecoveryCodeAcceptedAtMostOnce`, `RecoveryUsedConsistent`; L5 |
+| S18 | **Brute-force resistance with generic errors.** DO-backed rate limits (login/MFA/setup per IP + global), account lockout after 10 consecutive failures doubling 1 min → 1 h cap and resetting on success, dummy full-cost PBKDF2 for unknown usernames, one generic credential error, 429s that never reveal account existence. | L2 `LockoutBounded`, `MfaAttemptsBounded` (scaled bounds); L4 (timing/error-shape checks where feasible); L5 |
+| S19 | **Session validity lifecycle.** A session authorizes only while unrevoked and within idle (12 h, sliding on touch, capped) and absolute (7 d) expiry; logout/revoke and “sign out everywhere else” take effect immediately; password change (current password + TOTP) revokes all other sessions. | L2 `RevokedExpiredSessionNeverAuthorizes`, `SessionExpiryOrdered`; L4 (expired/revoked rows in the authorization table); L5 |
+| S20 | **API keys are debug-read-only.** An API key authenticates only `GET /panel/api/debug/*` with scope `debug:read`, while unexpired and unrevoked, presented as `Authorization: Bearer frk_…`. It can never use the panel API, mutate anything, or create/revoke keys. Key creation requires a session + fresh TOTP; expiry (1–90 d) is mandatory. | L2 `ValidApiKeyOnlyAuthorizesDebug`, `ApiKeyNeverMutates`; L3 primary (auth/scope); L4 (route × principal table) |
+| S21 | **Database leak resistance.** Stored values are verifiers/ciphertext only: peppered PBKDF2 password hashes, SHA-256 session/MFA token hashes, HMAC(pepper) recovery/API-key/daemon-credential verifiers, enrollment verifiers, completion-token hashes, AES-GCM-encrypted TOTP secret and installation tokens. No raw secret is stored, logged, audited, or returned after its one-time creation response. | L4 primary (canary + exposure enumeration); L3 (secrecy queries); L2 assumes hash abstraction |
+| S22 | **CSRF / cross-site resistance.** Every panel mutation requires a valid session plus JSON content-type, `x-forge-csrf: 1`, and `Origin = PUBLIC_URL`; cookies are `__Host-` (prod) `Secure; HttpOnly; SameSite=Strict; Path=/`. Cross-site forms/fetches (C8) and API-key principals (GET-only) cannot mutate. | L4 primary (CSRF-variant table); L5 |
+| S23 | **Debug export allowlist.** Export serves only allowlisted tables/columns, never the secret tables or listed secret columns (`credential_verifier`, `idempotency_key`, `completion_token_hash`, launch-intent `env`, `pending_rpcs.payload`, …), never new columns by default; per-key rate-limited (60/min) and every call audited. The local pull keeps the raw key in the OS keychain and files at 0600. | L4 primary (schema enumeration); L5 |
+| S24 | **Auditability without leakage.** Setup, login success/failure, lockout, logout, revokes, password/TOTP/recovery/key operations, break-glass, config saves, daemon pairing/revocation, and debug exports append audit rows with actor/IP/target — never passwords, codes, tokens, keys, or the setup token. | L4 (canary over audit rows/logs); L5 |
+| S25 | **Bot-loop and injection containment.** Hub-posted comments carry the `<!-- forge:reply -->` marker and are dropped before matching; bot-authored events trigger only triggers that explicitly allow the bot login (with a compile warning when a bot-admitting trigger's steps hold write permissions); non-`created` comment edits never trigger; review dedup (S3) prevents re-review loops on one SHA. | L2 `AllowlistDefaultDeny` (marker/outsider abstraction); L4 (compile warnings); L5 |
+| S26 | **Daemon enrollment & credential authentication.** Enrollment consumes a single-use, 10-min, verifier-only token bound to the panel-approved permission set; the issued credential is 32 random bytes stored only as HMAC(pepper); thereafter WS/PATCH/DELETE authenticate by verifier comparison, and permission changes by the daemon itself cannot grant `hub.execute`. | L3 primary; L5; L4 (enrollment endpoint checks) |
+| S27 | **Config integrity and version pinning.** A run forever uses the config revision and routing decision captured at acceptance (later edits, rollbacks, or simulator runs do not affect it); saves carry `base_version` (stale writers rejected), compile rejects empty allowlists, non-candidate routing, and permissions beyond the App installation. | L4 (compile/store checks); L5; L2 assumes fixed declared allowlist |
+| S28 | **Bounded abuse surface.** Webhook bodies, enroll/login/MFA/setup/debug rates, RPC/process retry counts (process drops after capped backoff attempts), and dispatch concurrency are all bounded so C1/C6 floods cannot starve the single DO or grow state without limit. | L4 (limits exist on every public route); L5 (retry caps); L2 (finite retry/send bounds) |
+
+## 7. Safety / liveness properties (L)
+
+All liveness statements are under the fairness assumptions named in the
+L2 models: weak fairness on time/alarm actions (Cloudflare Alarm
+durability + Cron re-arm, T2). No fairness is assumed for daemon replies,
+agent progress, GitHub, or the AI classifier — deadlines force
+termination without them.
+
+| ID | Property | Layers |
+|---|---|---|
+| L1 | **Every accepted run eventually reaches a terminal state** (`succeeded`/`failed`/`timed_out`/`rejected`), bounded by its startup and run deadlines even if the target daemon never comes online. | L2 `AcceptedRunEventuallyTerminal`; L5 |
+| L2 | **Every non-terminal execution eventually terminates** via finish/fail, agent error, or expiry of the earliest of startup/idle/hard deadlines (idle expiry without `finish_execution` fails, it never succeeds). | L2 `RunningExecutionEventuallyTerminal`; L5 |
+| L3 | **Every token lease is eventually deleted** — revocation succeeds, or the lease expires and is deleted with the dead token. | L2 `LeaseEventuallyDeleted`; L5 |
+| L4 | **Every pending receipt is eventually processed or dropped** (Alarm-driven; failures back off and are dropped only after the capped attempt count). | L2 `ReceiptEventuallyProcessed`; L5 |
+| L5 | **No accepted event is lost.** Receipt + pending-work commit in one transaction before the Worker returns 200; a crash before commit ⇒ GitHub records a failed delivery and reconciliation redelivers; a crash after commit ⇒ Alarm/Cron re-drive. At-least-once delivery outside, at-most-once inside (S2/S3). | L2 (ingest/process abstraction); L5 |
+| L6 | **Offline queueing progresses or times out.** A run for an offline/overloaded daemon waits on a wakeup (`waiting_for_daemon_id`), is dispatched on reconnect/space, and is `timed_out` with a notice at its startup deadline — never stuck silently. | L2 (wakeup + `ExpireRunStartup`); L5 |
+| L7 | **RPC timeouts resend and resume.** `create_agent` (same idempotency key), watch steps, and prompt sends time out and are resent/resumed from persisted state while deadlines allow, across eviction and reconnect; after the relevant deadline the execution fails instead of retrying forever. | L2 (timeout/resend actions + L2); L5 |
+| L8 | **The alarm eventually fires for the earliest due work.** `nextAlarmAt` is the minimum of pending work, wakeups, startup/RPC/execution/run deadlines, and lease retries; the 10-min Cron re-arms it if a bug ever leaves it unset. (Weak fairness on due alarm actions in L2.) | L2 Spec fairness; L5 |
+| L9 | **Per-daemon concurrency bound with FIFO progress.** At most `max_concurrent` live executions per daemon; queued wakeups dispatch oldest-first when a slot frees (subject to L1 deadlines). | L5 primary; L2 single-execution abstraction |
+| L10 | **Accepted work is pinned.** Decisions (S5) and config versions (S27) captured at acceptance govern all retries/resends of that run, so progress never restarts from changed inputs. | L2 `RoutingImmutable`; L5 |
+| L11 | **Auth artifacts expire.** Pending setups, MFA challenges, and sessions (idle and absolute) eventually cease to be usable; lockouts lift after their bounded duration. | L2 `PendingSetupEventuallyEnds`, `ChallengeEventuallyEnds`, `SessionS1/S2EventuallyExpires`, `LockoutEventuallyLifts` |
+| L12 | **Setup/login progress is possible.** With a configured `SETUP_TOKEN` and no account, setup can complete; with correct password + fresh second factor, login can complete and failures reset — safety properties above are not vacuously true because these paths are dead. (Non-vacuity is also enforced mechanically by the broken-variant runs in L2/L3.) | L2 (reachable-state counts > 0, broken variants); L5 |
+
+## 8. Residual risks and explicit gaps
+
+- **L2 abstractions (read before citing):** one receipt/run/execution/
+  daemon and one step; thresholds scaled (lockout threshold 3≙10, MFA
+  attempts 2≙5, TTLs in ticks); crypto reduced to abstract
+  correct/wrong presentations; GitHub/AI/daemon peers reduced to the
+  nondeterministic choices noted in each model header. Multi-step runs,
+  multi-daemon scheduling, and `max_concurrent > 1` fairness are L5's job
+  (L9), not L2's.
+- **Exactly-once *effects* vs state:** hub state transitions are
+  at-most-once (S2/S3/S6/S11). External side effects (GitHub comments/
+  reactions) are guarded by first-insert claims (`queued_notice_sent`,
+  transitioned-only posting); a crash between a GitHub POST succeeding
+  and its local claim is the standard at-least-once window and is bounded
+  by those claims, covered by L5, not by L2.
+- **Malicious daemon (C6)** can lie about agent state for *its own*
+  executions and can run arbitrary local agents; S7/S8/S11 bound the
+  damage to hub integrity and to tokens scoped per S13. Device-local
+  compromise remains the owner's residual risk.
+- **DB-copy holder (C3)** still learns operational metadata and can
+  grief offline; S21 bounds credential recovery, it does not hide that
+  the hub exists or its run history.
+- **ProVerif (L3) and code-level layers (L4/L5)** are required to close
+  S1, S12, S20, S21–S24, S26, S27 end-to-end; L2 alone never proves
+  cryptography, HTTP routing, or schema exposure. The proof report
+  (`docs/security/proof-report.md`, per the formal plan) must record, per
+  property, the layer, artifact, tool/version, bounds, result, and the
+  trust assumptions (T1–T7) it depends on.

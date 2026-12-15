@@ -11,6 +11,84 @@ over the real implementation (L4–L5).
 
 ---
 
+## L2 — TLA+ state-machine models (`formal/tla/`, F1)
+
+Tool: **TLA+ tools v1.8.0**, Java 21.
+
+- Source: https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0
+- SHA-256: `23fd7a13617b05a86f2ed3de0d86776968fa1f4096bbff2f5db98190728d091d`
+  (verified against the official GitHub release asset; same bytes as the
+  `rolling` pre-release of 2026-10-23)
+
+Run everything:
+
+```sh
+scripts/formal/tlc.sh                  # TLC_WORKERS=8 for the timings below
+```
+
+The script re-verifies the jar digest before **every** TLC invocation and
+refuses to run on mismatch, model-checks both real models (must pass),
+then asserts all 13 deliberately broken variants **fail** with their named
+invariant violated (non-vacuity). Any unmet expectation exits non-zero.
+TLC state/logs go to the gitignored `tools/tla/states/<model>` via
+`-metadir`. Nothing is downloaded.
+
+### Models and bounds
+
+| Model | Covers | Bounds (cfg constants) |
+|---|---|---|
+| `Auth.tla` / `Auth.cfg` | single-shot setup + break-glass reset, password → MFA challenge → session, TOTP ±1-window replay, single-use recovery codes, capped lockout backoff, session idle/absolute expiry + revoke + password-change-revokes-others, API-key scope/expiry/revoke, attacker password guesses / TOTP & recovery replays / revoked-expired credential reuse / API-key mutation attempts | `TIME_MAX=5` ticks; lockout threshold 3 (code: 10), base 1, max 3 (code: 1 min doubling to 1 h); MFA TTL 2 ticks (code: 5 min), max attempts 2 (code: 5); session idle 2 / absolute 3 (code: 12 h / 7 d); setup TTL 2 (code: 10 min); API-key TTL 3 (code: 1–90 d); TOTP counters `{1,2,3}`; recovery codes `{r1,r2}`; 2 session slots; ≤2 correct password logins per account episode (challenge-seq cap, fixation distinctness) |
+| `Dispatch.tla` / `Dispatch.cfg` | webhook ingest + duplicate deliveries, processing with crash-before/after-accept, routing stored once, run acceptance, wakeup dispatch, token-lease mint, persisted `create_agent` RPC with timeout/resend/reconnect, generation fencing (stale frames), daemon revoke, watch-before-prompt sequence, live idle/running/stream, startup/idle/hard/run deadlines, lease revocation backoff/expiry; DO eviction loses only volatile routing scratch | `TIME_MAX=5` ticks (clock starts at first delivery); run TTL 4, startup 2, hard 3, idle 1, RPC 1, lease TTL 3 ticks (code: 30 min startup / 2 h run / 30 s RPC windows, scaled); generations `{1,2}` (one reconnect); evictions ≤1, replays ≤1, create sends ≤2; **fault budget ≤2 simultaneous disturbances** (`CONSTRAINT FaultBudget`: evict+replay+reconnect+resend+revoked) — every broken variant needs only one disturbance, so no counterexample shape is pruned |
+
+Fairness (liveness is only claimed under these, per the formal plan):
+Auth — weak fairness on `Tick` (all expiries are `now`-comparisons
+against values ≤ `TIME_MAX`). Dispatch — weak fairness on `Tick`,
+`BeginProcess`, `RouteStepAny`, `AcceptTransaction`,
+`ExpireRunDeadline`, `RevokeLeaseAttemptAny` (the alarm firing each due
+job, with the Cron fallback as backstop). No fairness is assumed for
+daemon replies, agent progress, GitHub, or the AI classifier.
+
+Abstractions to read before citing: crypto is abstract
+correct/wrong/counter presentations; scaled thresholds/ticks as above;
+Dispatch is one receipt/run/execution/daemon/one step with
+`max_concurrent = 1`; inactive fields are canonicalized to zero
+(equivalent-state collapse only); rejected no-op attempts that change no
+state are omitted except where the code counts them (auth failures).
+
+### Results (recorded run, `TLC_WORKERS=8`)
+
+| Model | Result | States generated | Distinct states | Time |
+|---|---|---|---|---|
+| `Auth` | **pass** (13 invariants + 5 temporal properties) | 7,924,035 | 1,260,665 | 102 s |
+| `Dispatch` | **pass** (18 invariants + 4 temporal properties) | 7,627,843 | 1,181,438 | 96 s |
+
+Broken variants (checker flag flipped in cfg; TLC must fail — all do):
+
+| Variant | Removed check | Violated invariant |
+|---|---|---|
+| `AuthBrokenTotp` | TOTP replay (`counter > totp_last_counter`) | `TotpCounterAcceptedAtMostOnce` |
+| `AuthBrokenRecovery` | recovery single-use | `RecoveryCodeAcceptedAtMostOnce` |
+| `AuthBrokenSetup` | setup singleton (`accountExists` guard) | `SetupAtMostOnce` |
+| `AuthBrokenSession` | session validity (revoked/expired) | `RevokedExpiredSessionNeverAuthorizes` |
+| `AuthBrokenApiKey` | API-key validity + mutation gate | `ApiKeyNeverMutates` |
+| `DispatchBrokenGeneration` | generation fencing | `StaleGenerationNeverApplies` |
+| `DispatchBrokenIdempotency` | `idempotencyKey = executionId` | `AgentAtMostOncePerExecution` |
+| `DispatchBrokenAllowlist` | sender allowlist | `AllowlistDefaultDeny` |
+| `DispatchBrokenRouting` | routing-decision immutability | `RoutingImmutable` |
+| `DispatchBrokenReceipt` | receipt dedupe by delivery id | `ReceiptAtMostOnce` |
+| `DispatchBrokenPrompt` | prompt-after-watch gate | `PromptOnlyAfterWatch` |
+| `DispatchBrokenRevoked` | revoke fence (sent create frame delivered to revoked daemon) | `RevokedDaemonNeverReceivesCreate` |
+| `DispatchBrokenCompletion` | completion-token execution binding | `CompletionTokenBinding` |
+
+Property-by-property mapping to the threat model
+(`docs/security/threat-model.md` §6–§7) is in that document's tables.
+No L2 design/code findings: no counterexample against the real models
+was found. (Two model-encoding bugs were caught by TLC during
+development — a primed-boolean precedence slip and the dropped-receipt
+replay guard — both fixed in the model; neither reflects the code.)
+
+---
+
 ## L3 — ProVerif protocol models (`formal/proverif/`, F2)
 
 Dolev–Yao (network-attacker) models of the five security protocols.
