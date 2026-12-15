@@ -19,6 +19,7 @@ interface HubYamlOptions {
   includeReview?: boolean;
   triggerName?: string;
   on?: string;
+  filters?: Record<string, unknown>;
 }
 
 function hubYaml(options: HubYamlOptions = {}): string {
@@ -28,7 +29,7 @@ function hubYaml(options: HubYamlOptions = {}): string {
       name: options.triggerName ?? "fix",
       on: options.on ?? "github.issue_comment_created",
       max_runtime: "2h",
-      filters: { pattern: "@forge", from_users: ["me"] },
+      filters: options.filters ?? { pattern: "@forge", from_users: ["me"] },
       routing: {
         input: "device",
         label_prefix: "device:",
@@ -280,8 +281,8 @@ describe("processReceipt: happy path and drops", () => {
 
     const run = onlyRun(ctx);
     expect(run).toMatchObject({ trigger_name: "fix", status: "accepted", config_version: 1 });
-    // Plan §7: prompt is the invocation text after the mention.
-    expect(run.prompt).toBe("device=win fix the path");
+    // Prompt is the full raw comment, wake word included.
+    expect(run.prompt).toBe("@forge device=win fix the path");
     expect(JSON.parse(run.inputs) as Record<string, unknown>).toEqual({ device: "win" });
     const context = JSON.parse(run.context) as Record<string, unknown>;
     expect(context).toMatchObject({
@@ -330,6 +331,21 @@ describe("processReceipt: happy path and drops", () => {
     expect(commentBodies(ctx)).toEqual([]);
     expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([]);
     expect(ctx.fakes.classifier.inputs).toHaveLength(0);
+  });
+
+  it("keeps the whole comment as prompt, including text before a contains wake word and the signature", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx, hubYaml({ filters: { contains: "!ask", from_users: ["me"] } }));
+    seedBothDaemons(ctx, true);
+
+    const body = "背景：请看 README 和路由代码\n!ask device=win 帮我查一下\n\n-- 来自手机";
+    const receipt = await ingestAndProcess(ctx, "d-contains", "issue_comment", issueCommentPayload({ body }));
+    expect(receipt.status).toBe("processed");
+
+    const run = onlyRun(ctx);
+    expect(run.prompt).toBe(body);
+    expect(JSON.parse(run.inputs) as Record<string, unknown>).toEqual({ device: "win" });
+    expect(decisionFor(ctx, run.id)).toMatchObject({ environment: "win", daemon_slug: "win-box" });
   });
 
   it("drops hub_reply, no_project, and no_match receipts", async () => {

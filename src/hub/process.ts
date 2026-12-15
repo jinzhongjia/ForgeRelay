@@ -27,9 +27,10 @@ import { HUB_REPLY_MARKER, acknowledge, rejectionNotice, routingNotice, supersed
 // this call actually inserted. Calling processReceipt twice — or after
 // replayReceipt re-queues the pending work — converges to the same state.
 //
-// Deviation note (AGENTS.md rule 8): upstream keeps the full comment text as
-// invocation.prompt; plan §7 defines trigger_runs.prompt as the invocation
-// text after the mention, so that is what we store.
+// trigger_runs.prompt stores the full raw triggering comment (wake word,
+// prefix text and signature included), matching upstream. The invocation
+// parser still reads declared key=value inputs and the wake-word filter is
+// separate; only the stored/dispatched prompt keeps the entire message.
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30 * 60_000;
 const MAX_ATTEMPTS = 8;
@@ -124,15 +125,6 @@ function reviewKeyFor(
   const headSha = headShaFor(event.payload, classified);
   if (prNumber === null || headSha === null) return null;
   return `${event.repo}#${prNumber}@${headSha}#${trigger.name}`;
-}
-
-/** Invocation text after the mention (mirrors invocation.ts removeMention). */
-function promptAfterMention(message: string, mention: string | undefined): string {
-  const trimmed = message.trimStart();
-  if (mention === undefined || !trimmed.startsWith(mention)) return trimmed;
-  const boundary = trimmed.at(mention.length);
-  if (boundary !== undefined && !/\s/u.test(boundary)) return trimmed;
-  return trimmed.slice(mention.length).trimStart();
 }
 
 function buildContext(
@@ -471,7 +463,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       const reviewKey = reviewKeyFor(trigger, event, classified);
       const waitingForDaemonId = daemonIdForSlug(ctx, decision.daemonSlug);
       const contextJson = JSON.stringify(buildContext(event, classified));
-      const prompt = promptAfterMention(parserMessage, mention);
+      const prompt = classified.text;
 
       let supersededCount = 0;
       const inserted = ctx.sql.transaction((): boolean => {

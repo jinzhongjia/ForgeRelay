@@ -233,7 +233,7 @@ Ownership of tables and state transitions:
 | `onConnected(daemonId)`: dispatch wakeups with `waiting_for_daemon_id = daemonId`, oldest first, up to `max_concurrent` | T5 |
 
 Shared conventions:
-- `trigger_runs.context` JSON: `{ repo, number, title, url, actor, headSha, labels: string[], body, isPullRequest, contextText }`. `contextText` is the formatted issue/PR context (title, url, body, labels) given to the agent as `paseo.context`. `trigger_runs.prompt` = invocation text after the mention (`paseo.prompt`). `trigger_runs.inputs` JSON = parsed invocation inputs.
+- `trigger_runs.context` JSON: `{ repo, number, title, url, actor, headSha, labels: string[], body, isPullRequest, contextText }`. `contextText` is the formatted issue/PR context (title, url, body, labels) given to the agent as `paseo.context`. `trigger_runs.prompt` = full raw triggering comment, including the wake word, any text before it, and any signature (`paseo.prompt`). `trigger_runs.inputs` JSON = parsed invocation inputs (still parsed from the post-mention `key=value` headers).
 - `trigger_runs.deadline_at` = created_at + trigger maxRuntimeMs. `startup_deadline_at` = created_at + first step startupTimeoutMs (default 30 min if unset).
 - `step_runs.execution_id` = deterministic id: `executionIdFor(runId, configVersion, triggerName, stepRunId)` exported by T4 from `src/hub/ids.ts`, ported from `.reference/hub/src/daemons/lifecycle.ts` ~1805-1826 (SHA-256 → UUID-v5-style string, WebCrypto; make it async).
 - Template vars for steps (T5 renders at dispatch): `paseo.prompt`, `paseo.context` (= contextText), `event.repo|number|title|url|actor|head_sha`, `inputs.*`, `routing.environment`, `routing.daemon`.
