@@ -8,7 +8,8 @@ import { sessionCookieName } from "../../auth/sessions";
 import { base32Decode, totpCodeAt } from "../../auth/totp";
 import { handlePanel } from "../router";
 import { handlePanelApi, type PanelApiDeps } from "./router";
-import { handleFrame } from "../../daemons/session";
+import { handleFrame, recordDaemonFeatures, recordDaemonSessionProtocol } from "../../daemons/session";
+import { nextSent } from "../../../test/daemon-providers";
 import { responseCookieValue } from "./http";
 import { PANEL_CONTENT_SECURITY_POLICY } from "../security-headers";
 import type { PanelDeps, PanelServices } from "../services";
@@ -1814,5 +1815,150 @@ describe("panel API: run timeline anchors (S2)", () => {
     expect(rejectedDetail.run.dispatchedAt).toBeNull();
     expect(rejectedDetail.run.startedAt).toBeNull();
     expect(rejectedDetail.run.finishedAt).toBe(base + 3_000);
+  });
+});
+
+describe("panel API: daemon providers & agent validation (issue #1)", () => {
+  async function onlineProviderDaemon(ctx: TestContext, services: FakeServices): Promise<string> {
+    const daemonId = seedDaemon(ctx);
+    services.connectedIds.add(daemonId);
+    ctx.fakes.sockets.setConnected(daemonId, 1);
+    recordDaemonSessionProtocol(ctx, daemonId, "session-v1");
+    recordDaemonFeatures(ctx, daemonId, { hubAgentRpc: true, agentRequestReceipts: true, providersSnapshot: true });
+    return daemonId;
+  }
+
+  async function answer(
+    ctx: TestContext,
+    daemonId: string,
+    requestType: string,
+    responseType: string,
+    payload: Record<string, unknown>,
+    after = 0,
+  ): Promise<Record<string, unknown>> {
+    const request = await nextSent(ctx, daemonId, requestType, after);
+    await handleFrame(
+      ctx,
+      daemonId,
+      1,
+      JSON.stringify({ type: "session", message: { type: responseType, payload: { requestId: request["requestId"], ...payload } } }),
+    );
+    return request;
+  }
+
+  it("lists providers for a device+cwd and degrades to available:false when unsupported", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    await ensureAuth(ctx, deps);
+
+    expect((await api(get("/panel/api/devices/nope/providers"), deps)).status).toBe(404);
+
+    const daemonId = await onlineProviderDaemon(ctx, services);
+    const bad = await api(get(`/panel/api/devices/${daemonId}/providers?cwd=${encodeURIComponent("/a\nb")}`), deps);
+    expect(bad.status).toBe(400);
+
+    const pending = api(get(`/panel/api/devices/${daemonId}/providers?cwd=${encodeURIComponent("/src/repo")}`), deps);
+    const request = await answer(ctx, daemonId, "get_providers_snapshot_request", "get_providers_snapshot_response", {
+      entries: [
+        {
+          provider: "claude",
+          status: "ready",
+          models: [{ id: "sonnet", label: "Sonnet", metadata: { token: "secret-canary" } }],
+          modes: [{ id: "bypassPermissions", label: "Bypass" }],
+        },
+      ],
+      generatedAt: "2026-12-15T00:00:00Z",
+    });
+    expect(request["cwd"]).toBe("/src/repo");
+    const response = await pending;
+    expect(response.status).toBe(200);
+    const body = await jsonBody(response);
+    expect(body.available).toBe(true);
+    expect(body.entries[0].models[0].id).toBe("sonnet");
+    expect(JSON.stringify(body)).not.toContain("secret-canary");
+    expect(JSON.stringify(body)).not.toContain("verifier-1");
+
+    recordDaemonFeatures(ctx, daemonId, { hubAgentRpc: true, agentRequestReceipts: true, providersSnapshot: false });
+    const unsupported = await api(get(`/panel/api/devices/${daemonId}/providers`), deps);
+    expect(await jsonBody(unsupported)).toEqual({ available: false, reason: "unsupported", entries: [], generatedAt: null });
+  });
+
+  it("refresh is a CSRF-gated, audited mutation that returns the fresh snapshot", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    await ensureAuth(ctx, deps);
+    const daemonId = await onlineProviderDaemon(ctx, services);
+
+    const noCsrf = await api(
+      postRaw(`/panel/api/devices/${daemonId}/providers/refresh`, "{}", { "content-type": "application/json" }),
+      deps,
+    );
+    expect(noCsrf.status).toBe(403);
+    expect(ctx.fakes.sockets.framesFor(daemonId)).toEqual([]);
+
+    const pending = api(postJson(`/panel/api/devices/${daemonId}/providers/refresh`, { cwd: "/src/repo" }), deps);
+    await answer(ctx, daemonId, "refresh_providers_snapshot_request", "refresh_providers_snapshot_response", {
+      acknowledged: true,
+    });
+    await answer(ctx, daemonId, "get_providers_snapshot_request", "get_providers_snapshot_response", {
+      entries: [],
+      generatedAt: "now",
+    });
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await jsonBody(response)).toEqual({ available: true, reason: null, entries: [], generatedAt: "now" });
+    const row = auditRows(ctx).find((entry) => entry.action === "daemon.providers.refresh");
+    expect(row?.target).toBe(daemonId);
+    expect(JSON.parse(row?.detail ?? "{}")).toEqual({ slug: "linux-box", ok: true });
+  });
+
+  it("save is rejected with field-level errors when the daemon rejects the model", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    await ensureAuth(ctx, deps);
+    const daemonId = await onlineProviderDaemon(ctx, services);
+
+    const pending = api(postJson("/panel/api/configs/save", { yaml: yamlWithPrompt("p"), baseVersion: null }), deps);
+    await answer(ctx, daemonId, "hub.execution.agent.validate.request", "hub.execution.agent.validate.response", {
+      valid: false,
+      issues: [{ path: ["modeId"], message: "Mode 'bypassPermissions' is not available" }],
+      error: null,
+    });
+    const response = await pending;
+    expect(response.status).toBe(400);
+    const body = await jsonBody(response);
+    expect(body.error.code).toBe("validation_failed");
+    expect(body.error.details.errors[0].path).toEqual(["triggers", 0, "steps", 0, "agent", "mode"]);
+    expect(listProjects(ctx.sql)).toHaveLength(0);
+
+    const sentSoFar = ctx.fakes.sockets.framesFor(daemonId).length;
+    const validating = api(postJson("/panel/api/configs/validate", { yaml: yamlWithPrompt("p") }), deps);
+    await answer(
+      ctx,
+      daemonId,
+      "hub.execution.agent.validate.request",
+      "hub.execution.agent.validate.response",
+      { valid: true, issues: [], error: null },
+      sentSoFar,
+    );
+    expect(await jsonBody(await validating)).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it("save still succeeds with a warning when the daemon is offline", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    await ensureAuth(ctx, deps);
+    seedDaemon(ctx);
+
+    const response = await api(postJson("/panel/api/configs/save", { yaml: yamlWithPrompt("p"), baseVersion: null }), deps);
+    expect(response.status).toBe(200);
+    const body = await jsonBody(response);
+    expect(body.ok).toBe(true);
+    expect(body.warnings.some((w: { path: unknown[]; message: string }) => w.message.includes("is offline"))).toBe(true);
+    expect(listProjects(ctx.sql)).toHaveLength(1);
   });
 });
