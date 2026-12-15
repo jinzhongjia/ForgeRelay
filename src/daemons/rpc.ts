@@ -18,6 +18,12 @@ import {
   isTerminalExecutionStatus,
   type ExecutionRecord,
 } from "../executions/lifecycle";
+import {
+  ARCHIVE_RPC_KIND,
+  ARCHIVE_RPC_TIMEOUT_MS,
+  processWorkspaceArchives,
+  recordArchiveResponse,
+} from "../executions/archive";
 
 // Persisted daemon RPCs (design §9 I8, plan §5). A pending_rpc row is
 // written BEFORE the frame is sent; the response is matched later from the
@@ -790,6 +796,39 @@ export function sendWorkspaceTitle(ctx: HubContext, execution: ExecutionRecord):
   );
 }
 
+/**
+ * Daemon control `archive_workspace_request` (upstream DaemonAgents.control
+ * "archive"). Persisted like every other RPC; the answer is applied by
+ * resolveRpc → recordArchiveResponse.
+ */
+export function sendArchiveWorkspaceRequest(
+  ctx: HubContext,
+  daemonId: string,
+  workspaceId: string,
+  executionId: string,
+): string | null {
+  return sendRpc(
+    ctx,
+    daemonId,
+    ARCHIVE_RPC_KIND,
+    { type: "archive_workspace_request", workspaceId },
+    executionId,
+    ARCHIVE_RPC_TIMEOUT_MS,
+  );
+}
+
+/** Send every owed + due workspace archive (optionally for one daemon). */
+export function runWorkspaceArchives(ctx: HubContext, daemonId?: string): void {
+  try {
+    processWorkspaceArchives(ctx, sendArchiveWorkspaceRequest, daemonId);
+  } catch (error) {
+    ctx.log("warn", "execution.archive_sweep_failed", {
+      ...(daemonId !== undefined ? { daemonId } : {}),
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 function markExecutionRunning(ctx: HubContext, execution: ExecutionRecord): void {
   if (execution.status !== "spawning" && execution.status !== "pending") return;
   const now = ctx.now();
@@ -836,6 +875,18 @@ async function handleCreateFailure(
 }
 
 /**
+ * RPC kinds whose reply is only a suggestion/validation answer for a
+ * waiting in-memory caller: no execution side effects, response body not
+ * stored.
+ */
+export const EPHEMERAL_RPC_KINDS: ReadonlySet<string> = new Set([
+  "project_list",
+  "providers_snapshot",
+  "providers_refresh",
+  "agent_validate",
+]);
+
+/**
  * Resolve a daemon RPC response against pending_rpcs and advance the
  * execution state machine. Returns true when a pending row was matched and
  * answered. Stale-generation / non-'sent' rows are ignored (design I8).
@@ -876,9 +927,13 @@ export async function resolveRpc(
   if (daemon !== undefined && pending.generation !== daemon.generation) return false;
   if (pending.status !== "sent") return false;
 
+  // Catalog/validation replies are consumed in memory by their waiting
+  // caller (projects.ts / providers.ts); only the bookkeeping is persisted,
+  // never the daemon-supplied body.
+  const ephemeral = EPHEMERAL_RPC_KINDS.has(pending.kind);
   const updated = ctx.sql.run(
     "UPDATE pending_rpcs SET status = 'answered', response = ? WHERE request_id = ? AND status = 'sent'",
-    JSON.stringify(payload),
+    ephemeral ? null : JSON.stringify(payload),
     requestId,
   );
   if (updated.changes === 0) return false;
@@ -1071,10 +1126,27 @@ export async function resolveRpc(
     return true;
   }
 
+  if (pending.kind === ARCHIVE_RPC_KIND) {
+    if (pending.executionId === null) return true;
+    // An older daemon answers an unknown request with rpc_error; treat
+    // every rejection as final (warning only, the run is unaffected).
+    const rejected =
+      isRpcError || genericError !== null || acceptedFalse || payload["success"] === false;
+    recordArchiveResponse(
+      ctx,
+      pending.executionId,
+      rejected
+        ? { ok: false, error: genericError ?? (isRpcError ? "rpc_error" : "daemon request rejected") }
+        : { ok: true },
+      daemonId,
+    );
+    return true;
+  }
+
   // Optional daemon project catalog: the waiting caller consumes the
   // response from session.handleFrame; the persisted row is only the
   // generation/reply bookkeeping and has no execution side effects.
-  if (pending.kind === "project_list") return true;
+  if (ephemeral) return true;
 
   if (pending.kind === "send_agent_message") {
     if (pending.executionId !== null) {

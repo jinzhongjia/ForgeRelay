@@ -1,12 +1,14 @@
 import type { HubContext } from "../hub/context";
 import { getDaemonRow, rowToDaemon, type DaemonRecord } from "./enrollment";
-import { resolveRpc } from "./rpc";
+import { resolveRpc, runWorkspaceArchives } from "./rpc";
 import { resolveProjectListResponse } from "./projects";
+import { resolveProviderReply } from "./providers";
 import {
   handleAgentStream,
   handleAgentUpdate,
   listLiveExecutionsByAgentId,
 } from "../executions/lifecycle";
+import { markArchiveDueOnIdle } from "../executions/archive";
 
 // WebSocket session semantics (plan §5) ported from upstream
 // `.reference/hub/src/daemons/registry.ts`:
@@ -377,6 +379,12 @@ export async function handleFrame(
         status,
       });
     }
+    // Workspace auto-archive: an agent that reported completion via MCP is
+    // done with its turn once it goes idle — archive without waiting out
+    // the grace period (upstream acknowledgeAgentExecutionHubAction).
+    if (status === "idle" && markArchiveDueOnIdle(ctx, daemonId, agentId)) {
+      runWorkspaceArchives(ctx, daemonId);
+    }
     return;
   }
 
@@ -395,6 +403,7 @@ export async function handleFrame(
   // RPC responses ------------------------------------------------------------
   if (typeof payload["requestId"] === "string") {
     resolveProjectListResponse(daemonId, generation, messageType, payload);
+    resolveProviderReply(ctx, daemonId, generation, messageType, payload);
     await resolveRpc(ctx, daemonId, generation, payload, messageType);
     return;
   }

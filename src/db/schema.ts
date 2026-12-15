@@ -38,7 +38,12 @@ import type { Sql } from "./sql";
 // actually used: [{path, contentHash, version}]). Upstream stores partials
 // in the repo; ForgeRelay stores them in the hub (design deviation) and
 // reads them live at dispatch.
-// Schema v10 (additive): inbound webhook triggers (`webhook.received`) —
+// Schema v10 (additive): workspace auto-archive bookkeeping on executions —
+// archive_state (NULL = not applicable | 'pending' | 'sent' | 'done' |
+// 'failed' | 'skipped'), archive_due_at (epoch ms; earliest time the
+// archive_workspace_request may be sent) and archive_attempts (sends so
+// far). Persisted so DO eviction / daemon reconnect never archives twice.
+// Schema v11 (additive): inbound webhook triggers (`webhook.received`) —
 // trigger_webhooks (one endpoint per project+trigger: random endpoint id,
 // HMAC(pepper, secret) verifier ONLY, enabled flag, per-endpoint
 // fixed-window rate-limit counters) and webhook_requests (the
@@ -257,7 +262,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -521,13 +526,33 @@ function migrateV9(sql: Sql): void {
 }
 
 /**
- * v10 migration (additive only, idempotent): inbound webhook endpoints and
+ * v10 migration (additive only, idempotent): per-execution workspace
+ * auto-archive state (see src/executions/archive.ts).
+ */
+function migrateV10(sql: Sql): void {
+  const columns = columnNames(sql, "executions");
+  if (!columns.has("archive_state")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_state TEXT");
+  }
+  if (!columns.has("archive_due_at")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_due_at INTEGER");
+  }
+  if (!columns.has("archive_attempts")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_attempts INTEGER NOT NULL DEFAULT 0");
+  }
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_executions_archive_state ON executions(archive_state, archive_due_at);",
+  );
+}
+
+/**
+ * v11 migration (additive only, idempotent): inbound webhook endpoints and
  * the Idempotency-Key ledger (see header). `secret_hash` is
  * HMAC-SHA256(pepper, secret) hex — a verifier, never the secret.
  * `request_hash` is SHA-256 of the raw body, used to reject an
  * Idempotency-Key reused with a different body (409).
  */
-function migrateV10(sql: Sql): void {
+function migrateV11(sql: Sql): void {
   sql.script(
     "CREATE TABLE IF NOT EXISTS trigger_webhooks (" +
       "endpoint_id TEXT PRIMARY KEY, " +
@@ -565,6 +590,7 @@ export function migrate(sql: Sql): void {
   migrateV8(sql);
   migrateV9(sql);
   migrateV10(sql);
+  migrateV11(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

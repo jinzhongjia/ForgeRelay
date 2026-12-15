@@ -105,6 +105,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "launch_intent", "completion_token_hash", "startup_deadline_at",
       "idle_deadline_at", "hard_deadline_at", "summary", "error", "created_at", "updated_at",
       "agent_session_id", "prompt_partials",
+      "archive_state", "archive_due_at", "archive_attempts",
     ],
     api: [
       "id", "daemon_id", "status", "agent_id", "workspace_id", "startup_deadline_at",
@@ -249,7 +250,7 @@ const EXPECTED: Record<string, TableSpec> = {
     api: ["client_name", "scopes", "client_ip", "created_at", "expires_at"],
     debug: [],
   },
-  // v10 inbound webhook endpoints: GET /panel/api/webhooks exposes the
+  // v11 inbound webhook endpoints: GET /panel/api/webhooks exposes the
   // endpoint id, project/trigger association, enabled flag, last use and
   // timestamps. secret_hash and the per-endpoint rate window counters are
   // never returned or debug-exported (the table is a DEBUG_NEVER_TABLES).
@@ -521,7 +522,7 @@ async function seedCanaries(ctx: TestContext): Promise<{
   ins(ctx, "delivery_checks", { delivery_guid: C("delivery_checks", "delivery_guid"), checked_at: N("delivery_checks", "checked_at") });
   ins(ctx, "audit_log", { at: N("audit_log", "at"), actor: C("audit_log", "actor"), action: C("audit_log", "action"), target: C("audit_log", "target"), detail: JSON.stringify({ x: C("audit_log", "detail") }) });
 
-  // v10 inbound webhooks: public view fields are classified api; the
+  // v11 inbound webhooks: public view fields are classified api; the
   // secret verifier / rate windows stay hidden and the ledger is internal.
   ins(ctx, "trigger_webhooks", {
     endpoint_id: C("trigger_webhooks", "endpoint_id"),
@@ -589,6 +590,7 @@ describe("L4 data exposure: behavioural sweep", () => {
       "/panel/api/overview",
       "/panel/api/devices",
       `/panel/api/devices/${ids.daemonId}/queue`,
+      `/panel/api/devices/${ids.daemonId}/providers`,
       "/panel/api/runs",
       `/panel/api/runs/${ids.runId}`,
       "/panel/api/github",

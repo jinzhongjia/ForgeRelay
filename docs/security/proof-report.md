@@ -26,7 +26,7 @@ scripts/formal/tlc.sh          # L2，需要 tools/tla/tla2tools.jar（v1.8.0，
 | L1 威胁模型 | 文档 | 资产、9 条信任边界、C1–C8、T1–T7、S1–S28、L1–L12 | — | 完成 | — |
 | L2 状态机 | TLA+ tools v1.8.0（TLC），jar SHA-256 `23fd7a…091d`（官方发布值） | `Auth.tla`、`Dispatch.tla`、`InboundWebhook.tla` | Auth：生成 7,924,035 个状态 / 1,260,665 个不同状态；Dispatch：7,627,843 / 1,181,438；InboundWebhook：32,779 / 7,020 | 全部不变量和时序性质成立 | 19 个改坏版本，每个都被 TLC 找到反例：TOTP 重放、恢复码重用、二次设置、吊销/过期会话仍可用、API key 执行修改、旧代际消息、随机幂等键、白名单关闭、路由被覆盖、回执去重关闭、监听前发送 prompt、向已吊销设备派发、他人完成 token；Inbound Webhook 的鉴权跳过、禁用端点仍接受、轮换后旧 secret 仍接受、超出限流、幂等键重复建 run、幂等键复用不同 body |
 | L3 协议 | ProVerif 2.05（opam，OCaml 5.2.0） | GitHub webhook、inbound webhook 触发器、daemon 认证、完成 token、登录（密码→MFA→会话）、API key | 12 个模型，34 条查询，不限会话数（登录重放场景为有界顺序模型） | 所有针对真实设计的查询为 true | 每个模型都有改坏或泄露版本，被针对的查询必须为 false，由脚本断言；其中包括已修复的历史漏洞"把校验值直接当凭证"，以及 inbound webhook 的"把存储校验值当 Bearer secret 接受"；ProVerif 均给出了攻击路径 |
-| L4 真实代码穷举 | vitest | 面板 API 路由、数据库 schema、全部端点和派发流程 | 鉴权判定表 18,000 格（从路由代码中解析出 60 条路由 × 12 种身份 × 25 种方法与 CSRF 组合）；34 张表逐列分类；金丝雀值覆盖全部秘密字段，含 webhook secret 的创建/轮换一次性显示、日志、审计、调试导出 | 全部一致，无泄露 | 人工注入 4 个漏洞（关闭 CSRF、导出 `credential_verifier`、API key 越权、去掉 TOTP 防重放），每个都导致测试失败 |
+| L4 真实代码穷举 | vitest | 面板 API 路由、数据库 schema、全部端点和派发流程 | 鉴权判定表 18,600 格（从路由代码中解析出 62 条路由 × 12 种身份 × 25 种方法与 CSRF 组合）；34 张表逐列分类；金丝雀值覆盖全部秘密字段，含 webhook secret 的创建/轮换一次性显示、日志、审计、调试导出 | 全部一致，无泄露 | 人工注入 4 个漏洞（关闭 CSRF、导出 `credential_verifier`、API key 越权、去掉 TOTP 防重放），每个都导致测试失败 |
 | L5 模型对应测试 | fast-check 4.11.0 | 在真实实现上随机执行操作序列，检查与 L2 相同的不变量 | 认证：种子 20261215，1,000 组，每组最多 28 步；派发：种子 20261216，1,000 组，每组最多 16 步，包含 DO 驱逐、重连、旧代际消息、乱序响应；inbound webhook：种子 20261217，100 组，每组最多 16 步，含创建/轮换/启用禁用/删除/错误与旧 secret/幂等键重放与冲突 | 全部通过 | 同上，人工注入的 TOTP 重放漏洞被检出 |
 
 ## 4. 性质与证据
@@ -54,6 +54,7 @@ scripts/formal/tlc.sh          # L2，需要 tools/tla/tla2tools.jar（v1.8.0，
 | S26 | daemon 配对和凭证认证 | L3 `daemon.pv`（含攻击者同时掌握传输记录和数据库校验值的情形） |
 | S27 | 已受理的运行固定使用受理时的配置版本 | L4；L5 |
 | S28 | 所有公开入口都有大小或速率上限 | L4；L5（重试上限） |
+| S29 | daemon 的 provider 快照和 agent 校验回复视为不可信输入：只接受同一 requestId、daemon、连接代次和响应类型的回复；输出只含白名单字段且有数量和长度上限；daemon 只能把错误指到该步骤 agent 的字段上；只有明确的 `valid: false` 才会阻止保存，离线、超时和出错只产生警告；daemon 回传的报错、描述和校验消息在显示前对常见凭证格式脱敏（issue #1） | L4 `provider-catalog.test.ts`（fast-check 性质 P1–P5）；L4 鉴权判定表和金丝雀扫描覆盖新路由 |
 | L1–L4、L6–L8、L11 | 运行、执行最终结束；租约最终删除；回执最终处理；认证凭据最终过期；锁定最终解除 | L2 时序性质（弱公平性只加在时间和 Alarm 动作上） |
 | L5、L9、L10、L12 | 不丢事件；并发上限与先进先出；工作固定输入；关键路径可达 | L5；e2e；L2 可达状态数大于 0 |
 

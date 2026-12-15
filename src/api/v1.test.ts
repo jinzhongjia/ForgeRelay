@@ -10,6 +10,7 @@ import { handlePanelApi, type PanelApiDeps } from "../panel/api/router";
 import { makeStubServices } from "../../test/auth-panel";
 import type { PanelDeps } from "../panel/services";
 import { handleV1Request } from "./v1";
+import { nextSent, reply, seedProviderDaemon } from "../../test/daemon-providers";
 import { promptPartialByteLength } from "../config/partials";
 
 // Agent config API (spec §4 + §5): Bearer-only auth (cookies ignored),
@@ -365,6 +366,32 @@ describe("v1 config API", () => {
     const invalidBody = (await invalid.json()) as { errors: unknown[]; warnings: unknown[] };
     expect(invalidBody.errors.length).toBeGreaterThan(0);
     expect(Array.isArray(invalidBody.warnings)).toBe(true);
+  });
+
+  it("save and validate are gated by daemon agent validation (422 with field path)", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const token = await mint(ctx, accountId, ["config:read", "config:write"]);
+    const { daemonId, generation } = await seedProviderDaemon(ctx, { slug: "linux-box" });
+
+    const pending = handleV1Request(
+      ctx,
+      v1Request("/api/v1/configs", { token: token.key, method: "POST", body: { yaml: VALID_YAML, baseVersion: null } }),
+    );
+    const request = await nextSent(ctx, daemonId, "hub.execution.agent.validate.request");
+    expect(request).toMatchObject({ cwd: "/src/repo", provider: "claude", modeId: "acceptEdits" });
+    await reply(ctx, daemonId, generation, "hub.execution.agent.validate.response", {
+      requestId: request["requestId"],
+      valid: false,
+      issues: [{ path: ["provider"], message: "Provider 'claude' is unavailable" }],
+      error: null,
+    });
+    const save = await pending;
+    expect(save.status).toBe(422);
+    const body = (await save.json()) as { error: string; errors: Array<{ path: unknown[] }> };
+    expect(body.error).toBe("validation_failed");
+    expect(body.errors[0]!.path).toEqual(["triggers", 0, "steps", 0, "agent", "provider"]);
+    expect(ctx.sql.one("SELECT id FROM projects")).toBeUndefined();
   });
 
   it("devices list exposes only slug/name/connected/status/lastSeenAt; slug projects resolve (404 unknown)", async () => {

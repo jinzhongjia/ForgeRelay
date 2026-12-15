@@ -86,7 +86,7 @@ const GENERATED_CONFIG_JSON_SCHEMA: Record<string, unknown> = {
  * The ForgeRelay YAML schema reference, shared verbatim with external
  * agents via GET /api/v1/reference (`schemaReference`). Keep it in sync
  * with src/config/schema.ts — every step field the compiler accepts
- * (including `continuation`, `title` and `background`) is documented.
+ * (including `continuation`, `title`, `background` and `auto_archive`) is documented.
  */
 export const CONFIG_SCHEMA_REFERENCE = [
   "ForgeRelay YAML schema (all objects are strict; unknown keys are errors):",
@@ -130,6 +130,7 @@ export const CONFIG_SCHEMA_REFERENCE = [
   "  - include: partials are stored in the hub (a global library shared by all projects), not in the repository; edits take effect immediately for every project at the next dispatch. Include paths are relative (e.g. \"partials/x.md\"), max 512 chars, no absolute paths or `.`/`..` segments. Only include paths that already exist (listed in the request context / GET /api/v1/reference `partials` field) — a config referencing a missing partial fails validation. Partial content may use only the static template variables minus routing.* (no ${{ inputs.* }}, no ${{ routing.* }}); partials are rendered at dispatch exactly like text blocks.",
   "- env: optional object of string values; never include secrets/tokens; keys GH_TOKEN, GITHUB_TOKEN, GIT_CONFIG_* are reserved when github is set",
   "- background: optional boolean; true hides the dispatched workspace/agent in the Paseo UI while it still runs",
+  "- auto_archive: optional boolean (default false when omitted); true archives the Paseo workspace after the execution finishes (succeeded or failed). With continuation, the workspace is archived only after the last active turn of the session ends, and a later turn restores it automatically.",
   "- github: optional { permissions: { <permission>: \"read\"|\"write\"|\"admin\" } }",
   "  - permission names are GitHub App permissions such as contents, issues, pull_requests, actions, checks, deployments, discussions, packages, pages, statuses, workflows, metadata, environments, secrets, security_events, vulnerability_alerts",
   "  - default when omitted is contents: read. Use issues: write and/or pull_requests: write only when the agent needs to modify issues/PRs.",

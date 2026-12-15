@@ -16,9 +16,11 @@ import {
   completeWatchFetch,
   continueWatch,
   resubscribeLiveExecutions,
+  runWorkspaceArchives,
   sendCreateAgentRequest,
 } from "./rpc";
 import { createLease, nextLeaseTimerAt, runLeaseRevocations } from "../executions/leases";
+import { nextArchiveTimerAt } from "../executions/archive";
 import { deriveCompletionToken, hashCompletionToken } from "../executions/completion";
 import {
   compatibilityFingerprint,
@@ -583,6 +585,11 @@ export async function tryDispatchRun(
     // Upstream step `background` (default false): only hide the agent in
     // the Paseo UI when the authored step opts in.
     background: step.background === true,
+    // Step `auto_archive` (default false): archive the workspace after the
+    // execution is terminal (src/executions/archive.ts). Deliberately not in
+    // the continuation fingerprint — an archived session workspace is
+    // restored on the next turn (workspace.recovery.*).
+    autoArchive: step.autoArchive === true,
     ...(continuationKey !== null ? { continuationKey } : {}),
     ...(step.github !== undefined ? { temporaryCredentials: true } : {}),
     idleTimeoutMs: step.idleTimeoutMs,
@@ -993,6 +1000,10 @@ export async function dispatchWaitingRuns(
 
   await resendSpawningExecutions(ctx, daemonId);
 
+  // Workspace auto-archive: owed archives that were lost on the previous
+  // connection or waited for this daemon to come back (idempotent).
+  runWorkspaceArchives(ctx, daemonId);
+
   const waiting = ctx.sql.all<{ run_id: string }>(
     "SELECT w.run_id AS run_id FROM wakeups w JOIN trigger_runs r ON r.id = w.run_id " +
       "WHERE w.waiting_for_daemon_id = ? ORDER BY r.created_at ASC, w.available_at ASC, w.run_id ASC",
@@ -1134,6 +1145,10 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
 
   // Token lease revocation retries.
   await runLeaseRevocations(ctx);
+
+  // Workspace auto-archive: due archives (agent idle grace elapsed, run
+  // just ended by a deadline) and retries of timed-out/lost requests.
+  runWorkspaceArchives(ctx);
 }
 
 function nextTimerAtImpl(ctx: HubContext): number | null {
@@ -1152,6 +1167,8 @@ function nextTimerAtImpl(ctx: HubContext): number | null {
   if (wakeup?.earliest !== null && wakeup?.earliest !== undefined) candidates.push(wakeup.earliest);
   const lease = nextLeaseTimerAt(ctx);
   if (lease !== null) candidates.push(lease);
+  const archive = nextArchiveTimerAt(ctx);
+  if (archive !== null) candidates.push(archive);
   if (candidates.length === 0) return null;
   return Math.min(...candidates);
 }

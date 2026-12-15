@@ -1,8 +1,9 @@
 import type { JSX } from "solid-js";
-import { createEffect, createResource, createSignal, For, Index, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, Index, onCleanup, Show } from "solid-js";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "../ui";
 import { api } from "../api/client";
 import type { DeviceProject } from "../../../src/panel/api/types";
+import { AgentFields, type ProviderCatalogState } from "./AgentFields";
 import {
   ensureRecord,
   isRecord,
@@ -63,6 +64,9 @@ const AUTHOR_ASSOCIATIONS = [
   "MANNEQUIN",
   "NONE",
 ] as const;
+
+/** Wait for the author to stop typing a cwd before asking the daemon. */
+export const PROVIDER_FETCH_DEBOUNCE_MS = 400;
 
 export interface ConfigGuiFormProps {
   doc: JsonRecord;
@@ -198,6 +202,9 @@ function TriggerCard(props: {
   triggerIndex: number;
   environmentNames: string[];
   onChange: ConfigGuiFormProps["onChange"];
+  /** Provider catalog for a literal environment name (undefined: no daemon catalog). */
+  providersFor: (environmentName: string) => ProviderCatalogState | undefined;
+  refreshProviders: (environmentName: string) => void;
 }): JSX.Element {
   const trigger = () => props.trigger;
   const filters = () => readRecord(trigger(), "filters");
@@ -573,6 +580,10 @@ function TriggerCard(props: {
                   idle_timeout: "10m",
                   agent: { provider: "claude" },
                   prompt: [{ text: "${{ paseo.prompt }}" }],
+                  // New steps opt into workspace auto-archive explicitly.
+                  // Existing configs that omit the field keep compiling to
+                  // false (backward compatible; see src/config/schema.ts).
+                  auto_archive: true,
                 });
                 target.steps = targetSteps;
               });
@@ -686,69 +697,17 @@ function TriggerCard(props: {
                     }}
                   />
                 </Field>
-                <fieldset class="config-fieldset">
-                  <legend>Agent</legend>
-                  <div class="field-row">
-                    <Field label="Provider" id={`gui-step-${props.triggerIndex}-${si()}-provider`} required>
-                      <Input
-                        id={`gui-step-${props.triggerIndex}-${si()}-provider`}
-                        value={readString(agent(), "provider")}
-                        placeholder="claude"
-                        onInput={(event) => {
-                          const value = event.currentTarget.value;
-                          mutateStep(si(), (target) => {
-                            const targetAgent = ensureRecord(target, "agent");
-                            setRequiredString(targetAgent, "provider", value);
-                          });
-                        }}
-                      />
-                    </Field>
-                    <Field label="模型（可选）" id={`gui-step-${props.triggerIndex}-${si()}-model`}>
-                      <Input
-                        id={`gui-step-${props.triggerIndex}-${si()}-model`}
-                        value={readString(agent(), "model")}
-                        placeholder="sonnet"
-                        onInput={(event) => {
-                          const value = event.currentTarget.value;
-                          mutateStep(si(), (target) => {
-                            const targetAgent = ensureRecord(target, "agent");
-                            setOptionalString(targetAgent, "model", value);
-                          });
-                        }}
-                      />
-                    </Field>
-                    <Field label="模式（可选）" id={`gui-step-${props.triggerIndex}-${si()}-mode`}>
-                      <Input
-                        id={`gui-step-${props.triggerIndex}-${si()}-mode`}
-                        value={readString(agent(), "mode")}
-                        placeholder="bypassPermissions"
-                        onInput={(event) => {
-                          const value = event.currentTarget.value;
-                          mutateStep(si(), (target) => {
-                            const targetAgent = ensureRecord(target, "agent");
-                            setOptionalString(targetAgent, "mode", value);
-                          });
-                        }}
-                      />
-                    </Field>
-                    <Field
-                      label="Thinking option（可选）"
-                      id={`gui-step-${props.triggerIndex}-${si()}-thinking`}
-                    >
-                      <Input
-                        id={`gui-step-${props.triggerIndex}-${si()}-thinking`}
-                        value={readString(agent(), "thinkingOptionId")}
-                        onInput={(event) => {
-                          const value = event.currentTarget.value;
-                          mutateStep(si(), (target) => {
-                            const targetAgent = ensureRecord(target, "agent");
-                            setOptionalString(targetAgent, "thinkingOptionId", value);
-                          });
-                        }}
-                      />
-                    </Field>
-                  </div>
-                </fieldset>
+                <AgentFields
+                  idPrefix={`gui-step-${props.triggerIndex}-${si()}`}
+                  agent={agent()}
+                  catalog={props.providersFor(envValue())}
+                  onAgentChange={(fn) =>
+                    mutateStep(si(), (target) => {
+                      fn(ensureRecord(target, "agent"));
+                    })
+                  }
+                  onRefresh={() => props.refreshProviders(envValue())}
+                />
 
                 <div class="stack">
                   <div class="section-head">
@@ -838,6 +797,15 @@ function TriggerCard(props: {
                   checked={readBoolean(step(), "background")}
                   onChange={(checked) =>
                     mutateStep(si(), (target) => setOptionalBoolean(target, "background", checked))
+                  }
+                />
+
+                <Checkbox
+                  id={`gui-step-${props.triggerIndex}-${si()}-auto-archive`}
+                  label="执行结束后自动归档 workspace（auto_archive）"
+                  checked={readBoolean(step(), "auto_archive")}
+                  onChange={(checked) =>
+                    mutateStep(si(), (target) => setOptionalBoolean(target, "auto_archive", checked))
                   }
                 />
 
@@ -1042,6 +1010,78 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
         });
     }
   });
+
+  // Provider catalogs, keyed by daemon slug + cwd. Fetched (debounced so
+  // typing a cwd does not fan out requests) once a literal environment
+  // names a known device; a failure only means "no pickers" — the free-text
+  // fields keep working and the page never waits on a daemon.
+  const [catalogs, setCatalogs] = createSignal<Record<string, ProviderCatalogState>>({});
+  const catalogKey = (slug: string, cwd: string) => `${slug}\u0000${cwd}`;
+  const catalogTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  onCleanup(() => {
+    for (const timer of catalogTimers.values()) clearTimeout(timer);
+    catalogTimers.clear();
+  });
+
+  const environmentByName = (name: string): JsonRecord | undefined =>
+    environments().find((env) => readString(env, "name") === name);
+
+  const deviceForSlug = (slug: string) => devices().find((candidate) => candidate.slug === slug);
+
+  const loadCatalog = (slug: string, cwd: string, refresh: boolean) => {
+    const device = deviceForSlug(slug);
+    if (device === undefined) return;
+    const key = catalogKey(slug, cwd);
+    setCatalogs((previous) => ({ ...previous, [key]: { status: "loading" } }));
+    const request = refresh
+      ? api.refreshDeviceProviders(device.id, cwd)
+      : api.deviceProviders(device.id, cwd);
+    void request
+      .then((response) => setCatalogs((previous) => ({ ...previous, [key]: { status: "loaded", response } })))
+      .catch(() => setCatalogs((previous) => ({ ...previous, [key]: { status: "failed" } })));
+  };
+
+  createEffect(() => {
+    const wanted = new Set<string>();
+    for (const env of environments()) {
+      const slug = readString(env, "daemon");
+      const cwd = readString(env, "cwd");
+      if (slug === "" || deviceForSlug(slug) === undefined) continue;
+      wanted.add(catalogKey(slug, cwd));
+    }
+    for (const [key, timer] of catalogTimers) {
+      if (!wanted.has(key)) {
+        clearTimeout(timer);
+        catalogTimers.delete(key);
+      }
+    }
+    const known = catalogs();
+    for (const key of wanted) {
+      if (known[key] !== undefined || catalogTimers.has(key)) continue;
+      const [slug, cwd] = key.split("\u0000") as [string, string];
+      catalogTimers.set(
+        key,
+        setTimeout(() => {
+          catalogTimers.delete(key);
+          loadCatalog(slug, cwd, false);
+        }, PROVIDER_FETCH_DEBOUNCE_MS),
+      );
+    }
+  });
+
+  const providersFor = (environmentName: string): ProviderCatalogState | undefined => {
+    const env = environmentByName(environmentName);
+    if (env === undefined) return undefined;
+    const slug = readString(env, "daemon");
+    if (slug === "" || deviceForSlug(slug) === undefined) return undefined;
+    return catalogs()[catalogKey(slug, readString(env, "cwd"))] ?? { status: "loading" };
+  };
+
+  const refreshProviders = (environmentName: string) => {
+    const env = environmentByName(environmentName);
+    if (env === undefined) return;
+    loadCatalog(readString(env, "daemon"), readString(env, "cwd"), true);
+  };
 
   const environmentNames = () =>
     environments()
@@ -1419,6 +1459,8 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
               triggerIndex={index}
               environmentNames={environmentNames()}
               onChange={props.onChange}
+              providersFor={providersFor}
+              refreshProviders={refreshProviders}
             />
           )}
         </Index>
