@@ -262,7 +262,7 @@ export function ActivityDetailPage() {
                 </Card>
 
                 <Card title="输入">
-                  <CodeBlock code={stringifyUnknown(detail().run.inputs)} title="输入 JSON" wrap />
+                  <CodeBlock code={stringifyUnknown(detail().run.inputs)} title="输入 JSON" lang="json" wrap />
                 </Card>
 
                 <Card title="上下文">

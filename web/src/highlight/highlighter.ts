@@ -4,7 +4,7 @@ import { SHIKI_THEME_NAME } from "./themeColors";
  * Lazy Shiki highlighter (fine-grained bundle, docs/panel-spa-plan.md §2):
  * `shiki/core` + the pure-JS RegExp engine (`shiki/engine/javascript`, no
  * WASM — the Oniguruma engine would need 'wasm-unsafe-eval' in the CSP) +
- * only the YAML language and the github-light theme. Everything is behind
+ * only the YAML/JSON languages and the github-light theme. Everything is behind
  * dynamic import so non-config pages never download it, and the full
  * `shiki` bundle is never imported.
  *
@@ -38,17 +38,22 @@ export function isHighlightable(code: string): boolean {
   return countLines(code) <= MAX_HIGHLIGHT_LINES;
 }
 
+/** Languages bundled into the lazy highlighter. */
+export type HighlightLang = "yaml" | "json";
+
 let cached: Promise<HighlighterLike | null> | null = null;
 
 async function loadHighlighter(): Promise<HighlighterLike> {
-  const [coreMod, engineMod, yamlMod, themeMod] = await Promise.all([
+  const [coreMod, engineMod, yamlMod, jsonMod, themeMod] = await Promise.all([
     import("shiki/core"),
     import("shiki/engine/javascript"),
     import("@shikijs/langs/yaml"),
+    import("@shikijs/langs/json"),
     import("@shikijs/themes/github-light"),
   ]);
-  const yamlDefault: unknown = yamlMod.default;
-  const langs = (Array.isArray(yamlDefault) ? yamlDefault : [yamlDefault]) as never[];
+  const langs = [yamlMod.default, jsonMod.default].flatMap((mod: unknown) =>
+    Array.isArray(mod) ? mod : [mod],
+  ) as never[];
   const created: unknown = await coreMod.createHighlighterCore({
     themes: [themeMod.default] as never[],
     langs,
@@ -63,15 +68,23 @@ export function getHighlighter(): Promise<HighlighterLike | null> {
   return cached;
 }
 
-/** Tokenize YAML, or `null` (plain-text fallback) on any failure. */
-export async function tokenizeYaml(code: string): Promise<HighlightToken[][] | null> {
+/** Tokenize `code` as `lang`, or `null` (plain-text fallback) on any failure. */
+export async function tokenize(
+  code: string,
+  lang: HighlightLang,
+): Promise<HighlightToken[][] | null> {
   const highlighter = await getHighlighter();
   if (highlighter === null) return null;
   try {
-    return highlighter.codeToTokensBase(code, { lang: "yaml", theme: SHIKI_THEME_NAME });
+    return highlighter.codeToTokensBase(code, { lang, theme: SHIKI_THEME_NAME });
   } catch {
     return null;
   }
+}
+
+/** Tokenize YAML, or `null` (plain-text fallback) on any failure. */
+export function tokenizeYaml(code: string): Promise<HighlightToken[][] | null> {
+  return tokenize(code, "yaml");
 }
 
 /** Test seam: forget the cached highlighter/failure between tests. */

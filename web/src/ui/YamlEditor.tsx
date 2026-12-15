@@ -5,8 +5,8 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import type { HighlightToken } from "../highlight/highlighter";
-import { isHighlightable, tokenizeYaml } from "../highlight/highlighter";
+import type { HighlightLang, HighlightToken } from "../highlight/highlighter";
+import { isHighlightable, tokenize } from "../highlight/highlighter";
 import { TokenLines } from "./HighlightedCode";
 
 /** Line height shared by gutter, highlight layer and textarea (CSS: 20px). */
@@ -21,10 +21,17 @@ export interface YamlEditorProps {
   ariaLabel?: string;
   /** Register the textarea element (e.g. for error-line focus jumps). */
   textareaRef?: (el: HTMLTextAreaElement) => void;
+  /** Highlight language; defaults to "yaml". */
+  lang?: HighlightLang;
+  /** Visible rows (default 18). */
+  rows?: number;
+  /** Shorter minimum height for secondary editors. */
+  compact?: boolean;
+  placeholder?: string;
 }
 
 /**
- * YAML editor with syntax highlighting via the overlay technique: a <pre>
+ * YAML (or JSON, via `lang`) editor with syntax highlighting via the overlay technique: a <pre>
  * with token spans sits behind a transparent-text <textarea> (caret stays
  * visible via caret-color). Both layers carry the shared `yaml-code-text`
  * class so font/size/line-height/padding/tab-size/wrapping match exactly;
@@ -55,6 +62,7 @@ export function YamlEditor(props: YamlEditorProps) {
 
   createEffect(() => {
     const value = props.value;
+    const lang = props.lang ?? "yaml";
     if (timer !== undefined) clearTimeout(timer);
     if (!isHighlightable(value)) {
       request += 1;
@@ -63,7 +71,7 @@ export function YamlEditor(props: YamlEditorProps) {
     }
     timer = setTimeout(() => {
       const id = ++request;
-      void tokenizeYaml(value).then((result) => {
+      void tokenize(value, lang).then((result) => {
         if (!disposed && id === request) setTokens(result);
       });
     }, TOKENIZE_DEBOUNCE_MS);
@@ -84,7 +92,7 @@ export function YamlEditor(props: YamlEditorProps) {
   };
 
   return (
-    <div class="yaml-editor">
+    <div class={`yaml-editor${props.compact === true ? " yaml-editor-compact" : ""}`}>
       <pre ref={gutterEl} class="yaml-gutter" aria-hidden="true">
         {gutterText()}
       </pre>
@@ -101,7 +109,8 @@ export function YamlEditor(props: YamlEditorProps) {
           }}
           id={props.id}
           class={`textarea yaml-textarea yaml-code-text${overlayActive() ? " yaml-textarea-overlay" : ""}`}
-          rows={18}
+          rows={props.rows ?? 18}
+          placeholder={props.placeholder}
           spellcheck={false}
           value={props.value}
           aria-label={props.ariaLabel ?? "配置 YAML"}

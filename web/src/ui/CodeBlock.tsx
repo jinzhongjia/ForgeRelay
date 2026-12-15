@@ -2,20 +2,21 @@ import { createSignal, Show } from "solid-js";
 import { TextWrap } from "lucide-solid";
 import { Button } from "./Button";
 import { CopyButton } from "./CopyButton";
+import type { HighlightLang } from "../highlight/highlighter";
 import { HighlightedCode } from "./HighlightedCode";
 
 export interface CodeBlockProps {
   code: string;
   title?: string;
   wrap?: boolean;
-  /** "yaml" renders syntax-highlighted tokens (progressive enhancement). */
-  lang?: "yaml";
+  /** Renders syntax-highlighted tokens (progressive enhancement). */
+  lang?: HighlightLang;
 }
 
 /**
  * Monospace block rendered strictly from text nodes (user-controlled strings
  * such as YAML, payloads and diffs can never become markup), with a copy
- * button and a line-wrap toggle. `lang="yaml"` highlights via token spans
+ * button and a line-wrap toggle. `lang` (yaml/json) highlights via token spans
  * (still text nodes only) with a plain-text fallback.
  */
 export function CodeBlock(props: CodeBlockProps) {
@@ -41,8 +42,8 @@ export function CodeBlock(props: CodeBlockProps) {
       </div>
       <pre class={`code-block ${wrapped() ? "code-wrap" : ""}`} tabindex={0} aria-label={props.title ?? "代码"}>
         <code>
-          <Show when={props.lang === "yaml"} fallback={props.code}>
-            <HighlightedCode code={props.code} />
+          <Show when={props.lang} keyed fallback={props.code}>
+            {(lang) => <HighlightedCode code={props.code} lang={lang} />}
           </Show>
         </code>
       </pre>
