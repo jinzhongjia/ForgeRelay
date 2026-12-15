@@ -1,4 +1,5 @@
-import { createEffect } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
+import type { Resource } from "solid-js";
 import { ApiError } from "../api/client";
 import { truncateMiddle } from "../ui/IdText";
 
@@ -28,6 +29,57 @@ export function errorMessage(error: unknown, fallback = "操作失败，请稍�
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
   return fallback;
+}
+
+/**
+ * "Data last loaded at" timestamp for PageHeader's 更新于 label.
+ * Call `markUpdated` after every successful load (initial load counts);
+ * pass `updatedAt()` to PageHeader.
+ */
+export function createLastUpdated() {
+  const [updatedAt, setUpdatedAt] = createSignal<number | null>(null);
+  return {
+    updatedAt,
+    markUpdated: () => setUpdatedAt(Date.now()),
+  };
+}
+
+/**
+ * Mark the page updated whenever a resource reaches the ready state
+ * (initial load, refetch and `mutate` all land there). Accessing the
+ * resource only in the ready branch avoids re-entering an errored
+ * resource, whose accessor would throw.
+ */
+export function trackResourceUpdated<T>(resource: Resource<T>, markUpdated: () => void): void {
+  createEffect(() => {
+    if (resource.state === "ready") {
+      resource();
+      markUpdated();
+    }
+  });
+}
+
+/** Whether a resource currently holds readable data (ready/refreshing). */
+export function hasResourceData<T>(resource: Resource<T>): boolean {
+  return resource.state === "ready" || resource.state === "refreshing";
+}
+
+/**
+ * Refetch a resource with no readable data (pending/errored) and turn
+ * its captured load error back into a throw (`refetch()` itself resolves
+ * instead of rejecting). A successful refetch clears the errored state,
+ * which a plain `mutate` cannot do. Responses are never legitimately
+ * `undefined`, so an undefined result means the load failed.
+ */
+export async function refetchOrThrow<T>(
+  resource: Resource<T>,
+  refetch: () => T | Promise<T> | undefined | null,
+): Promise<T> {
+  const result = await refetch();
+  if (result === undefined) {
+    throw resource.error ?? new Error("未知错误");
+  }
+  return result as T;
 }
 
 /** Set document.title for the current page ("设备 · ForgeRelay"). */

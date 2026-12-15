@@ -16,7 +16,15 @@ import {
   useToast,
 } from "../ui";
 import { buttonClass } from "../ui/Button";
-import { errorMessage, seg, usePageTitle } from "./format";
+import {
+  createLastUpdated,
+  errorMessage,
+  hasResourceData,
+  refetchOrThrow,
+  seg,
+  trackResourceUpdated,
+  usePageTitle,
+} from "./format";
 
 /** Extract the repo from a YAML document's top-level `repo:` line (import helper). */
 export function repoFromYaml(yaml: string): string | null {
@@ -28,7 +36,19 @@ export function ConfigListPage() {
   usePageTitle("配置");
   const toast = useToast();
   const navigate = useNavigate();
-  const [configsRes, { refetch }] = createResource(() => api.configs());
+  const [configsRes, { refetch, mutate }] = createResource(() => api.configs());
+  const { updatedAt, markUpdated } = createLastUpdated();
+  trackResourceUpdated(configsRes, markUpdated);
+
+  // Manual refresh: swap in only on success so the old list stays
+  // visible while refetching and survives a failed refresh.
+  const handleRefresh = async () => {
+    const data = hasResourceData(configsRes)
+      ? await api.configs()
+      : await refetchOrThrow(configsRes, refetch);
+    mutate(data);
+    markUpdated();
+  };
 
   const [importOpen, setImportOpen] = createSignal(false);
   const [importText, setImportText] = createSignal("");
@@ -92,6 +112,8 @@ export function ConfigListPage() {
       <PageHeader
         title="配置"
         description="每个仓库一份配置，保存生成新版本，历史版本可回滚生效。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
         actions={
           <>
             <Button
@@ -112,7 +134,7 @@ export function ConfigListPage() {
         }
       />
       <Switch>
-        <Match when={configsRes.loading}>
+        <Match when={configsRes.loading && configsRes.latest === undefined}>
           <Table
             loading
             caption="配置项目"

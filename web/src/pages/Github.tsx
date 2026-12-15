@@ -16,7 +16,15 @@ import {
   Table,
   useToast,
 } from "../ui";
-import { errorMessage, safeHttpsUrl, usePageTitle } from "./format";
+import {
+  createLastUpdated,
+  errorMessage,
+  hasResourceData,
+  refetchOrThrow,
+  safeHttpsUrl,
+  trackResourceUpdated,
+  usePageTitle,
+} from "./format";
 
 function SecretFlagRow(props: { label: string; configured: boolean }) {
   return (
@@ -117,8 +125,21 @@ function ReceiptRow(props: { receipt: ReceiptSummary; onChanged: () => void }) {
 export function GithubPage() {
   usePageTitle("GitHub");
   const toast = useToast();
-  const [githubRes, { refetch }] = createResource(() => api.github());
+  const [githubRes, { refetch, mutate }] = createResource(() => api.github());
+  const { updatedAt, markUpdated } = createLastUpdated();
+  trackResourceUpdated(githubRes, markUpdated);
   const [syncing, setSyncing] = createSignal(false);
+
+  // Manual refresh: swap the new data in only on success, so the old
+  // webhook/installation/repository/receipt data stays visible while
+  // refetching and survives a failed refresh (error → toast).
+  const handleRefresh = async () => {
+    const data = hasResourceData(githubRes)
+      ? await api.github()
+      : await refetchOrThrow(githubRes, refetch);
+    mutate(data);
+    markUpdated();
+  };
 
   const syncNow = async () => {
     setSyncing(true);
@@ -144,9 +165,11 @@ export function GithubPage() {
       <PageHeader
         title="GitHub"
         description="Webhook 地址、密钥设置状态、安装与仓库，以及最近收到的回执。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
       />
       <Switch>
-        <Match when={githubRes.loading}>
+        <Match when={githubRes.loading && githubRes.latest === undefined}>
           <Table
             loading
             caption="GitHub 数据加载中"

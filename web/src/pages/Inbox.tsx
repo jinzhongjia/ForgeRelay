@@ -12,7 +12,7 @@ import {
   useToast,
 } from "../ui";
 import { buttonClass } from "../ui/Button";
-import { errorMessage, seg, usePageTitle } from "./format";
+import { createLastUpdated, errorMessage, seg, usePageTitle } from "./format";
 
 export function InboxPage() {
   usePageTitle("未匹配");
@@ -23,32 +23,50 @@ export function InboxPage() {
   const [loading, setLoading] = createSignal(true);
   const [loadingMore, setLoadingMore] = createSignal(false);
   const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [hasLoaded, setHasLoaded] = createSignal(false);
+  const { updatedAt, markUpdated } = createLastUpdated();
 
-  const load = async (cursor: string | null, append: boolean) => {
+  // `refresh` loads keep the current rows on screen: no skeleton, no
+  // error state — the failure is rethrown to PageHeader (error toast)
+  // and the previous items stay put. Success swaps in the first page.
+  const load = async (cursor: string | null, append: boolean, opts?: { refresh?: boolean }) => {
+    const isRefresh = opts?.refresh === true;
     if (append) setLoadingMore(true);
-    else setLoading(true);
-    setLoadError(null);
+    else if (!isRefresh) setLoading(true);
+    if (!isRefresh) setLoadError(null);
     try {
       const page = await api.inbox(cursor !== null ? { cursor } : {});
       setItems((current) => (append ? [...current, ...page.receipts] : page.receipts));
       setNextCursor(page.nextCursor);
+      setHasLoaded(true);
+      setLoadError(null);
+      markUpdated();
     } catch (error) {
       const message = errorMessage(error, "未匹配列表加载失败");
-      setLoadError(message);
+      if (!isRefresh || !hasLoaded()) setLoadError(message);
       if (append) toast.error(message);
+      if (isRefresh) throw error;
     } finally {
-      setLoading(false);
+      // A refresh never raised `loading`, so it must not clear a
+      // concurrent initial load's skeleton either.
+      if (!isRefresh) setLoading(false);
       setLoadingMore(false);
     }
   };
 
   onMount(() => void load(null, false));
 
+  const handleRefresh = async () => {
+    await load(null, false, { refresh: true });
+  };
+
   return (
     <>
       <PageHeader
         title="未匹配"
         description="未匹配而被丢弃的回执，可在模拟器中打开复现。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
       />
       <Show when={loadError() !== null}>
         <ErrorState message={loadError()!} onRetry={() => void load(null, false)} />

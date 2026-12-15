@@ -19,7 +19,17 @@ import {
 } from "../ui";
 import { formatDateTime } from "../ui/time";
 import { buttonClass } from "../ui/Button";
-import { errorMessage, repoRef, seg, stringifyUnknown, usePageTitle } from "./format";
+import {
+  createLastUpdated,
+  errorMessage,
+  hasResourceData,
+  refetchOrThrow,
+  repoRef,
+  seg,
+  stringifyUnknown,
+  trackResourceUpdated,
+  usePageTitle,
+} from "./format";
 
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "cancelled", "canceled", "rejected"]);
 
@@ -110,10 +120,22 @@ export function ActivityDetailPage() {
 
   usePageTitle("运行详情");
 
-  const [detailRes, { refetch }] = createResource(
+  const [detailRes, { refetch, mutate }] = createResource(
     () => runId(),
     async (id) => api.run(id),
   );
+  const { updatedAt, markUpdated } = createLastUpdated();
+  trackResourceUpdated(detailRes, markUpdated);
+
+  // Manual refresh: swap in only on success so the timeline/detail stay
+  // visible while refetching and survive a failed refresh.
+  const handleRefresh = async () => {
+    const data = hasResourceData(detailRes)
+      ? await api.run(runId())
+      : await refetchOrThrow(detailRes, refetch);
+    mutate(data);
+    markUpdated();
+  };
 
   const canCancel = createMemo(() => {
     const detail = detailRes();
@@ -139,6 +161,8 @@ export function ActivityDetailPage() {
       <PageHeader
         title="运行详情"
         description="查看运行进度、路由决策、步骤与执行明细。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
         actions={
           <A href="/activity" class={buttonClass({ variant: "ghost" })}>
             返回活动列表
@@ -146,7 +170,7 @@ export function ActivityDetailPage() {
         }
       />
       <Switch>
-        <Match when={detailRes.loading}>
+        <Match when={detailRes.loading && detailRes.latest === undefined}>
           <span class="skeleton skeleton-block" aria-hidden="true" />
         </Match>
         <Match when={detailRes.error !== undefined}>

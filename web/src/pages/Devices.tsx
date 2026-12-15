@@ -17,6 +17,7 @@ import { ChevronDown, Plus } from "lucide-solid";
 import { api } from "../api/client";
 import type {
   CreatePairingKeyResponse,
+  DeviceQueueResponse,
   DeviceSummary,
 } from "../../../src/panel/api/types";
 import {
@@ -36,7 +37,16 @@ import {
   useToast,
 } from "../ui";
 import { countdownText, formatDateTime } from "../ui/time";
-import { errorMessage, seg, shortId, usePageTitle } from "./format";
+import {
+  createLastUpdated,
+  errorMessage,
+  hasResourceData,
+  refetchOrThrow,
+  seg,
+  shortId,
+  trackResourceUpdated,
+  usePageTitle,
+} from "./format";
 import { CopyButton } from "../ui/CopyButton";
 
 /* ------------------------------------------------------------------ */
@@ -516,7 +526,9 @@ function DeviceRow(props: {
 export function DevicesPage() {
   usePageTitle("设备");
   const toast = useToast();
-  const [devicesRes, { refetch }] = createResource(() => api.devices());
+  const [devicesRes, { refetch, mutate: mutateDevices }] = createResource(() => api.devices());
+  const { updatedAt, markUpdated } = createLastUpdated();
+  trackResourceUpdated(devicesRes, markUpdated);
   const [pairingOpen, setPairingOpen] = createSignal(false);
   const [renameTarget, setRenameTarget] = createSignal<DeviceSummary | null>(null);
   const [revokeTarget, setRevokeTarget] = createSignal<DeviceSummary | null>(null);
@@ -529,9 +541,30 @@ export function DevicesPage() {
     if (searchParams.pair === "1") setPairingOpen(true);
   });
 
-  const [queueRes, { refetch: refetchQueue }] = createResource(expandedId, async (deviceId) => {
-    return api.deviceQueue(deviceId);
-  });
+  const [queueRes, { refetch: refetchQueue, mutate: mutateQueue }] = createResource(
+    expandedId,
+    async (deviceId) => {
+      return api.deviceQueue(deviceId);
+    },
+  );
+
+  // Manual refresh: refetch the device list plus any expanded queue and
+  // only swap both in on success, so the old rows stay visible while
+  // refetching and survive a failed refresh (error → PageHeader toast).
+  const handleRefresh = async () => {
+    const deviceId = expandedId();
+    const [devicesData, queueData] = await Promise.all([
+      hasResourceData(devicesRes) ? api.devices() : refetchOrThrow(devicesRes, refetch),
+      deviceId !== null
+        ? hasResourceData(queueRes)
+          ? api.deviceQueue(deviceId)
+          : refetchOrThrow(queueRes, refetchQueue)
+        : Promise.resolve<DeviceQueueResponse | undefined>(undefined),
+    ]);
+    mutateDevices(devicesData);
+    if (queueData !== undefined) mutateQueue(queueData);
+    markUpdated();
+  };
 
   const refreshAll = () => {
     void refetch();
@@ -625,6 +658,8 @@ export function DevicesPage() {
       <PageHeader
         title="设备"
         description="已配对设备：在线状态、执行开关、并发上限与排队任务。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
         actions={
           <Button onClick={() => setPairingOpen(true)}>
             <Plus size={16} />
@@ -633,7 +668,7 @@ export function DevicesPage() {
         }
       />
       <Switch>
-        <Match when={devicesRes.loading}>
+        <Match when={devicesRes.loading && devicesRes.latest === undefined}>
           <Table
             loading
             caption="设备列表"

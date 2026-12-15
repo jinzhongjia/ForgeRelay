@@ -15,7 +15,15 @@ import {
   useToast,
 } from "../ui";
 import { formatDateTime } from "../ui/time";
-import { errorMessage, stringifyUnknown, usePageTitle } from "./format";
+import {
+  createLastUpdated,
+  errorMessage,
+  hasResourceData,
+  refetchOrThrow,
+  stringifyUnknown,
+  trackResourceUpdated,
+  usePageTitle,
+} from "./format";
 
 const COUNT_LABELS: Readonly<Record<string, string>> = {
   meta: "系统信息",
@@ -47,7 +55,9 @@ function countLabel(alias: string): string {
 export function SystemPage() {
   usePageTitle("系统");
   const toast = useToast();
-  const [systemRes, { refetch }] = createResource(() => api.system());
+  const [systemRes, { refetch, mutate: mutateSystem }] = createResource(() => api.system());
+  const { updatedAt, markUpdated } = createLastUpdated();
+  trackResourceUpdated(systemRes, markUpdated);
 
   const [actionFilter, setActionFilter] = createSignal("");
   const [auditItems, setAuditItems] = createSignal<AuditItem[]>([]);
@@ -56,17 +66,22 @@ export function SystemPage() {
   const [auditLoadingMore, setAuditLoadingMore] = createSignal(false);
   const [auditError, setAuditError] = createSignal<string | null>(null);
 
+  const fetchAuditPage = async (cursor: string | null) => {
+    const params: { action?: string; cursor?: string } = {};
+    if (actionFilter().trim() !== "") params.action = actionFilter().trim();
+    if (cursor !== null) params.cursor = cursor;
+    return api.audit(params);
+  };
+
   const loadAudit = async (cursor: string | null, append: boolean) => {
     if (append) setAuditLoadingMore(true);
     else setAuditLoading(true);
     setAuditError(null);
     try {
-      const params: { action?: string; cursor?: string } = {};
-      if (actionFilter().trim() !== "") params.action = actionFilter().trim();
-      if (cursor !== null) params.cursor = cursor;
-      const page = await api.audit(params);
+      const page = await fetchAuditPage(cursor);
       setAuditItems((current) => (append ? [...current, ...page.audit] : page.audit));
       setAuditCursor(page.nextCursor);
+      markUpdated();
     } catch (error) {
       const message = errorMessage(error, "审计日志加载失败");
       setAuditError(message);
@@ -79,14 +94,32 @@ export function SystemPage() {
 
   onMount(() => void loadAudit(null, false));
 
+  // Manual refresh: refetch system state and the audit log's first page
+  // (keeping the action filter) and only swap both in on success, so
+  // the checklist/counts/audit rows stay visible while refetching and
+  // survive a failed refresh (error → PageHeader toast).
+  const handleRefresh = async () => {
+    const [systemData, auditData] = await Promise.all([
+      hasResourceData(systemRes) ? api.system() : refetchOrThrow(systemRes, refetch),
+      fetchAuditPage(null),
+    ]);
+    mutateSystem(systemData);
+    setAuditItems(auditData.audit);
+    setAuditCursor(auditData.nextCursor);
+    setAuditError(null);
+    markUpdated();
+  };
+
   return (
     <>
       <PageHeader
         title="系统"
         description="安全检查清单、数据行数与审计日志。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
       />
       <Switch>
-        <Match when={systemRes.loading}>
+        <Match when={systemRes.loading && systemRes.latest === undefined}>
           <span class="skeleton skeleton-block" aria-hidden="true" />
         </Match>
         <Match when={systemRes.error !== undefined}>

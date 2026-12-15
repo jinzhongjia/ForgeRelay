@@ -256,6 +256,28 @@ a:hover {
   flex-wrap: wrap;
 }
 
+/* Manual refresh (PageHeader): the icon spins while a refresh is in
+   flight; never animate for reduced-motion users. */
+.refresh-icon-spin {
+  animation: refresh-spin 0.8s linear infinite;
+}
+
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .refresh-icon-spin {
+    animation: none;
+  }
+}
+
+.page-refresh-updated {
+  white-space: nowrap;
+}
+
 /* --- Buttons --- */
 
 .btn {

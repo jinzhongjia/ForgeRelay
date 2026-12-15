@@ -16,7 +16,15 @@ import {
   useToast,
 } from "../ui";
 import { RUN_STATUSES, statusLabelFor } from "../ui/status";
-import { errorMessage, paramText, repoRef, seg, shortId, usePageTitle } from "./format";
+import {
+  createLastUpdated,
+  errorMessage,
+  paramText,
+  repoRef,
+  seg,
+  shortId,
+  usePageTitle,
+} from "./format";
 import { CopyButton } from "../ui/CopyButton";
 
 function RunIdCell(props: { run: RunSummary }) {
@@ -43,11 +51,18 @@ export function ActivityPage() {
   const [loading, setLoading] = createSignal(true);
   const [loadingMore, setLoadingMore] = createSignal(false);
   const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [hasLoaded, setHasLoaded] = createSignal(false);
+  const { updatedAt, markUpdated } = createLastUpdated();
 
-  const load = async (cursor: string | null, append: boolean) => {
+  // `refresh` loads keep the current rows on screen: no skeleton, no
+  // error state — the failure is rethrown to PageHeader (error toast)
+  // and the previous items stay put. Success swaps in the first page
+  // for the current filters.
+  const load = async (cursor: string | null, append: boolean, opts?: { refresh?: boolean }) => {
+    const isRefresh = opts?.refresh === true;
     if (append) setLoadingMore(true);
-    else setLoading(true);
-    setLoadError(null);
+    else if (!isRefresh) setLoading(true);
+    if (!isRefresh) setLoadError(null);
     try {
       const params: { status?: string; repo?: string; cursor?: string } = {};
       if (statusFilter() !== "") params.status = statusFilter();
@@ -56,17 +71,27 @@ export function ActivityPage() {
       const page = await api.runs(params);
       setItems((current) => (append ? [...current, ...page.runs] : page.runs));
       setNextCursor(page.nextCursor);
+      setHasLoaded(true);
+      setLoadError(null);
+      markUpdated();
     } catch (error) {
       const message = errorMessage(error, "运行列表加载失败");
-      setLoadError(message);
+      if (!isRefresh || !hasLoaded()) setLoadError(message);
       if (append) toast.error(message);
+      if (isRefresh) throw error;
     } finally {
-      setLoading(false);
+      // A refresh never raised `loading`, so it must not clear a
+      // concurrent initial/filter load's skeleton either.
+      if (!isRefresh) setLoading(false);
       setLoadingMore(false);
     }
   };
 
   onMount(() => void load(null, false));
+
+  const handleRefresh = async () => {
+    await load(null, false, { refresh: true });
+  };
 
   const applyFilters = () => void load(null, false);
   const clearFilters = () => {
@@ -80,6 +105,8 @@ export function ActivityPage() {
       <PageHeader
         title="活动"
         description="查看全部运行记录，可按状态与仓库筛选。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
       />
       <form
         class="filter-bar"

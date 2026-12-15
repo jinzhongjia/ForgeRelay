@@ -13,7 +13,17 @@ import {
   Table,
 } from "../ui";
 import { buttonClass } from "../ui/Button";
-import { errorMessage, repoRef, seg, shortId, usePageTitle } from "./format";
+import {
+  createLastUpdated,
+  errorMessage,
+  hasResourceData,
+  refetchOrThrow,
+  repoRef,
+  seg,
+  shortId,
+  trackResourceUpdated,
+  usePageTitle,
+} from "./format";
 import { CopyButton } from "../ui/CopyButton";
 
 function RunIdCell(props: { run: RunSummary }) {
@@ -29,14 +39,34 @@ function RunIdCell(props: { run: RunSummary }) {
 
 export function HomePage() {
   usePageTitle("首页");
-  const [overview, { refetch }] = createResource(() => api.overview());
-  const [inboxRes] = createResource(() => api.inbox({ limit: 5 }));
+  const [overview, { refetch, mutate: mutateOverview }] = createResource(() => api.overview());
+  const [inboxRes, { refetch: refetchInbox, mutate: mutateInbox }] = createResource(() =>
+    api.inbox({ limit: 5 }),
+  );
+  const { updatedAt, markUpdated } = createLastUpdated();
+  trackResourceUpdated(overview, markUpdated);
+
+  // Manual refresh: fetch everything first and only swap the resources
+  // in on success, so the previous stats/tables stay on screen while
+  // refetching and survive a failed refresh (the error propagates to
+  // PageHeader, which toasts it).
+  const handleRefresh = async () => {
+    const [overviewData, inboxData] = await Promise.all([
+      hasResourceData(overview) ? api.overview() : refetchOrThrow(overview, refetch),
+      hasResourceData(inboxRes) ? api.inbox({ limit: 5 }) : refetchOrThrow(inboxRes, refetchInbox),
+    ]);
+    mutateOverview(overviewData);
+    mutateInbox(inboxData);
+    markUpdated();
+  };
 
   return (
     <>
       <PageHeader
         title="首页"
         description="设备与最近运行概览。"
+        onRefresh={handleRefresh}
+        updatedAt={updatedAt()}
         actions={
           <>
             <A href="/devices?pair=1" class={buttonClass({ variant: "primary" })}>
@@ -51,7 +81,7 @@ export function HomePage() {
         }
       />
       <Switch>
-        <Match when={overview.loading}>
+        <Match when={overview.loading && overview.latest === undefined}>
           <div class="stats-row" aria-hidden="true">
             <For each={[0, 1, 2, 3, 4]}>
               {() => (
@@ -147,7 +177,7 @@ export function HomePage() {
                     <A href="/inbox">查看全部未匹配</A>
                   </div>
                   <Switch>
-                    <Match when={inboxRes.loading}>
+                    <Match when={inboxRes.loading && inboxRes.latest === undefined}>
                       <Table
                         loading
                         caption="最近未匹配"

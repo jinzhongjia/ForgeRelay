@@ -7,6 +7,8 @@ export interface ButtonProps {
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
+  /** Busy state without the loading spinner (e.g. a spinning icon). */
+  ariaBusy?: boolean;
   disabled?: boolean;
   type?: "button" | "submit" | "reset";
   onClick?: (event: MouseEvent) => void;
@@ -33,7 +35,7 @@ export function Button(props: ButtonProps) {
       id={props.id}
       title={props.title}
       aria-label={props.ariaLabel}
-      aria-busy={props.loading === true ? true : undefined}
+      aria-busy={props.loading === true || props.ariaBusy === true ? true : undefined}
       type={props.type ?? "button"}
       class={buttonClass(props)}
       disabled={props.disabled === true || props.loading === true}
