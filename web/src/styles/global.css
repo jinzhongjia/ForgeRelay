@@ -654,6 +654,33 @@ a:hover {
   gap: var(--space-lg);
 }
 
+.config-gui-form .field {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.config-gui-form .field-row {
+  align-items: flex-start;
+}
+
+.config-gui-form .field-row .field {
+  flex: 1 1 200px;
+  padding: 0;
+}
+
+.config-gui-form .field-row > .btn {
+  flex: 0 0 auto;
+}
+
+.config-gui-form .field-help,
+.config-gui-form .field-error {
+  margin: 2px 0 0;
+}
+
+.config-gui-form p.muted {
+  margin: 0;
+}
+
 .config-array-item {
   border: 1px solid var(--color-gray-200);
   border-radius: var(--radius-md);
@@ -673,6 +700,7 @@ a:hover {
   border-radius: var(--radius-sm);
   padding: var(--space-md);
   margin: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
@@ -686,12 +714,23 @@ a:hover {
 }
 
 .config-prompt-row {
-  align-items: flex-start;
+  align-items: flex-end;
 }
 
 .config-prompt-row .field {
   flex: 1 1 320px;
   margin-bottom: 0;
+}
+
+.config-permission-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--space-sm);
+  align-items: center;
+}
+
+.config-permission-head {
+  padding: 0 0 2px;
 }
 
 .filter-repo {

@@ -825,63 +825,62 @@ function TriggerCard(props: {
                   <Show when={permissions().length === 0}>
                     <p class="muted">暂无显式权限设置。</p>
                   </Show>
+                  <Show when={permissions().length > 0}>
+                    <div class="config-permission-grid config-permission-head">
+                      <span class="field-label">权限</span>
+                      <span class="field-label">级别</span>
+                      <span aria-hidden="true" />
+                    </div>
+                  </Show>
                   <Index each={permissions()}>
                     {(entry) => {
                       const name = () => entry()[0];
                       const level = () => entry()[1];
                       return (
-                        <div class="field-row">
-                          <Field
-                            label="权限"
-                            id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}`}
-                          >
-                            <Select
-                              id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-key`}
-                              value={name()}
-                              onChange={(event) => {
-                                const nextKey = event.currentTarget.value;
-                                if (nextKey === name()) return;
-                                mutatePermissions(si(), (targetPermissions) => {
-                                  const currentLevel = targetPermissions[name()];
-                                  delete targetPermissions[name()];
-                                  if (typeof currentLevel === "string") {
-                                    targetPermissions[nextKey] = currentLevel;
-                                  }
-                                });
-                              }}
-                            >
-                              <For
-                                each={
-                                  PERMISSION_OPTIONS.includes(
-                                    name() as (typeof PERMISSION_OPTIONS)[number],
-                                  )
-                                    ? [...PERMISSION_OPTIONS]
-                                    : [name(), ...PERMISSION_OPTIONS]
+                        <div class="config-permission-grid">
+                          <Select
+                            ariaLabel={`${name()} 权限`}
+                            id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-key`}
+                            value={name()}
+                            onChange={(event) => {
+                              const nextKey = event.currentTarget.value;
+                              if (nextKey === name()) return;
+                              mutatePermissions(si(), (targetPermissions) => {
+                                const currentLevel = targetPermissions[name()];
+                                delete targetPermissions[name()];
+                                if (typeof currentLevel === "string") {
+                                  targetPermissions[nextKey] = currentLevel;
                                 }
-                              >
-                                {(option) => <option value={option}>{option}</option>}
-                              </For>
-                            </Select>
-                          </Field>
-                          <Field
-                            label="级别"
-                            id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-level`}
+                              });
+                            }}
                           >
-                            <Select
-                              id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-level`}
-                              value={level()}
-                              onChange={(event) => {
-                                const nextLevel = event.currentTarget.value;
-                                mutatePermissions(si(), (targetPermissions) => {
-                                  targetPermissions[name()] = nextLevel;
-                                });
-                              }}
+                            <For
+                              each={
+                                PERMISSION_OPTIONS.includes(
+                                  name() as (typeof PERMISSION_OPTIONS)[number],
+                                )
+                                  ? [...PERMISSION_OPTIONS]
+                                  : [name(), ...PERMISSION_OPTIONS]
+                              }
                             >
-                              <option value="read">read</option>
-                              <option value="write">write</option>
-                              <option value="admin">admin</option>
-                            </Select>
-                          </Field>
+                              {(option) => <option value={option}>{option}</option>}
+                            </For>
+                          </Select>
+                          <Select
+                            ariaLabel={`${name()} 权限级别`}
+                            id={`gui-step-${props.triggerIndex}-${si()}-perm-${name()}-level`}
+                            value={level()}
+                            onChange={(event) => {
+                              const nextLevel = event.currentTarget.value;
+                              mutatePermissions(si(), (targetPermissions) => {
+                                targetPermissions[name()] = nextLevel;
+                              });
+                            }}
+                          >
+                            <option value="read">read</option>
+                            <option value="write">write</option>
+                            <option value="admin">admin</option>
+                          </Select>
                           <Button
                             variant="ghost"
                             size="sm"
