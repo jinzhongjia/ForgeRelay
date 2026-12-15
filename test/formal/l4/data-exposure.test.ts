@@ -118,7 +118,8 @@ const EXPECTED: Record<string, TableSpec> = {
   },
   // v9 prompt partials: operator-authored content exported like configs;
   // the panel partials endpoints expose every column of prompt_partials,
-  // while revisions are debug-only (no panel endpoint reads them).
+  // and the revision views (?revisions list without content, ?version=N
+  // with content, plus the deleted listing) expose every revision column.
   prompt_partials: {
     columns: ["path", "content", "content_hash", "version", "updated_at", "updated_by"],
     api: ["path", "content", "content_hash", "version", "updated_at", "updated_by"],
@@ -126,7 +127,7 @@ const EXPECTED: Record<string, TableSpec> = {
   },
   prompt_partial_revisions: {
     columns: ["path", "version", "content", "content_hash", "created_at", "created_by", "deleted"],
-    api: [],
+    api: ["path", "version", "content", "content_hash", "created_at", "created_by", "deleted"],
     debug: ["path", "version", "content", "content_hash", "created_at", "created_by", "deleted"],
   },
   pending_rpcs: {
@@ -559,7 +560,10 @@ describe("L4 data exposure: behavioural sweep", () => {
       `/panel/api/configs/${ids.projectId}/export`,
       "/panel/api/configs/starter",
       "/panel/api/partials",
+      "/panel/api/partials?includeDeleted=1",
       `/panel/api/partials/${encodeURIComponent(C("prompt_partials", "path"))}`,
+      `/panel/api/partials/${encodeURIComponent(C("prompt_partial_revisions", "path"))}?revisions`,
+      `/panel/api/partials/${encodeURIComponent(C("prompt_partial_revisions", "path"))}?version=${N("prompt_partial_revisions", "version")}`,
       "/panel/api/account/sessions",
       "/panel/api/account/api-keys",
       "/panel/api/system",

@@ -626,6 +626,8 @@ export interface PartialSummary {
 
 export interface PartialsResponse {
   partials: PartialSummary[];
+  /** Present only with `?includeDeleted=1`. */
+  deleted?: DeletedPartialSummary[];
 }
 
 export interface PartialDetail {
@@ -666,6 +668,57 @@ export interface DeletePartialResponse {
   ok: true;
   path: string;
   deleted: true;
+}
+
+export interface PartialRevisionSummary {
+  version: number;
+  contentHash: string | null;
+  createdAt: number | null;
+  createdBy: string | null;
+  deleted: boolean;
+  bytes: number;
+}
+
+/** `GET …/partials/<path>?revisions` — newest first, content excluded. */
+export interface PartialRevisionsResponse {
+  revisions: PartialRevisionSummary[];
+}
+
+/** `GET …/partials/<path>?version=N` — one revision, content included. */
+export interface PartialRevisionResponse {
+  path: string;
+  version: number;
+  content: string | null;
+  contentHash: string | null;
+  createdAt: number | null;
+  createdBy: string | null;
+  deleted: boolean;
+}
+
+/** Currently-deleted partial (listed when `?includeDeleted=1`). */
+export interface DeletedPartialSummary {
+  path: string;
+  /** The deletion revision's version. */
+  version: number;
+  contentHash: string | null;
+  updatedAt: number | null;
+  updatedBy: string | null;
+  bytes: number;
+  deleted: true;
+}
+
+export interface RestorePartialRequest {
+  /** Revision version to restore. */
+  version: number;
+  /** Current version the restore is based on; null when currently deleted. */
+  baseVersion: number | null;
+  note?: string | null;
+}
+
+export interface RestorePartialResponse {
+  path: string;
+  /** The NEW version created by the restore. */
+  version: number;
 }
 
 export interface PartialUsage {

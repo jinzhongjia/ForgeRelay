@@ -36,9 +36,13 @@ import type {
   MfaResponse,
   OverviewResponse,
   PartialDetailResponse,
+  PartialRevisionResponse,
+  PartialRevisionsResponse,
   PartialsResponse,
   PutPartialRequest,
   PutPartialResponse,
+  RestorePartialRequest,
+  RestorePartialResponse,
   ReceiptDetailResponse,
   ReceiptsResponse,
   RegenerateRecoveryCodesRequest,
@@ -441,9 +445,21 @@ export function createApiClient(options: ApiClientOptions = {}) {
     },
     starter: (): Promise<ConfigStarterResponse> => get("/configs/starter"),
 
-    partials: (): Promise<PartialsResponse> => get("/partials"),
+    partials: (options: { includeDeleted?: boolean } = {}): Promise<PartialsResponse> =>
+      get(`/partials${buildQuery({ includeDeleted: options.includeDeleted === true ? "1" : undefined })}`),
     // The path travels as one segment (encodeURIComponent escapes "/").
+    // Revision views are query selectors (?revisions / ?version=N /
+    // ?restore) on that segment, so paths containing "revisions" stay
+    // unambiguous (same scheme as /api/v1).
     partial: (path: string): Promise<PartialDetailResponse> => get(`/partials/${seg(path)}`),
+    partialRevisions: (path: string): Promise<PartialRevisionsResponse> =>
+      get(`/partials/${seg(path)}?revisions`),
+    partialRevision: (path: string, version: number): Promise<PartialRevisionResponse> =>
+      get(`/partials/${seg(path)}?version=${version}`),
+    restorePartial: (
+      path: string,
+      body: RestorePartialRequest,
+    ): Promise<RestorePartialResponse> => post(`/partials/${seg(path)}?restore`, body),
     putPartial: (path: string, body: PutPartialRequest): Promise<PutPartialResponse> =>
       request<PutPartialResponse>("PUT", `/partials/${seg(path)}`, body),
     deletePartial: (

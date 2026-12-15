@@ -1,5 +1,5 @@
-import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
-import { Pencil, Plus, Trash2 } from "lucide-solid";
+import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { History, Pencil, Plus, Trash2 } from "lucide-solid";
 import { api, ApiError } from "../api/client";
 import {
   Button,
@@ -13,7 +13,12 @@ import {
   Textarea,
   useToast,
 } from "../ui";
-import type { PartialSummary } from "../../../src/panel/api/types";
+import type {
+  PartialRevisionResponse,
+  PartialRevisionSummary,
+  PartialSummary,
+} from "../../../src/panel/api/types";
+import { diffLines } from "./lineDiff";
 import {
   createLastUpdated,
   errorMessage,
@@ -58,16 +63,33 @@ function partialErrorText(error: unknown, fallback: string): string {
   return errorMessage(error, fallback);
 }
 
+/** Restore errors: a 409 means the partial changed meanwhile — say so plainly. */
+function restoreErrorText(error: unknown): string {
+  if (error instanceof ApiError && error.status === 409) {
+    const details = error.details;
+    if (details !== null && typeof details === "object") {
+      const currentVersion = (details as Record<string, unknown>)["currentVersion"];
+      if (typeof currentVersion === "number" || currentVersion === null) {
+        return `内容已变化：当前最新版本为 v${String(currentVersion ?? "（无）")}，请重新加载后重试`;
+      }
+    }
+    return "内容已变化，请重新加载后重试";
+  }
+  return partialErrorText(error, "恢复失败");
+}
+
 export function PartialsPage() {
   usePageTitle("提示词片段");
   const toast = useToast();
-  const [partialsRes, { refetch, mutate }] = createResource(() => api.partials());
+  const [partialsRes, { refetch, mutate }] = createResource(() =>
+    api.partials({ includeDeleted: true }),
+  );
   const { updatedAt, markUpdated } = createLastUpdated();
   trackResourceUpdated(partialsRes, markUpdated);
 
   const handleRefresh = async () => {
     const data = hasResourceData(partialsRes)
-      ? await api.partials()
+      ? await api.partials({ includeDeleted: true })
       : await refetchOrThrow(partialsRes, refetch);
     mutate(data);
     markUpdated();
@@ -163,6 +185,111 @@ export function PartialsPage() {
     }
   };
 
+  // History / restore state. currentVersion is null while the partial is
+  // deleted (or not yet loaded); currentContent is "" in that case.
+  const [historyOpen, setHistoryOpen] = createSignal(false);
+  const [historyPath, setHistoryPath] = createSignal<string | null>(null);
+  const [historyRevisions, setHistoryRevisions] = createSignal<PartialRevisionSummary[]>([]);
+  const [historyLoading, setHistoryLoading] = createSignal(false);
+  const [historyError, setHistoryError] = createSignal<string | null>(null);
+  const [currentVersion, setCurrentVersion] = createSignal<number | null>(null);
+  const [currentContent, setCurrentContent] = createSignal("");
+  const [selectedVersion, setSelectedVersion] = createSignal<number | null>(null);
+  const [selectedRevision, setSelectedRevision] = createSignal<PartialRevisionResponse | null>(null);
+  const [selectionError, setSelectionError] = createSignal<string | null>(null);
+
+  const selectedDiff = createMemo(() =>
+    diffLines(currentContent(), selectedRevision()?.content ?? ""),
+  );
+
+  const loadHistory = async (path: string) => {
+    setHistoryPath(path);
+    setHistoryOpen(true);
+    setHistoryRevisions([]);
+    setHistoryError(null);
+    setCurrentVersion(null);
+    setCurrentContent("");
+    setSelectedVersion(null);
+    setSelectedRevision(null);
+    setSelectionError(null);
+    setHistoryLoading(true);
+    const stillCurrent = () => historyPath() === path && historyOpen();
+    try {
+      const revisions = await api.partialRevisions(path);
+      if (!stillCurrent()) return;
+      setHistoryRevisions(revisions.revisions);
+      try {
+        const detail = await api.partial(path);
+        if (!stillCurrent()) return;
+        setCurrentContent(detail.content);
+        setCurrentVersion(detail.version);
+      } catch (error) {
+        if (!stillCurrent()) return;
+        if (error instanceof ApiError && error.status === 404) {
+          // Currently deleted: diff/restore operate against "no content".
+          setCurrentContent("");
+          setCurrentVersion(null);
+        } else {
+          setHistoryError(partialErrorText(error, "当前内容加载失败"));
+        }
+      }
+    } catch (error) {
+      if (stillCurrent()) {
+        setHistoryError(partialErrorText(error, "历史版本加载失败"));
+      }
+    } finally {
+      if (stillCurrent()) setHistoryLoading(false);
+    }
+  };
+
+  const selectRevision = async (version: number) => {
+    const path = historyPath();
+    if (path === null) return;
+    setSelectedVersion(version);
+    setSelectedRevision(null);
+    setSelectionError(null);
+    try {
+      const revision = await api.partialRevision(path, version);
+      if (historyPath() === path && selectedVersion() === version) {
+        setSelectedRevision(revision);
+      }
+    } catch (error) {
+      if (historyPath() === path && selectedVersion() === version) {
+        setSelectionError(partialErrorText(error, "版本内容加载失败"));
+      }
+    }
+  };
+
+  // Restore confirmation state.
+  const [restoreTarget, setRestoreTarget] = createSignal<{
+    path: string;
+    version: number;
+    baseVersion: number | null;
+  } | null>(null);
+  const [restoring, setRestoring] = createSignal(false);
+  const [restoreError, setRestoreError] = createSignal<string | null>(null);
+
+  const doRestore = async () => {
+    const target = restoreTarget();
+    if (target === null) return;
+    setRestoreError(null);
+    setRestoring(true);
+    try {
+      const restored = await api.restorePartial(target.path, {
+        version: target.version,
+        baseVersion: target.baseVersion,
+      });
+      toast.success(`片段已恢复为版本 ${restored.version}`);
+      setRestoreTarget(null);
+      void refetch();
+      await loadHistory(target.path);
+    } catch (error) {
+      setRestoreError(restoreErrorText(error));
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -194,6 +321,7 @@ export function PartialsPage() {
         <Match when={partialsRes() !== undefined}>
           <Show when={partialsRes()}>
             {(data) => (
+              <>
               <Table
                 caption="提示词片段"
                 empty={data().partials.length === 0}
@@ -223,6 +351,14 @@ export function PartialsPage() {
                           <Button
                             variant="ghost"
                             size="sm"
+                            onClick={() => void loadHistory(partial.path)}
+                          >
+                            <History size={14} />
+                            历史
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             onClick={() => void openEdit(partial)}
                           >
                             <Pencil size={14} />
@@ -245,6 +381,48 @@ export function PartialsPage() {
                   )}
                 </For>
               </Table>
+              <Show when={(data().deleted ?? []).length > 0}>
+                <h2>已删除片段</h2>
+                <p class="muted">
+                  以下片段当前已删除；打开历史后选择任一未删除版本即可恢复（恢复会生成新版本）。
+                </p>
+                <Table
+                  caption="已删除片段"
+                  columns={[
+                    { label: "路径" },
+                    { label: "删除版本" },
+                    { label: "删除时间" },
+                    { label: "删除者" },
+                    { label: "操作" },
+                  ]}
+                >
+                  <For each={data().deleted ?? []}>
+                    {(partial) => (
+                      <tr>
+                        <td>{partial.path}</td>
+                        <td>v{partial.version}（已删除）</td>
+                        <td>
+                          <RelativeTime time={partial.updatedAt} />
+                        </td>
+                        <td>{partial.updatedBy ?? "—"}</td>
+                        <td>
+                          <span class="cell-actions">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void loadHistory(partial.path)}
+                            >
+                              <History size={14} />
+                              历史
+                            </Button>
+                          </span>
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </Table>
+              </Show>
+              </>
             )}
           </Show>
         </Match>
@@ -334,6 +512,138 @@ export function PartialsPage() {
         <Show when={deleteError() !== null}>
           <p class="banner banner-error" role="alert">
             {deleteError()}
+          </p>
+        </Show>
+      </Dialog>
+
+      <Dialog
+        open={historyOpen()}
+        title={`历史版本 · ${historyPath() ?? ""}`}
+        description="选择任意历史版本查看内容，并可将其恢复为新的当前版本；恢复后下一次分发立即生效。删除版本不能恢复。"
+        wide
+        onClose={() => setHistoryOpen(false)}
+        footer={
+          <Button variant="ghost" onClick={() => setHistoryOpen(false)}>
+            关闭
+          </Button>
+        }
+      >
+        <Show when={historyError() !== null}>
+          <p class="banner banner-error" role="alert">
+            {historyError()}
+          </p>
+        </Show>
+        <Show
+          when={!historyLoading()}
+          fallback={<p class="muted">正在加载历史版本…</p>}
+        >
+          <div class="stack">
+            <ul>
+              <For each={historyRevisions()}>
+                {(revision) => (
+                  <li>
+                    <Button
+                      variant={selectedVersion() === revision.version ? "primary" : "ghost"}
+                      size="sm"
+                      onClick={() => void selectRevision(revision.version)}
+                    >
+                      v{revision.version}
+                      {revision.deleted ? " · 已删除" : ""}
+                      {!revision.deleted && currentVersion() === revision.version ? " · 当前" : ""}
+                    </Button>{" "}
+                    <span class="muted">
+                      {revision.createdBy ?? "—"} · <RelativeTime time={revision.createdAt} /> ·{" "}
+                      {revision.bytes.toLocaleString()} B
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={selectionError() !== null}>
+              <p class="banner banner-error" role="alert">
+                {selectionError()}
+              </p>
+            </Show>
+            <Show
+              when={selectedRevision()}
+              fallback={<p class="muted">选择上方版本查看内容，并与当前内容进行比较。</p>}
+            >
+              {(revision) => (
+                <div class="stack">
+                  <h3>
+                    版本内容 v{revision().version}
+                    {revision().deleted ? "（已删除）" : ""}
+                  </h3>
+                  <pre class="diff-box">{revision().content ?? ""}</pre>
+                  <h3>与当前内容的差异</h3>
+                  <p class="muted">
+                    {currentVersion() === null
+                      ? "当前片段已删除，以下差异即该版本相对空内容的全部新增行。"
+                      : `相对当前版本 v${currentVersion()}：「+」为该版本新增、「-」为当前版本独有。`}
+                  </p>
+                  <div class="diff-box" aria-label="与当前内容的差异">
+                    <For each={selectedDiff()}>
+                      {(line) => (
+                        <div
+                          class={`diff-line ${line.op === "+" ? "diff-add" : line.op === "-" ? "diff-del" : ""}`}
+                        >
+                          {`${line.op === " " ? " " : line.op} ${line.line}`}
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                  <Show
+                    when={!revision().deleted && selectedVersion() !== currentVersion()}
+                    fallback={
+                      <p class="muted">
+                        {revision().deleted
+                          ? "删除版本不能恢复，请选择其他版本。"
+                          : "已是当前版本，无需恢复。"}
+                      </p>
+                    }
+                  >
+                    <div>
+                      <Button
+                        variant="primary"
+                        onClick={() => {
+                          setRestoreError(null);
+                          setRestoreTarget({
+                            path: historyPath() ?? "",
+                            version: selectedVersion() as number,
+                            baseVersion: currentVersion(),
+                          });
+                        }}
+                      >
+                        恢复此版本
+                      </Button>
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </Show>
+          </div>
+        </Show>
+      </Dialog>
+
+      <Dialog
+        open={restoreTarget() !== null}
+        title="恢复片段版本"
+        description={`确定将 ${restoreTarget()?.path ?? ""} 恢复到版本 v${restoreTarget()?.version ?? ""}？恢复会生成一个新版本，当前内容保持不变；下一次分发立即生效。`}
+        onClose={() => setRestoreTarget(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRestoreTarget(null)}>
+              取消
+            </Button>
+            <Button variant="primary" loading={restoring()} disabled={restoring()} onClick={() => void doRestore()}>
+              确认恢复
+            </Button>
+          </>
+        }
+      >
+        <Show when={restoreError() !== null}>
+          <p class="banner banner-error" role="alert">
+            {restoreError()}
           </p>
         </Show>
       </Dialog>

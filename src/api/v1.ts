@@ -7,10 +7,15 @@ import {
   deletePromptPartial,
   getPartialContentMap,
   getPromptPartial,
+  getPromptPartialRevision,
+  listDeletedPromptPartials,
   listPromptPartialPaths,
+  listPromptPartialRevisions,
   listPromptPartials,
   putPromptPartial,
+  restorePromptPartial,
 } from "../config/partials-store";
+import { promptPartialByteLength } from "../config/partials";
 import {
   daemonSlugWarnings,
   getProject,
@@ -147,10 +152,14 @@ function matchRoute(pathname: string): Route | undefined {
   }
   if (rest.length >= 2 && a === "partials") {
     // The partial path may contain "/": everything after /partials/ is
-    // the (already segment-decoded) relative path.
+    // the (already segment-decoded) relative path. Revision operations
+    // are QUERY parameters on this route (?revisions / ?version=N /
+    // ?restore), never path segments — so a partial literally named
+    // "partials/foo/revisions" stays unambiguous: it is fetched with
+    // no query, and its revisions with ?revisions on its full path.
     return {
       name: "partial",
-      methods: ["GET", "PUT", "DELETE"],
+      methods: ["GET", "PUT", "DELETE", "POST"],
       requiredScope: "config:read",
       partialPath: rest.slice(1).join("/"),
     };
@@ -174,6 +183,24 @@ const putPartialSchema = z.strictObject({
   baseVersion: z.number().int().min(0).nullable(),
   note: z.string().max(500).nullable().optional(),
 });
+
+const restorePartialSchema = z.strictObject({
+  version: z.number().int().min(1),
+  baseVersion: z.number().int().min(0).nullable(),
+  note: z.string().max(500).nullable().optional(),
+});
+
+/** `?includeDeleted=1` (or `true`) on the partials list. */
+function includeDeletedRequested(url: URL): boolean {
+  const raw = url.searchParams.get("includeDeleted");
+  return raw === "1" || raw?.toLowerCase() === "true";
+}
+
+/** Parse a `?version=N` revision selector; null when malformed. */
+function parseVersionParam(raw: string): number | null {
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : null;
+}
 
 type BodyParse<T> = { ok: true; data: T } | { ok: false; response: Response };
 
@@ -240,7 +267,7 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
 
   // Scope gate. whoami accepts any config scope; every route refuses a
   // debug:read-only key (it lacks both config scopes). The partial item
-  // route is read for GET and write for PUT/DELETE.
+  // route is read for GET and write for PUT/DELETE/POST (?restore).
   const requestMethod = request.method.toUpperCase();
   const requiredScope =
     route.name === "partial"
@@ -337,8 +364,25 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
       const projects = await requestDaemonProjects(ctx, daemon.id);
       return apiJsonResponse({ projects });
     }
-    case "partials":
-      return apiJsonResponse({
+    case "partials": {
+      const body: {
+        partials: Array<{
+          path: string;
+          version: number;
+          contentHash: string;
+          updatedAt: number;
+          bytes: number;
+        }>;
+        deleted?: Array<{
+          path: string;
+          version: number;
+          contentHash: string | null;
+          updatedAt: number | null;
+          updatedBy: string | null;
+          bytes: number;
+          deleted: true;
+        }>;
+      } = {
         partials: listPromptPartials(ctx.sql).map((partial) => ({
           path: partial.path,
           version: partial.version,
@@ -346,10 +390,95 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
           updatedAt: partial.updatedAt,
           bytes: partial.bytes,
         })),
-      });
+      };
+      if (includeDeletedRequested(new URL(request.url))) {
+        body.deleted = listDeletedPromptPartials(ctx.sql).map((partial) => ({
+          path: partial.path,
+          version: partial.version,
+          contentHash: partial.contentHash,
+          updatedAt: partial.updatedAt,
+          updatedBy: partial.updatedBy,
+          bytes: partial.bytes,
+          deleted: true as const,
+        }));
+      }
+      return apiJsonResponse(body);
+    }
     case "partial": {
       const rawPath = route.partialPath as string;
       if (effectiveMethod === "GET") {
+        // Revision views are query selectors on the full path (see
+        // matchRoute): ?revisions lists history newest-first,
+        // ?version=N fetches one revision; both together is a 400.
+        const url = new URL(request.url);
+        const hasRevisions = url.searchParams.has("revisions");
+        const rawVersion = url.searchParams.get("version");
+        if (hasRevisions && rawVersion !== null) {
+          return apiErrorResponse(400, "validation_failed", "revisions and version are mutually exclusive", {
+            errors: [{ path: ["version"], message: "use either revisions or version, not both" }],
+          });
+        }
+        if (hasRevisions) {
+          let revisions: ReturnType<typeof listPromptPartialRevisions>;
+          try {
+            revisions = listPromptPartialRevisions(ctx.sql, rawPath);
+          } catch (error) {
+            return apiErrorResponse(422, "validation_failed", "invalid prompt partial path", {
+              errors: [
+                {
+                  path: ["path"],
+                  message: error instanceof Error ? error.message : "invalid prompt partial path",
+                },
+              ],
+            });
+          }
+          if (revisions.length === 0) {
+            return apiErrorResponse(404, "not_found", "prompt partial not found");
+          }
+          return apiJsonResponse({
+            revisions: [...revisions].reverse().map((revision) => ({
+              version: revision.version,
+              contentHash: revision.contentHash,
+              createdAt: revision.createdAt,
+              createdBy: revision.createdBy,
+              deleted: revision.deleted,
+              bytes: revision.content === null ? 0 : promptPartialByteLength(revision.content),
+            })),
+          });
+        }
+        if (rawVersion !== null) {
+          const version = parseVersionParam(rawVersion);
+          if (version === null) {
+            return apiErrorResponse(400, "validation_failed", "version must be a version number", {
+              errors: [{ path: ["version"], message: "must be a version number" }],
+            });
+          }
+          let revision: ReturnType<typeof getPromptPartialRevision>;
+          try {
+            revision = getPromptPartialRevision(ctx.sql, rawPath, version);
+          } catch (error) {
+            return apiErrorResponse(422, "validation_failed", "invalid prompt partial path", {
+              errors: [
+                {
+                  path: ["path"],
+                  message: error instanceof Error ? error.message : "invalid prompt partial path",
+                },
+              ],
+            });
+          }
+          if (revision === undefined) {
+            return apiErrorResponse(404, "not_found", "prompt partial revision not found");
+          }
+          return apiJsonResponse({
+            path: revision.path,
+            version: revision.version,
+            content: revision.content,
+            contentHash: revision.contentHash,
+            createdAt: revision.createdAt,
+            createdBy: revision.createdBy,
+            deleted: revision.deleted,
+          });
+        }
         let partial: ReturnType<typeof getPromptPartial>;
         try {
           partial = getPromptPartial(ctx.sql, rawPath);
@@ -373,6 +502,36 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
           contentHash: partial.contentHash,
           updatedAt: partial.updatedAt,
         });
+      }
+      if (effectiveMethod === "POST") {
+        // POST is the restore verb, and only with ?restore: a bare POST
+        // to a partial path is not a route.
+        if (!new URL(request.url).searchParams.has("restore")) {
+          return apiErrorResponse(405, "method_not_allowed", "method not allowed");
+        }
+        const body = await readBody(request, restorePartialSchema);
+        if (!body.ok) return body.response;
+        const result = await restorePromptPartial(ctx, {
+          path: rawPath,
+          version: body.data.version,
+          baseVersion: body.data.baseVersion,
+          actor: principal.actor,
+          note: body.data.note ?? null,
+        });
+        if (!result.ok) {
+          if (result.kind === "not_found") {
+            return apiErrorResponse(404, "not_found", "prompt partial revision not found");
+          }
+          if (result.kind === "conflict") {
+            return apiErrorResponse(409, "conflict", "prompt partial version conflict", {
+              currentVersion: result.currentVersion,
+            });
+          }
+          return apiErrorResponse(422, "validation_failed", "prompt partial validation failed", {
+            errors: result.errors,
+          });
+        }
+        return apiJsonResponse({ path: result.path, version: result.version });
       }
       if (effectiveMethod === "PUT") {
         const body = await readBody(request, putPartialSchema, BODY_LIMIT_PARTIAL);

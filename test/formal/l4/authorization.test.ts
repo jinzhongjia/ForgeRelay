@@ -100,11 +100,13 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/configs/:projectId/diff": { access: "session", methods: ["GET"], allow: [400] },
   "/panel/api/configs/:projectId/revisions/:version": { access: "session", methods: ["GET"], allow: [404] },
   "/panel/api/partials": { access: "session", methods: ["GET"], allow: [200] },
-  // GET missing -> 404; PUT {} -> 400 (schema); DELETE missing -> 404.
+  // GET missing -> 404; PUT {} -> 400 (schema); DELETE missing -> 404;
+  // POST without ?restore -> 405 (restore itself needs ?restore + a
+  // {version, baseVersion} body, so {} can never reach it here).
   "/panel/api/partials/:partialPath": {
     access: "session",
-    methods: ["DELETE", "GET", "PUT"],
-    allow: [400, 404],
+    methods: ["DELETE", "GET", "POST", "PUT"],
+    allow: [400, 404, 405],
   },
   "/panel/api/simulate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/inbox": { access: "session", methods: ["GET"], allow: [200] },

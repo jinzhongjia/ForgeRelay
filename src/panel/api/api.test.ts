@@ -1971,4 +1971,91 @@ describe("panel prompt partials API", () => {
     const missing = await api(get(`/panel/api/partials/${enc("partials/shared.md")}`), deps);
     expect(missing.status).toBe(404);
   });
+
+  it("revisions, single revision and restore (CSRF-gated), plus includeDeleted round-trip", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const base = `/panel/api/partials/${enc("partials/shared.md")}`;
+
+    function restorePartial(body: unknown, query = "?restore"): Request {
+      return new Request(`${BASE}${base}${query}`, {
+        method: "POST",
+        headers: validMutationHeaders(),
+        body: JSON.stringify(body),
+      });
+    }
+
+    expect((await api(putPartial("partials/shared.md", { content: "panel alpha", baseVersion: null }), deps)).status).toBe(200);
+    expect((await api(putPartial("partials/shared.md", { content: "panel beta", baseVersion: 1 }), deps)).status).toBe(200);
+
+    // ?revisions newest-first without content; ?version=N with content.
+    const revisions = await jsonBody(await api(get(`${base}?revisions`), deps));
+    expect(revisions.revisions.map((r: any) => r.version)).toEqual([2, 1]);
+    expect(revisions.revisions[0]).toMatchObject({
+      createdBy: USERNAME,
+      deleted: false,
+      bytes: 10, // UTF-8 length of "panel beta"
+    });
+    expect(revisions.revisions[0].content).toBeUndefined();
+
+    const single = await jsonBody(await api(get(`${base}?version=1`), deps));
+    expect(single).toMatchObject({ path: "partials/shared.md", version: 1, content: "panel alpha", deleted: false });
+
+    expect((await api(get(`${base}?version=99`), deps)).status).toBe(404);
+    expect((await api(get(`${base}?version=abc`), deps)).status).toBe(400);
+    expect((await api(get(`${base}?revisions&version=1`), deps)).status).toBe(400);
+    expect((await api(get(`/panel/api/partials/${enc("partials/nope.md")}?revisions`), deps)).status).toBe(404);
+
+    // Bare POST (no ?restore) is 405; restore without CSRF header is 403 and writes nothing.
+    expect((await api(restorePartial({ version: 1, baseVersion: 2 }, ""), deps)).status).toBe(405);
+    const noCsrf = await api(
+      postRaw(
+        `${base}?restore`,
+        JSON.stringify({ version: 1, baseVersion: 2 }),
+        { "content-type": "application/json", Origin: BASE },
+        "POST",
+      ),
+      deps,
+    );
+    expect(noCsrf.status).toBe(403);
+    expect(((await jsonBody(await api(get(base), deps))).version)).toBe(2);
+
+    // Stale baseVersion -> 409 with currentVersion in details.
+    const conflict = await api(restorePartial({ version: 1, baseVersion: 1 }), deps);
+    expect(conflict.status).toBe(409);
+    expect(((await jsonBody(conflict)).error.details.currentVersion)).toBe(2);
+
+    // Successful restore: new version, old content, audit actor = session user.
+    const restored = await api(restorePartial({ version: 1, baseVersion: 2 }), deps);
+    expect(restored.status).toBe(200);
+    expect(await jsonBody(restored)).toEqual({ path: "partials/shared.md", version: 3 });
+    expect(((await jsonBody(await api(get(base), deps))).content)).toBe("panel alpha");
+    const restoreAudit = auditRows(ctx).filter((row) => row.action === "prompt_partial.restore");
+    expect(restoreAudit).toHaveLength(1);
+    expect(restoreAudit[0]?.actor).toBe(USERNAME);
+    expect(JSON.parse(restoreAudit[0]?.detail ?? "{}")).toMatchObject({
+      path: "partials/shared.md",
+      fromVersion: 1,
+      version: 3,
+    });
+    expect(restoreAudit[0]?.detail ?? "").not.toContain("panel alpha");
+
+    // Delete, then the deleted list + deletion-row refusal + bring-back flow.
+    expect((await api(deletePartial("partials/shared.md", "?baseVersion=3"), deps)).status).toBe(200);
+    const plainList = await jsonBody(await api(get("/panel/api/partials"), deps));
+    expect(plainList.deleted).toBeUndefined();
+    const withDeleted = await jsonBody(await api(get("/panel/api/partials?includeDeleted=1"), deps));
+    expect(withDeleted.deleted).toEqual([
+      expect.objectContaining({ path: "partials/shared.md", version: 4, deleted: true, updatedBy: USERNAME }),
+    ]);
+
+    const deletionRestore = await api(restorePartial({ version: 4, baseVersion: null }), deps);
+    expect(deletionRestore.status).toBe(422);
+
+    const back = await api(restorePartial({ version: 2, baseVersion: null }), deps);
+    expect(back.status).toBe(200);
+    expect(await jsonBody(back)).toEqual({ path: "partials/shared.md", version: 5 });
+    expect(((await jsonBody(await api(get(base), deps))).content)).toBe("panel beta");
+  });
 });

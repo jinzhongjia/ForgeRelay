@@ -71,6 +71,7 @@ import {
   handleGetPartial,
   handleListPartials,
   handlePutPartial,
+  handleRestorePartial,
 } from "./partials";
 import { handleOverview } from "./session";
 import { handleGetReceipt, handleListReceipts, handleSimulate } from "./simulator";
@@ -432,6 +433,7 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a !== undefined && rest.length === 2) {
         if (request.method.toUpperCase() === "GET") return handleGetPartial(ac, a);
         if (request.method.toUpperCase() === "PUT") return handlePutPartial(ac, a, await mutationBody());
+        if (request.method.toUpperCase() === "POST") return handleRestorePartial(ac, a, await mutationBody());
         if (request.method.toUpperCase() === "DELETE") return handleDeletePartial(ac, a, await mutationBody());
         assertMethod(request, "PUT");
       }

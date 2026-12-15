@@ -53,6 +53,21 @@ export interface PromptPartialRevision {
   deleted: boolean;
 }
 
+/**
+ * Summary of a currently-deleted partial (its latest revision is a
+ * deletion and no live row exists). `version` is the deletion revision's
+ * version; `updatedAt`/`updatedBy` describe that deletion.
+ */
+export interface DeletedPromptPartialSummary {
+  path: string;
+  version: number;
+  contentHash: string | null;
+  updatedAt: number | null;
+  updatedBy: string | null;
+  bytes: number;
+  deleted: true;
+}
+
 export interface PromptPartialUsage {
   projectId: string;
   repo: string;
@@ -72,6 +87,28 @@ export interface PutPromptPartialInput {
 
 export type PutPromptPartialResult =
   | { ok: true; path: string; version: number; contentHash: string }
+  | { ok: false; kind: "validation"; errors: ConfigIssue[] }
+  | { ok: false; kind: "conflict"; currentVersion: number | null };
+
+export interface RestorePromptPartialInput {
+  /** Raw include path; validated/normalized by the store. */
+  path: string;
+  /** Revision version to restore. */
+  version: number;
+  /** Current version the restore is based on; null when currently deleted. */
+  baseVersion: number | null;
+  actor: string;
+  note?: string | null;
+  /**
+   * Epoch-ms override (injected clock). When omitted, `ctx.now()` is used
+   * (ctx overload); the Sql overload requires it.
+   */
+  now?: number;
+}
+
+export type RestorePromptPartialResult =
+  | { ok: true; path: string; version: number; contentHash: string; fromVersion: number }
+  | { ok: false; kind: "not_found" }
   | { ok: false; kind: "validation"; errors: ConfigIssue[] }
   | { ok: false; kind: "conflict"; currentVersion: number | null };
 
@@ -164,6 +201,18 @@ export function getPartialContentMap(sql: Sql): ReadonlyMap<string, string> {
   return map;
 }
 
+function rowToRevision(row: RevisionRow): PromptPartialRevision {
+  return {
+    path: row.path,
+    version: row.version,
+    content: row.content,
+    contentHash: row.content_hash,
+    createdAt: row.created_at,
+    createdBy: row.created_by,
+    deleted: row.deleted === 1,
+  };
+}
+
 export function listPromptPartialRevisions(
   sql: Sql,
   path: string,
@@ -175,14 +224,52 @@ export function listPromptPartialRevisions(
         "FROM prompt_partial_revisions WHERE path = ? ORDER BY version ASC",
       normalized,
     )
+    .map(rowToRevision);
+}
+
+/**
+ * One revision of a partial by version (content included; `content` is
+ * null only for legacy rows without content). Throws on an invalid path
+ * (same validation as the other getters); returns undefined when the
+ * path or version is unknown.
+ */
+export function getPromptPartialRevision(
+  sql: Sql,
+  path: string,
+  version: number,
+): PromptPartialRevision | undefined {
+  const normalized = validatePromptPartialPath(path);
+  const row = sql.one<RevisionRow>(
+    "SELECT path, version, content, content_hash, created_at, created_by, deleted " +
+      "FROM prompt_partial_revisions WHERE path = ? AND version = ?",
+    normalized,
+    version,
+  );
+  return row === undefined ? undefined : rowToRevision(row);
+}
+
+/**
+ * Partials that are currently deleted: their latest revision is a
+ * deletion row and no live row exists. Ordered by path.
+ */
+export function listDeletedPromptPartials(sql: Sql): DeletedPromptPartialSummary[] {
+  return sql
+    .all<RevisionRow>(
+      "SELECT r.path, r.version, r.content, r.content_hash, r.created_at, r.created_by, r.deleted " +
+        "FROM prompt_partial_revisions r " +
+        "WHERE r.deleted = 1 " +
+        "AND NOT EXISTS (SELECT 1 FROM prompt_partials p WHERE p.path = r.path) " +
+        "AND r.version = (SELECT MAX(version) FROM prompt_partial_revisions WHERE path = r.path) " +
+        "ORDER BY r.path ASC",
+    )
     .map((row) => ({
       path: row.path,
       version: row.version,
-      content: row.content,
       contentHash: row.content_hash,
-      createdAt: row.created_at,
-      createdBy: row.created_by,
-      deleted: row.deleted === 1,
+      updatedAt: row.created_at,
+      updatedBy: row.created_by,
+      bytes: row.content === null ? 0 : promptPartialByteLength(row.content),
+      deleted: true as const,
     }));
 }
 
@@ -256,17 +343,27 @@ function validationErrorsForContent(content: string): ConfigIssue[] {
   }));
 }
 
+/** Minimal injected deps the put core needs (sql + clock). */
+interface PartialStoreDeps {
+  sql: Sql;
+  now: () => number;
+}
+
 /**
- * Create or update a partial with optimistic concurrency. Validates the
- * path, the content byte limit, and the content's templates against the
- * static variables only (partials are global: no `inputs.*`, no
- * `routing.*`), then the count/total limits against the live library.
- * Writes the revision row and an audit row on success; content is never
- * logged or audited.
+ * Shared create/update core behind `putPromptPartial` and
+ * `restorePromptPartial`: validates the path, the content byte limit, and
+ * the content's templates against the static variables only (partials are
+ * global: no `inputs.*`, no `routing.*`), then the count/total limits
+ * against the live library and the optimistic `baseVersion` check inside
+ * one transaction. Writes the revision row and an audit row on success;
+ * content is never logged or audited. `auditExtra` carries caller-specific
+ * audit metadata fields (restore adds path/fromVersion).
  */
-export async function putPromptPartial(
-  ctx: HubContext,
+async function putPromptPartialCore(
+  deps: PartialStoreDeps,
   input: PutPromptPartialInput,
+  auditAction: string,
+  auditExtra: Record<string, unknown>,
 ): Promise<PutPromptPartialResult> {
   let path: string;
   try {
@@ -294,7 +391,7 @@ export async function putPromptPartial(
   }
 
   const contentHash = await hashPromptPartialContent(input.content);
-  const { sql } = ctx;
+  const { sql } = deps;
 
   return sql.transaction((): PutPromptPartialResult => {
     const existing = getRow(sql, path);
@@ -340,7 +437,7 @@ export async function putPromptPartial(
       };
     }
 
-    const now = ctx.now();
+    const now = deps.now();
     let version: number;
     if (existing !== undefined) {
       version = existing.version + 1;
@@ -386,8 +483,11 @@ export async function putPromptPartial(
       now,
       input.actor,
     );
-    audit(ctx, input.actor, "partial.put", path, {
+    // audit() only reads ctx.sql/ctx.now(), so the minimal deps shim is
+    // a faithful HubContext for its purposes.
+    audit(deps as HubContext, input.actor, auditAction, path, {
       version,
+      ...auditExtra,
       baseVersion: input.baseVersion,
       bytes,
       contentHash,
@@ -397,6 +497,129 @@ export async function putPromptPartial(
     });
     return { ok: true, path, version, contentHash };
   });
+}
+
+/**
+ * Create or update a partial with optimistic concurrency. Validates the
+ * path, the content byte limit, and the content's templates against the
+ * static variables only (partials are global: no `inputs.*`, no
+ * `routing.*`), then the count/total limits against the live library.
+ * Writes the revision row and an audit row on success; content is never
+ * logged or audited.
+ */
+export async function putPromptPartial(
+  ctx: HubContext,
+  input: PutPromptPartialInput,
+): Promise<PutPromptPartialResult> {
+  return putPromptPartialCore(
+    { sql: ctx.sql, now: () => ctx.now() },
+    input,
+    "partial.put",
+    {},
+  );
+}
+
+/**
+ * Restore a partial to an earlier revision: writes a NEW version whose
+ * content equals the chosen revision's content, through the same code
+ * path as `putPromptPartial` (same path/content/limit/template
+ * validation, same optimistic `baseVersion` check, revision row), with a
+ * distinct `prompt_partial.restore` audit action whose detail carries
+ * {path, fromVersion, version} — never content. The restored version is
+ * read live at the next dispatch, exactly like a normal put.
+ *
+ * A deletion revision cannot be restored (validation). When the partial
+ * is currently deleted, `baseVersion` must be null (put's create
+ * semantics) and the version sequence continues after the deletion row.
+ * Unknown path/version → `not_found`. Overloads accept either the hub
+ * context or a bare Sql with an injected `now`.
+ */
+export async function restorePromptPartial(
+  ctx: HubContext,
+  input: RestorePromptPartialInput,
+): Promise<RestorePromptPartialResult>;
+export async function restorePromptPartial(
+  sql: Sql,
+  input: RestorePromptPartialInput & { now: number },
+): Promise<RestorePromptPartialResult>;
+export async function restorePromptPartial(
+  depsOrSql: HubContext | Sql,
+  input: RestorePromptPartialInput,
+): Promise<RestorePromptPartialResult> {
+  const isCtx = (depsOrSql as HubContext).sql !== undefined;
+  const sql = isCtx ? (depsOrSql as HubContext).sql : (depsOrSql as Sql);
+  // An injected `now` wins for both revision timestamps and the audit row.
+  const deps: PartialStoreDeps =
+    input.now !== undefined
+      ? { sql, now: () => input.now as number }
+      : isCtx
+        ? { sql, now: () => (depsOrSql as HubContext).now() }
+        : (() => {
+            throw new Error("restorePromptPartial(sql, …) requires an injected now");
+          })();
+
+  let path: string;
+  try {
+    path = validatePromptPartialPath(input.path);
+  } catch (error) {
+    return {
+      ok: false,
+      kind: "validation",
+      errors: [
+        { path: ["path"], message: error instanceof Error ? error.message : "invalid prompt partial path" },
+      ],
+    };
+  }
+
+  const revision = getPromptPartialRevision(sql, path, input.version);
+  if (revision === undefined) {
+    return { ok: false, kind: "not_found" };
+  }
+  if (revision.deleted) {
+    return {
+      ok: false,
+      kind: "validation",
+      errors: [
+        {
+          path: ["version"],
+          message: `revision ${input.version} is a deletion and cannot be restored`,
+        },
+      ],
+    };
+  }
+  if (revision.content === null) {
+    return {
+      ok: false,
+      kind: "validation",
+      errors: [
+        {
+          path: ["version"],
+          message: `revision ${input.version} has no content to restore`,
+        },
+      ],
+    };
+  }
+
+  const result = await putPromptPartialCore(
+    deps,
+    {
+      path,
+      content: revision.content,
+      baseVersion: input.baseVersion,
+      actor: input.actor,
+      note: input.note ?? null,
+    },
+    "prompt_partial.restore",
+    { path, fromVersion: input.version },
+  );
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    path: result.path,
+    version: result.version,
+    contentHash: result.contentHash,
+    fromVersion: input.version,
+  };
 }
 
 /**

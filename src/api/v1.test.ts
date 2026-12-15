@@ -660,4 +660,278 @@ describe("v1 prompt partials API", () => {
     expect(gone.status).toBe(404);
     await gone.text();
   });
+
+  it("revisions list + single revision + restore, with scopes and 400/404/405/409", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const writer = await mint(ctx, accountId, ["config:read", "config:write"]);
+    const reader = await mint(ctx, accountId, ["config:read"]);
+    const debug = await mint(ctx, accountId, ["debug:read"], "debug-history");
+
+    const put = (content: string, baseVersion: number | null) =>
+      handleV1Request(
+        ctx,
+        v1Request("/api/v1/partials/partials/foo.md", {
+          token: writer.key,
+          method: "PUT",
+          body: { content, baseVersion },
+        }),
+      );
+    expect((await put("alpha ${{ event.title }}", null)).status).toBe(200);
+    expect((await put("beta", 1)).status).toBe(200);
+
+    // ?revisions: newest first, no content field.
+    const list = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?revisions", { token: reader.key }));
+    expect(list.status).toBe(200);
+    const listBody = (await list.json()) as { revisions: Array<Record<string, unknown>> };
+    expect(listBody.revisions.map((r) => r.version)).toEqual([2, 1]);
+    expect(listBody.revisions[0]).toMatchObject({
+      contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      createdAt: expect.any(Number),
+      createdBy: `token:${writer.prefix}`,
+      deleted: false,
+      bytes: promptPartialByteLength("beta"),
+    });
+    expect(listBody.revisions[0]).not.toHaveProperty("content");
+    expect(listBody.revisions[1]?.bytes).toBe(promptPartialByteLength("alpha ${{ event.title }}"));
+
+    // ?version=N: one revision with content.
+    const single = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?version=1", { token: reader.key }));
+    expect(single.status).toBe(200);
+    expect(await single.json()).toEqual({
+      path: "partials/foo.md",
+      version: 1,
+      content: "alpha ${{ event.title }}",
+      contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      createdAt: expect.any(Number),
+      createdBy: `token:${writer.prefix}`,
+      deleted: false,
+    });
+
+    // Unknowns and malformed selectors.
+    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?version=99", { token: reader.key }))).status).toBe(404);
+    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/nope.md?revisions", { token: reader.key }))).status).toBe(404);
+    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/nope.md?version=1", { token: reader.key }))).status).toBe(404);
+    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?version=abc", { token: reader.key }))).status).toBe(400);
+    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?revisions&version=1", { token: reader.key }))).status).toBe(400);
+
+    // Restore gates: reader token and debug key refused; bare POST is 405.
+    const readerRestore = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md?restore", {
+        token: reader.key,
+        method: "POST",
+        body: { version: 1, baseVersion: 2 },
+      }),
+    );
+    expect(readerRestore.status).toBe(403);
+    expect(((await readerRestore.json()) as Record<string, unknown>).required).toBe("config:write");
+    const debugRestore = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md?restore", {
+        token: debug.key,
+        method: "POST",
+        body: { version: 1, baseVersion: 2 },
+      }),
+    );
+    expect(debugRestore.status).toBe(403);
+    await debugRestore.text();
+    const barePost = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 1, baseVersion: 2 },
+      }),
+    );
+    expect(barePost.status).toBe(405);
+    await barePost.text();
+
+    // Stale baseVersion -> 409 {currentVersion}; unknown version -> 404.
+    const conflict = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md?restore", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 1, baseVersion: 1 },
+      }),
+    );
+    expect(conflict.status).toBe(409);
+    expect(((await conflict.json()) as Record<string, unknown>).currentVersion).toBe(2);
+    const unknownVersion = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md?restore", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 99, baseVersion: 2 },
+      }),
+    );
+    expect(unknownVersion.status).toBe(404);
+    await unknownVersion.text();
+
+    // Successful restore writes a NEW version with the old content.
+    const restored = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md?restore", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 1, baseVersion: 2 },
+      }),
+    );
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual({ path: "partials/foo.md", version: 3 });
+    const current = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md", { token: reader.key }));
+    expect(((await current.json()) as { content: string }).content).toBe("alpha ${{ event.title }}");
+
+    const auditRow = ctx.sql.one<{ actor: string; detail: string | null }>(
+      "SELECT actor, detail FROM audit_log WHERE action = 'prompt_partial.restore' ORDER BY id DESC LIMIT 1",
+    );
+    expect(auditRow?.actor).toBe(`token:${writer.prefix}`);
+    expect(JSON.parse(auditRow?.detail ?? "{}")).toMatchObject({ path: "partials/foo.md", fromVersion: 1, version: 3 });
+    expect(auditRow?.detail ?? "").not.toContain("alpha");
+  });
+
+  it("query-scheme routing stays unambiguous for paths ending in /revisions or /restore", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const writer = await mint(ctx, accountId, ["config:read", "config:write"]);
+    const reader = await mint(ctx, accountId, ["config:read"]);
+
+    const putAt = (path: string, content: string, baseVersion: number | null) =>
+      handleV1Request(
+        ctx,
+        v1Request(`/api/v1/partials/${path}`, {
+          token: writer.key,
+          method: "PUT",
+          body: { content, baseVersion },
+        }),
+      );
+    expect((await putAt("partials/foo", "foo v1", null)).status).toBe(200);
+    expect((await putAt("partials/foo", "foo v2", 1)).status).toBe(200);
+    expect((await putAt("partials/foo/revisions", "revisions-path v1", null)).status).toBe(200);
+    expect((await putAt("partials/foo/restore", "restore-path v1", null)).status).toBe(200);
+
+    // A partial literally named .../revisions is a normal partial path.
+    const plain = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo/revisions", { token: reader.key }));
+    expect(plain.status).toBe(200);
+    expect(await plain.json()).toMatchObject({ path: "partials/foo/revisions", content: "revisions-path v1" });
+
+    // Its history is ?revisions on ITS full path (only its own revision).
+    const ownHistory = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo/revisions?revisions", { token: reader.key }));
+    const ownBody = (await ownHistory.json()) as { revisions: Array<Record<string, unknown>> };
+    expect(ownBody.revisions).toHaveLength(1);
+    expect(ownBody.revisions[0]?.bytes).toBe(promptPartialByteLength("revisions-path v1"));
+
+    // ...while partials/foo keeps its own two revisions.
+    const fooHistory = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo?revisions", { token: reader.key }));
+    expect(((await fooHistory.json()) as { revisions: Array<{ version: number }> }).revisions.map((r) => r.version)).toEqual([2, 1]);
+
+    const ownSingle = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo/revisions?version=1", { token: reader.key }));
+    expect(((await ownSingle.json()) as { content: string }).content).toBe("revisions-path v1");
+
+    // A partial literally named .../restore: POST ?restore on it restores IT.
+    const restorePath = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo/restore?restore", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 1, baseVersion: 1 },
+      }),
+    );
+    expect(restorePath.status).toBe(200);
+    expect(await restorePath.json()).toEqual({ path: "partials/foo/restore", version: 2 });
+  });
+
+  it("includeDeleted lists deleted partials; deletion rows cannot restore; deleted partials can come back", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const writer = await mint(ctx, accountId, ["config:read", "config:write"]);
+    const reader = await mint(ctx, accountId, ["config:read"]);
+
+    const put = (content: string, baseVersion: number | null) =>
+      handleV1Request(
+        ctx,
+        v1Request("/api/v1/partials/partials/del.md", {
+          token: writer.key,
+          method: "PUT",
+          body: { content, baseVersion },
+        }),
+      );
+    expect((await put("del v1", null)).status).toBe(200);
+    expect((await put("del v2", 1)).status).toBe(200);
+    const deleted = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/del.md?baseVersion=2", { token: writer.key, method: "DELETE" }),
+    );
+    expect(deleted.status).toBe(200);
+    await deleted.text();
+
+    // Without the flag: no `deleted` field and the path is absent.
+    const plainList = await handleV1Request(ctx, v1Request("/api/v1/partials", { token: reader.key }));
+    const plainBody = (await plainList.json()) as { partials: Array<{ path: string }>; deleted?: unknown };
+    expect(plainBody.partials.map((p) => p.path)).not.toContain("partials/del.md");
+    expect(plainBody.deleted).toBeUndefined();
+
+    // With ?includeDeleted=1 the deletion (revision 3) is listed.
+    const withDeleted = await handleV1Request(ctx, v1Request("/api/v1/partials?includeDeleted=1", { token: reader.key }));
+    const deletedBody = (await withDeleted.json()) as { deleted: Array<Record<string, unknown>> };
+    expect(deletedBody.deleted).toEqual([
+      expect.objectContaining({
+        path: "partials/del.md",
+        version: 3,
+        updatedBy: `token:${writer.prefix}`,
+        deleted: true,
+      }),
+    ]);
+
+    // Current is 404, but history (incl. the deletion row) stays readable.
+    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md", { token: reader.key }))).status).toBe(404);
+    const history = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md?revisions", { token: reader.key }));
+    const historyBody = (await history.json()) as { revisions: Array<Record<string, unknown>> };
+    expect(historyBody.revisions.map((r) => [r.version, r.deleted])).toEqual([
+      [3, true],
+      [2, false],
+      [1, false],
+    ]);
+    const deletionRow = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md?version=3", { token: reader.key }));
+    expect(await deletionRow.json()).toMatchObject({ version: 3, deleted: true, content: "del v2" });
+
+    // Restoring the deletion row -> 422; wrong baseVersion -> 409 (currentVersion null).
+    const restoreDeletion = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/del.md?restore", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 3, baseVersion: null },
+      }),
+    );
+    expect(restoreDeletion.status).toBe(422);
+    await restoreDeletion.text();
+    const conflict = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/del.md?restore", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 2, baseVersion: 3 },
+      }),
+    );
+    expect(conflict.status).toBe(409);
+    expect(((await conflict.json()) as Record<string, unknown>).currentVersion).toBeNull();
+
+    // Bring it back with baseVersion null.
+    const back = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/del.md?restore", {
+        token: writer.key,
+        method: "POST",
+        body: { version: 2, baseVersion: null },
+      }),
+    );
+    expect(back.status).toBe(200);
+    expect(await back.json()).toEqual({ path: "partials/del.md", version: 4 });
+    const current = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md", { token: reader.key }));
+    expect(((await current.json()) as { content: string }).content).toBe("del v2");
+    const afterList = await handleV1Request(ctx, v1Request("/api/v1/partials?includeDeleted=1", { token: reader.key }));
+    expect(((await afterList.json()) as { deleted: Array<{ path: string }> }).deleted).toEqual([]);
+  });
 });
