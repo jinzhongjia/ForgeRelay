@@ -3,9 +3,10 @@ import type { AssetsFetcher } from "./services";
 
 // SPA static serving for /panel (docs/panel-spa-plan.md §1/§2, P3).
 //
-// The Worker runs first for every request (`run_worker_first: true`), the
-// panel router verifies the Cloudflare Access JWT, and only then may this
-// module touch env.ASSETS:
+// The Worker runs first for every request (`run_worker_first: true`).
+// The SPA shell and hashed assets are public (docs/auth-plan.md §5 —
+// they contain no data; every data endpoint under /panel/api/* requires
+// a session), so this module may touch env.ASSETS for /panel paths:
 // - `/panel/assets/<file>` -> the file under web/dist/assets/<file>;
 //   GET/HEAD only, traversal rejected, a missing file is a plain 404 —
 //   never the SPA shell.
@@ -234,25 +235,3 @@ export async function serveSpaShell(
   return new Response(shellResponse.body, { status: 200, headers });
 }
 
-/**
- * 401 for unauthenticated browser (non-API) requests: Cloudflare Access
- * at the edge handles login, but without a valid JWT the Worker serves
- * neither the shell nor any asset. Body keeps the pre-SPA hint text.
- */
-export function unauthorizedHtmlResponse(): Response {
-  const body =
-    "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n" +
-    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" +
-    "<title>401 未登录 · ForgeRelay</title>\n</head>\n<body>\n" +
-    "<h1>401 未登录</h1>\n" +
-    "<p>请通过 Cloudflare Access 登录后再访问面板。</p>\n" +
-    "<p>提示：登录失败时请检查 Access 团队域名（ACCESS_TEAM_DOMAIN）与应用 AUD（ACCESS_AUD）是否与 Access 应用的配置一致。</p>\n" +
-    "</body>\n</html>\n";
-  return new Response(body, {
-    status: 401,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      ...panelSecurityHeaders(),
-    },
-  });
-}

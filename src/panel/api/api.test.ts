@@ -3,6 +3,11 @@ import { stringify } from "yaml";
 import { makeTestContext, type TestContext } from "../../../test/helpers";
 import { getActiveConfig, listProjects, saveConfig } from "../../config/store";
 import { audit } from "../../hub/audit";
+import { ACCOUNT_USERNAME as USERNAME } from "../../auth/setup";
+import { hashPassword } from "../../auth/password";
+import { createSession, sessionCookieName } from "../../auth/sessions";
+import { generateTotpSecret } from "../../auth/totp";
+import { encryptToken } from "../../security/crypto";
 import { handlePanel } from "../router";
 import { handlePanelApi } from "./router";
 import { PANEL_CONTENT_SECURITY_POLICY } from "../security-headers";
@@ -173,18 +178,61 @@ function makeFakeServices(ctx: TestContext): FakeServices {
   return fake;
 }
 
-function makeDeps(ctx: TestContext, services: PanelServices, envOverrides: Partial<PanelDeps["env"]> = {}): PanelDeps {
+function makeDeps(
+  ctx: TestContext,
+  services: PanelServices,
+  overrides: { setupToken?: string } = {},
+): PanelDeps {
   return {
     ctx,
     services,
-    env: {
-      ACCESS_TEAM_DOMAIN: "team.example.com",
-      ACCESS_AUD: "test-aud",
-      DEV_ALLOW_UNAUTHENTICATED: "1",
-      ...envOverrides,
-    },
+    env: {},
+    setupToken: overrides.setupToken ?? "",
+    passwordIterations: 1000,
     fetch: (async () => Response.json({ keys: [] })) as never,
   };
+}
+
+// Real session auth (auth-plan §5) replaces the old DEV bypass: seed the
+// single account + a session directly, then let api() present its cookie
+// on every request unless the request carries x-test-no-auth: 1.
+const authByCtx = new WeakMap<object, { cookie: string }>();
+
+async function ensureAuth(ctx: TestContext): Promise<string> {
+  const cached = authByCtx.get(ctx);
+  if (cached !== undefined) return cached.cookie;
+  let account = ctx.sql.one<{ id: string }>(
+    "SELECT id FROM accounts WHERE username = ?",
+    USERNAME,
+  );
+  if (account === undefined) {
+    const passwordHash = await hashPassword("test-auth-password-42!", ctx.secrets.pepper, {
+      iterations: 1000,
+      randomBytes: (n) => ctx.randomBytes(n),
+    });
+    const { base32 } = generateTotpSecret((n) => ctx.randomBytes(n));
+    const ciphertext = await encryptToken(ctx.secrets.pepper, base32);
+    const id = ctx.uuid();
+    ctx.sql.run(
+      "INSERT INTO accounts (id, username, password_hash, totp_secret_ciphertext, totp_last_counter, failed_logins, locked_until, password_changed_at, created_at) " +
+        "VALUES (?, ?, ?, ?, NULL, 0, NULL, ?, ?)",
+      id,
+      USERNAME,
+      passwordHash,
+      ciphertext,
+      ctx.now(),
+      ctx.now(),
+    );
+    account = { id };
+  }
+  const session = await createSession(ctx.sql, {
+    accountId: account.id,
+    nowMs: ctx.now(),
+    randomBytes: (n) => ctx.randomBytes(n),
+  });
+  const cookie = `${sessionCookieName(ctx.publicUrl)}=${session.token}`;
+  authByCtx.set(ctx, { cookie });
+  return cookie;
 }
 
 const BASE = "https://hub.test";
@@ -214,7 +262,18 @@ function postRaw(path: string, body: string, headers: Record<string, string>, me
   return new Request(`${BASE}${path}`, { method, headers, body });
 }
 
+/** Mark a request as deliberately unauthenticated (no cookie injected). */
+function noAuth(request: Request): Request {
+  request.headers.set("x-test-no-auth", "1");
+  return request;
+}
+
 async function api(request: Request, deps: PanelDeps): Promise<Response> {
+  if (request.headers.get("x-test-no-auth") === "1") {
+    request.headers.delete("x-test-no-auth");
+  } else if (!request.headers.has("cookie")) {
+    request.headers.set("cookie", await ensureAuth(deps.ctx as TestContext));
+  }
   const response = await handlePanel(request, deps);
   if (response === null) throw new Error(`handlePanel returned null for ${request.url}`);
   return response;
@@ -360,8 +419,8 @@ function seedRouting(ctx: TestContext, runId: string): void {
   );
 }
 
-function seedProject(ctx: TestContext, prompt = "version one prompt", email = "dev@local"): { projectId: string } {
-  const result = saveConfig(ctx, { yaml: yamlWithPrompt(prompt), author: email, baseVersion: null });
+function seedProject(ctx: TestContext, prompt = "version one prompt", author: string = USERNAME): { projectId: string } {
+  const result = saveConfig(ctx, { yaml: yamlWithPrompt(prompt), author, baseVersion: null });
   if (!result.ok) throw new Error("seed project failed");
   return { projectId: result.projectId };
 }
@@ -413,35 +472,40 @@ describe("panel API: authentication & routing", () => {
   it("unauthenticated API requests get 401 JSON (never a redirect), via the panel router", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
-    const deps = makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: undefined });
+    const deps = makeDeps(ctx, services);
 
-    const me = await api(get("/panel/api/me"), deps);
+    const me = await api(noAuth(get("/panel/api/me")), deps);
     expect(me.status).toBe(401);
     expect(me.headers.get("content-type")).toContain("application/json");
     expect(me.headers.get("location")).toBeNull();
     expect(await jsonBody(me)).toEqual({ error: { code: "unauthorized", message: "authentication required" } });
     expectSecurityHeaders(me);
 
-    const pairing = await api(postJson("/panel/api/devices/pairing-keys", { execute: true }), deps);
+    const pairing = await api(
+      noAuth(postJson("/panel/api/devices/pairing-keys", { execute: true })),
+      deps,
+    );
     expect(pairing.status).toBe(401);
     expect(services.calls.pairingCount).toBe(0);
   });
 
-  it("handlePanelApi itself answers 401 JSON when called directly without an email", async () => {
+  it("handlePanelApi itself answers 401 JSON when called directly without a session cookie", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
     const unauth = await handlePanelApi(get("/panel/api/me"), {
-      ...makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: undefined }),
+      ...makeDeps(ctx, services),
     });
     expect(unauth.status).toBe(401);
     expect((await jsonBody(unauth)).error.code).toBe("unauthorized");
     expectSecurityHeaders(unauth);
 
-    // With the dev bypass configured (and no email passed) the direct
-    // entry point verifies and serves as dev@local.
-    const ok = await handlePanelApi(get("/panel/api/me"), { ...makeDeps(ctx, services) });
+    // With a valid session cookie the direct entry point resolves the
+    // principal itself and serves the session username.
+    const authed = get("/panel/api/me");
+    authed.headers.set("cookie", await ensureAuth(ctx));
+    const ok = await handlePanelApi(authed, { ...makeDeps(ctx, services) });
     expect(ok.status).toBe(200);
-    expect((await jsonBody(ok)).email).toBe("dev@local");
+    expect(await jsonBody(ok)).toEqual({ username: USERNAME, setupRequired: false });
   });
 
   it("unknown API routes are 404 JSON and wrong methods are 405 JSON", async () => {
@@ -470,7 +534,7 @@ describe("panel API: authentication & routing", () => {
 
     const meRes = await api(get("/panel/api/me"), deps);
     expect(meRes.status).toBe(200);
-    expect(await jsonBody(meRes)).toEqual({ email: "dev@local", publicUrl: "https://hub.test", devBypass: true });
+    expect(await jsonBody(meRes)).toEqual({ username: USERNAME, setupRequired: false });
     expectSecurityHeaders(meRes);
 
     const overviewRes = await api(get("/panel/api/overview"), deps);
@@ -528,7 +592,7 @@ describe("panel API: devices", () => {
     expect(services.calls.enrollPermissions).toEqual([["hub.execute"]]);
     const rows = auditRows(ctx).filter((row) => row.action === "daemon.pairing_key.create");
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.actor).toBe("dev@local");
+    expect(rows[0]?.actor).toBe(USERNAME);
     expect(rows[0]?.detail ?? "").not.toContain("pairing-key-123");
 
     const withoutExec = await api(postJson("/panel/api/devices/pairing-keys", { execute: false }), deps);
@@ -538,7 +602,7 @@ describe("panel API: devices", () => {
     expect(services.calls.enrollPermissions).toEqual([["hub.execute"], []]);
   });
 
-  it("execute / max-concurrent / rename / revoke call services and audit with the Access email", async () => {
+  it("execute / max-concurrent / rename / revoke call services and audit with the session username", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
     const daemonId = seedDaemon(ctx, { slug: "linux-box" });
@@ -548,12 +612,12 @@ describe("panel API: devices", () => {
     const exec = await api(postJson(`/panel/api/devices/${daemonId}/execute`, { enabled: false }), deps);
     expect(exec.status).toBe(200);
     expect(await jsonBody(exec)).toEqual({ ok: true, deviceId: daemonId, enabled: false });
-    expect(services.calls.setDaemonExecute).toEqual([[daemonId, false, "dev@local"]]);
+    expect(services.calls.setDaemonExecute).toEqual([[daemonId, false, USERNAME]]);
 
     const maxRes = await api(postJson(`/panel/api/devices/${daemonId}/max-concurrent`, { value: 3 }), deps);
     expect(maxRes.status).toBe(200);
     expect(await jsonBody(maxRes)).toEqual({ ok: true, deviceId: daemonId, value: 3 });
-    expect(services.calls.setDaemonMaxConcurrent).toEqual([[daemonId, 3, "dev@local"]]);
+    expect(services.calls.setDaemonMaxConcurrent).toEqual([[daemonId, 3, USERNAME]]);
 
     const conflict = await api(postJson(`/panel/api/devices/${daemonId}/rename`, { slug: "taken-box" }), deps);
     expect(conflict.status).toBe(409);
@@ -562,7 +626,7 @@ describe("panel API: devices", () => {
     const rename = await api(postJson(`/panel/api/devices/${daemonId}/rename`, { slug: "new-box" }), deps);
     expect(rename.status).toBe(200);
     expect(await jsonBody(rename)).toEqual({ ok: true, deviceId: daemonId, slug: "new-box" });
-    expect(services.calls.renameDaemon.at(-1)).toEqual([daemonId, "new-box", "dev@local"]);
+    expect(services.calls.renameDaemon.at(-1)).toEqual([daemonId, "new-box", USERNAME]);
 
     const wrongRevoke = await api(postJson(`/panel/api/devices/${daemonId}/revoke`, { confirmSlug: "other" }), deps);
     expect(wrongRevoke.status).toBe(400);
@@ -570,7 +634,7 @@ describe("panel API: devices", () => {
 
     const revoke = await api(postJson(`/panel/api/devices/${daemonId}/revoke`, { confirmSlug: "new-box" }), deps);
     expect(revoke.status).toBe(200);
-    expect(services.calls.revokeDaemon).toEqual([[daemonId, "dev@local"]]);
+    expect(services.calls.revokeDaemon).toEqual([[daemonId, USERNAME]]);
     const row = ctx.sql.one<{ status: string }>("SELECT status FROM daemons WHERE id = ?", daemonId);
     expect(row?.status).toBe("revoked");
 
@@ -582,7 +646,7 @@ describe("panel API: devices", () => {
     expect(actions).toContain("daemon.max_concurrent.set");
     expect(actions).toContain("daemon.rename");
     expect(actions).toContain("daemon.revoke");
-    expect(auditRows(ctx).every((entry) => entry.actor === "dev@local" || entry.actor === "me@example.com")).toBe(true);
+    expect(auditRows(ctx).every((entry) => entry.actor === USERNAME || entry.actor === "me@example.com")).toBe(true);
   });
 
   it("device queue lists queued runs and cancel rejects the run (both audited)", async () => {
@@ -601,8 +665,8 @@ describe("panel API: devices", () => {
     const cancel = await api(postJson("/panel/api/runs/run-queued/cancel", {}), deps);
     expect(cancel.status).toBe(200);
     expect(await jsonBody(cancel)).toEqual({ ok: true, runId: "run-queued" });
-    expect(services.calls.cancelQueuedRun).toEqual([["run-queued", "dev@local"]]);
-    expect(auditRows(ctx).some((row) => row.action === "run.cancel_queued" && row.actor === "dev@local")).toBe(true);
+    expect(services.calls.cancelQueuedRun).toEqual([["run-queued", USERNAME]]);
+    expect(auditRows(ctx).some((row) => row.action === "run.cancel_queued" && row.actor === USERNAME)).toBe(true);
   });
 });
 
@@ -653,7 +717,7 @@ describe("panel API: github", () => {
     const toggle = await api(postJson("/panel/api/github/repositories/42/100/enabled", { enabled: false }), deps);
     expect(toggle.status).toBe(200);
     expect(await jsonBody(toggle)).toEqual({ ok: true, installationId: 42, repositoryId: 100, enabled: false });
-    expect(services.calls.setRepositoryEnabled).toEqual([[42, 100, false, "dev@local"]]);
+    expect(services.calls.setRepositoryEnabled).toEqual([[42, 100, false, USERNAME]]);
     const repo = ctx.sql.one<{ enabled: number }>("SELECT enabled FROM github_repositories WHERE installation_id = 42");
     expect(repo?.enabled).toBe(0);
 
@@ -757,7 +821,7 @@ describe("panel API: configs", () => {
     expect(saveBody.ok).toBe(true);
     expect(saveBody.version).toBe(1);
     expect(listProjects(ctx.sql)).toHaveLength(1);
-    expect(auditRows(ctx).some((row) => row.action === "config.save" && row.actor === "dev@local")).toBe(true);
+    expect(auditRows(ctx).some((row) => row.action === "config.save" && row.actor === USERNAME)).toBe(true);
 
     const badSave = await api(postJson("/panel/api/configs/save", { yaml: yamlWithoutAllowlist(), baseVersion: null }), deps);
     expect(badSave.status).toBe(400);
@@ -814,7 +878,7 @@ describe("panel API: configs", () => {
     const active = getActiveConfig(ctx.sql, projectId);
     expect(active?.version).toBe(3);
     expect(active?.config.triggers[0]?.steps[0]?.prompt).toEqual(["activated prompt"]);
-    expect(auditRows(ctx).some((row) => row.action === "config.activate" && row.actor === "dev@local")).toBe(true);
+    expect(auditRows(ctx).some((row) => row.action === "config.activate" && row.actor === USERNAME)).toBe(true);
 
     const missing = await api(postJson(`/panel/api/configs/${projectId}/activate`, { version: 99 }), deps);
     expect(missing.status).toBe(404);
@@ -982,7 +1046,7 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     const filtered = await api(get("/panel/api/audit?action=daemon.execute"), deps);
     const filteredBody = await jsonBody(filtered);
     expect(filteredBody.audit).toHaveLength(1);
-    expect(filteredBody.audit[0]).toMatchObject({ actor: "dev@local", action: "daemon.execute.set", target: "daemon-1" });
+    expect(filteredBody.audit[0]).toMatchObject({ actor: USERNAME, action: "daemon.execute.set", target: "daemon-1" });
   });
 });
 
@@ -1296,63 +1360,61 @@ describe("panel API: pagination", () => {
   });
 });
 
-describe("panel API: dev bypass flag + system checklist (S1)", () => {
-  const BYPASS_DETAIL =
-    "开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1），面板无需登录即可访问——生产环境必须关闭";
-
-  it("GET /me carries devBypass=true only while DEV_ALLOW_UNAUTHENTICATED=1", async () => {
+describe("panel API: identity + system checklist (auth-plan §4/§5)", () => {
+  it("GET /panel/api/me and /auth/me return {username, setupRequired} with no legacy fields", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
 
-    const bypassRes = await api(get("/panel/api/me"), makeDeps(ctx, services));
-    expect(bypassRes.status).toBe(200);
-    expect((await jsonBody(bypassRes)).devBypass).toBe(true);
+    const legacy = await api(get("/panel/api/me"), deps);
+    expect(legacy.status).toBe(200);
+    const legacyBody = await jsonBody(legacy);
+    expect(legacyBody).toEqual({ username: USERNAME, setupRequired: false });
+    expect("email" in legacyBody).toBe(false);
+    expect("devBypass" in legacyBody).toBe(false);
+    expect("publicUrl" in legacyBody).toBe(false);
 
-    const prodRes = await handlePanelApi(get("/panel/api/me"), {
-      ...makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: "0" }),
-      email: "me@example.com",
-    });
-    expect(prodRes.status).toBe(200);
-    const prodBody = await jsonBody(prodRes);
-    expect(prodBody.devBypass).toBe(false);
-    expect(prodBody.email).toBe("me@example.com");
+    const authMe = await api(get("/panel/api/auth/me"), deps);
+    expect(authMe.status).toBe(200);
+    expect(await jsonBody(authMe)).toEqual({ username: USERNAME, setupRequired: false });
+
+    // Unauthenticated auth/me is 401 but still reports setupRequired.
+    const anon = await api(noAuth(get("/panel/api/auth/me")), deps);
+    expect(anon.status).toBe(401);
+    expect(await jsonBody(anon)).toEqual({ username: null, setupRequired: false });
   });
 
-  it("system checklist FAILS the Access item (red) with the exact warning while the bypass is on", async () => {
+  it("system checklist has no Access item; account item passes once the account exists", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
-    // makeDeps configures ACCESS_TEAM_DOMAIN + ACCESS_AUD *and* the bypass:
-    // the bypass must win and turn the item red, never green.
     const res = await api(get("/panel/api/system"), makeDeps(ctx, services));
     expect(res.status).toBe(200);
     const body = await jsonBody(res);
-    const item = body.checklist.find((entry: any) => entry.label.includes("Cloudflare Access"));
-    expect(item).toBeDefined();
-    expect(item.ok).toBe(false);
-    expect(item.detail).toBe(BYPASS_DETAIL);
+    expect(body.checklist.some((entry: any) => entry.label.includes("Access"))).toBe(false);
+    const accountItem = body.checklist.find((entry: any) => entry.label.includes("账户已设置并启用 TOTP"));
+    expect(accountItem).toMatchObject({ ok: true, detail: "已设置" });
   });
 
-  it("system checklist passes the Access item only when configured and the bypass is off", async () => {
+  it("system checklist warns while SETUP_TOKEN is still set after setup, passes once deleted", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
 
-    const configured = await handlePanelApi(get("/panel/api/system"), {
-      ...makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: "0" }),
-      email: "me@example.com",
-    });
-    const configuredBody = await jsonBody(configured);
-    const passItem = configuredBody.checklist.find((entry: any) => entry.label.includes("Cloudflare Access"));
-    expect(passItem.ok).toBe(true);
-    expect(passItem.detail).toBe("已设置");
+    const stillSet = await api(
+      get("/panel/api/system"),
+      makeDeps(ctx, services, { setupToken: "test-setup-token-value" }),
+    );
+    const stillBody = await jsonBody(stillSet);
+    const warnItem = stillBody.checklist.find((entry: any) =>
+      entry.label.includes("SETUP_TOKEN 已在设置完成后删除"),
+    );
+    expect(warnItem).toMatchObject({ ok: false, detail: "设置完成后请删除 SETUP_TOKEN secret" });
 
-    const unconfigured = await handlePanelApi(get("/panel/api/system"), {
-      ...makeDeps(ctx, services, { DEV_ALLOW_UNAUTHENTICATED: "0", ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "" }),
-      email: "me@example.com",
-    });
-    const unconfiguredBody = await jsonBody(unconfigured);
-    const failItem = unconfiguredBody.checklist.find((entry: any) => entry.label.includes("Cloudflare Access"));
-    expect(failItem.ok).toBe(false);
-    expect(failItem.detail).toBe("未设置");
+    const deleted = await api(get("/panel/api/system"), makeDeps(ctx, services));
+    const deletedBody = await jsonBody(deleted);
+    const passItem = deletedBody.checklist.find((entry: any) =>
+      entry.label.includes("SETUP_TOKEN 已在设置完成后删除"),
+    );
+    expect(passItem).toMatchObject({ ok: true, detail: "已删除" });
   });
 });
 

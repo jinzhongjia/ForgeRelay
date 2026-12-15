@@ -3,6 +3,8 @@ import { migrate } from "./schema";
 import { nodeSql } from "../../test/sql-node";
 
 const EXPECTED_TABLES = [
+  "accounts",
+  "api_keys",
   "audit_log",
   "config_revisions",
   "daemons",
@@ -13,12 +15,17 @@ const EXPECTED_TABLES = [
   "github_repositories",
   "installation_token_cache",
   "meta",
+  "mfa_challenges",
   "pairing_keys",
   "pending_rpcs",
+  "pending_setup",
   "pending_work",
   "projects",
+  "rate_limits",
   "receipts",
+  "recovery_codes",
   "routing_decisions",
+  "sessions",
   "step_runs",
   "token_leases",
   "trigger_runs",
@@ -35,7 +42,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 3 (v2+v3 columns)", () => {
+  it("migrate() is idempotent and records schema_version = 4 (v2+v3+v4)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -44,7 +51,44 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("3");
+    expect(meta?.value).toBe("4");
+
+    // v4 (auth-plan §2): own-auth tables with the specified columns.
+    const columnsOf = (table: string): string[] =>
+      sql.all<{ name: string }>(`PRAGMA table_info(${table})`).map((row) => row.name);
+    expect(columnsOf("accounts")).toEqual(
+      expect.arrayContaining([
+        "id", "username", "password_hash", "totp_secret_ciphertext",
+        "totp_last_counter", "failed_logins", "locked_until",
+        "password_changed_at", "created_at",
+      ]),
+    );
+    expect(columnsOf("recovery_codes")).toEqual(
+      expect.arrayContaining(["id", "account_id", "code_hash", "used_at"]),
+    );
+    expect(columnsOf("sessions")).toEqual(
+      expect.arrayContaining([
+        "id_hash", "account_id", "created_at", "last_seen_at",
+        "idle_expires_at", "expires_at", "revoked_at", "user_agent", "ip",
+      ]),
+    );
+    expect(columnsOf("mfa_challenges")).toEqual(
+      expect.arrayContaining(["id_hash", "account_id", "expires_at", "attempts"]),
+    );
+    expect(columnsOf("api_keys")).toEqual(
+      expect.arrayContaining([
+        "id", "account_id", "name", "prefix", "key_hash", "scopes",
+        "expires_at", "last_used_at", "last_used_ip", "created_at", "revoked_at",
+      ]),
+    );
+    expect(columnsOf("rate_limits")).toEqual(
+      expect.arrayContaining(["key", "window_start", "count"]),
+    );
+    expect(columnsOf("pending_setup")).toEqual(
+      expect.arrayContaining([
+        "id", "password_hash", "totp_secret_ciphertext", "expires_at", "created_at",
+      ]),
+    );
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
     const pairingCols = sql

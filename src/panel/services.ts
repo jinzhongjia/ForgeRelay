@@ -50,13 +50,14 @@ export interface PanelServices {
   ): Promise<void>;
 }
 
-/** Minimal fetch shape: the JWKS fetch in auth.ts is the panel's only use. */
+/** Minimal fetch shape kept for PanelDeps compatibility (no current use). */
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 /**
  * Workers Static Assets binding shape (env.ASSETS): serves files from
- * web/dist. The panel handler calls it only for /panel paths after the
- * Access check passes (docs/panel-spa-plan.md §1/§2).
+ * web/dist. The panel handler calls it only for /panel paths; the SPA
+ * shell and hashed assets are public (they contain no data — every data
+ * endpoint under /panel/api/* requires a session, docs/auth-plan.md §5).
  */
 export interface AssetsFetcher {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
@@ -65,15 +66,17 @@ export interface AssetsFetcher {
 /**
  * Worker env vars the panel reads. Secret *values* never belong here for the
  * panel: only boolean "is it set" flags may be passed in (see PanelDeps).
+ * The one exception is `setupToken` on PanelDeps itself — the optional
+ * SETUP_TOKEN secret value, which the first-time-setup and break-glass
+ * handlers must compare against (docs/auth-plan.md §4); it is never
+ * logged, audited or returned.
  */
 export interface PanelEnv {
-  ACCESS_TEAM_DOMAIN?: string;
-  ACCESS_AUD?: string;
-  DEV_ALLOW_UNAUTHENTICATED?: string;
   // Optional boolean-only secret presence flags some workers may inject.
   WEBHOOK_SECRET_SET?: string | boolean;
   PEPPER_SET?: string | boolean;
   COMPLETION_SECRET_SET?: string | boolean;
+  SETUP_TOKEN_SET?: string | boolean;
   [key: string]: string | boolean | undefined;
 }
 
@@ -84,6 +87,8 @@ export interface PanelSecretFlags {
   completionSecretSet: boolean;
   appIdSet?: boolean;
   appPrivateKeySet?: boolean;
+  /** SETUP_TOKEN secret is present (setup-token value itself never appears). */
+  setupTokenSet?: boolean;
 }
 
 /** Dependencies handed to handlePanel (router.ts). */
@@ -91,6 +96,20 @@ export interface PanelDeps {
   ctx: HubContext;
   services: PanelServices;
   env: PanelEnv;
+  /**
+   * The optional SETUP_TOKEN secret value (docs/auth-plan.md §4). Empty or
+   * undefined disables first-time setup and the break-glass reset. This is
+   * the only secret value the panel layer receives; handlers must never
+   * log, audit or return it.
+   */
+  setupToken?: string;
+  setupTokenSet?: boolean;
+  /**
+   * PBKDF2 iteration override for new password hashes. Production never
+   * sets this (the Workers cap of 100,000 applies); tests inject a small
+   * count so the auth suite stays fast (AGENTS.md rule 5).
+   */
+  passwordIterations?: number;
   /** Static-assets binding for the SPA shell/assets; undefined disables serving (404). */
   assets?: AssetsFetcher;
   fetch?: FetchLike;
@@ -109,4 +128,5 @@ export interface PanelDeps {
 // The server-rendered page context/result types that lived here were
 // removed with the HTML panel (P3): the SPA talks to /panel/api/* only,
 // and every API handler builds its own PanelApiContext (api/http.ts) and
-// audits its own writes with the verified Access email.
+// audits its own writes with the authenticated session username (or
+// `apikey:<prefix>` for debug API-key calls, docs/auth-plan.md §5).

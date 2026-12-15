@@ -177,7 +177,7 @@ export function handleValidateConfig(ac: PanelApiContext, rawBody: unknown): Res
 
 export function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): Response {
   const input = parseWith(saveSchema, rawBody);
-  const attempt = attemptConfigSave(ac.ctx, ac.email, {
+  const attempt = attemptConfigSave(ac.ctx, ac.username, {
     yaml: input.yaml,
     note: input.note ?? null,
     baseVersion: input.baseVersion,
@@ -215,7 +215,7 @@ export function handleActivateConfig(ac: PanelApiContext, projectId: string, raw
   if (getRevision(ac.ctx.sql, project.id, input.version) === undefined) {
     throw notFound("config revision not found");
   }
-  const result = activateRevision(ac.ctx, project.id, input.version, ac.email);
+  const result = activateRevision(ac.ctx, project.id, input.version, ac.username);
   if (!result.ok) {
     throw new ApiError(400, "validation_failed", "config activation failed", {
       errors: result.errors,

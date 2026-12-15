@@ -11,12 +11,39 @@ import type { ApiErrorBody } from "./types";
 // Handlers throw ApiError; the router turns anything else into a generic
 // 500 — error text never carries stack traces, SQL, or exception details.
 
+/**
+ * Who authenticated this request (docs/auth-plan.md §5). `anonymous` is
+ * only ever paired with the public auth endpoints (setup/login/mfa/me/
+ * reset); every other handler requires `session`. `apikey` principals are
+ * minted by the router ONLY for GET /panel/api/debug/* and are rejected
+ * with 401 everywhere else.
+ */
+export type PanelPrincipal =
+  | { kind: "session"; accountId: string; username: string; sessionIdHash: string }
+  | {
+      kind: "apikey";
+      accountId: string;
+      username: string;
+      apiKeyId: string;
+      prefix: string;
+      scopes: string[];
+    }
+  | { kind: "anonymous" };
+
 export interface PanelApiContext {
   ctx: HubContext;
   services: PanelServices;
   env: PanelEnv;
-  /** Authenticated Access email (the audit actor for every write). */
-  email: string;
+  principal: PanelPrincipal;
+  /**
+   * Audit actor for every write: the session username (`jinzhongjia`), or
+   * `apikey:<prefix>` for API-key debug calls, or "" on public auth paths.
+   */
+  username: string;
+  /** SETUP_TOKEN secret value (never log/audit/return); "" when unset. */
+  setupToken: string;
+  /** PBKDF2 iteration override (tests only; production uses the cap). */
+  passwordIterations?: number;
   secretFlags: PanelSecretFlags;
   url: URL;
   request: Request;
@@ -26,13 +53,21 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details: unknown;
+  readonly headers: Record<string, string> | undefined;
 
-  constructor(status: number, code: string, message: string, details?: unknown) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: unknown,
+    headers?: Record<string, string>,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.details = details;
+    this.headers = headers;
   }
 }
 
@@ -58,7 +93,54 @@ export function jsonResponse(
 }
 
 export function errorResponse(error: ApiError): Response {
-  return jsonResponse(errorBody(error.code, error.message, error.details), error.status);
+  return jsonResponse(
+    errorBody(error.code, error.message, error.details),
+    error.status,
+    error.headers ?? {},
+  );
+}
+
+export interface AuthJsonOptions {
+  status?: number;
+  /** Complete Set-Cookie header values (session/mfa set + clears). */
+  cookies?: string[];
+  extraHeaders?: Record<string, string>;
+}
+
+/**
+ * JSON response for the auth endpoints, which may need several Set-Cookie
+ * headers at once (e.g. set session + clear MFA challenge). Headers are
+ * appended one by one so multiple cookies survive.
+ */
+export function authJsonResponse(body: unknown, options: AuthJsonOptions = {}): Response {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    ...panelSecurityHeaders(),
+    ...(options.extraHeaders ?? {}),
+  });
+  for (const cookie of options.cookies ?? []) headers.append("set-cookie", cookie);
+  return new Response(JSON.stringify(body), { status: options.status ?? 200, headers });
+}
+
+/** Set-Cookie values of a response (used by tests to capture cookies). */
+export function setCookieValues(response: Response): string[] {
+  const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
+  const combined = response.headers.get("set-cookie");
+  return combined === null ? [] : [combined];
+}
+
+/** Extract the cookie value for `name` from a response's Set-Cookie headers. */
+export function responseCookieValue(response: Response, name: string): string | null {
+  for (const cookie of setCookieValues(response)) {
+    const first = cookie.split(";")[0] ?? "";
+    const eq = first.indexOf("=");
+    if (eq > 0 && first.slice(0, eq).trim() === name) {
+      const value = first.slice(eq + 1).trim();
+      return value === "" ? null : value;
+    }
+  }
+  return null;
 }
 
 /** 404 for unknown API paths and unknown resources (never leaks internals). */

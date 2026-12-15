@@ -10,11 +10,11 @@ import {
 import { PANEL_CONTENT_SECURITY_POLICY } from "./security-headers";
 import type { AssetsFetcher, PanelDeps, PanelServices } from "./services";
 
-// SPA serving tests (docs/panel-spa-plan.md §2 gates): the Access check
-// runs first for shell, assets and API alike; ASSETS is only ever called
-// for authenticated /panel paths; traversal and missing assets are plain
-// 404s (never the shell); shell/assets carry the §2 headers with the
-// right cache policy.
+// SPA serving tests (docs/panel-spa-plan.md §2 gates, auth-plan §5): the
+// shell and hashed assets are PUBLIC (no data, no auth check); ASSETS is
+// only ever called for /panel paths; traversal and missing assets are
+// plain 404s (never the shell); shell/assets carry the §2 headers with
+// the right cache policy. API auth is covered in api/*.test.ts.
 
 const BASE = "https://hub.test";
 const SHELL = '<!doctype html><html><head><title>ForgeRelay</title></head><body><div id="root"></div></body></html>';
@@ -52,21 +52,14 @@ function makeAssetsFake() {
   return { assets, calls };
 }
 
-function makeDeps(
-  ctx: TestContext,
-  assets: AssetsFetcher,
-  envOverrides: Partial<PanelDeps["env"]> = {},
-): PanelDeps {
+function makeDeps(ctx: TestContext, assets: AssetsFetcher): PanelDeps {
   return {
     ctx,
     services: {} as PanelServices,
     assets,
-    env: {
-      ACCESS_TEAM_DOMAIN: "team.example.com",
-      ACCESS_AUD: "test-aud",
-      DEV_ALLOW_UNAUTHENTICATED: "1",
-      ...envOverrides,
-    },
+    env: {},
+    setupToken: "",
+    passwordIterations: 1000,
     fetch: (async () => Response.json({ keys: [] })) as never,
   };
 }
@@ -79,32 +72,40 @@ function expectPanelSecurityHeaders(response: Response, cacheControl: string): v
   expect(response.headers.get("cache-control")).toBe(cacheControl);
 }
 
-describe("SPA serving: authentication gate", () => {
-  it.each([
-    "/panel",
-    "/panel/devices",
-    "/panel/assets/index-abc.js",
-    "/panel/api/me",
-  ])("unauthenticated %s -> 401 and ASSETS is never called", async (path) => {
+describe("SPA serving: public shell and assets (auth-plan §5)", () => {
+  it("unauthenticated shell requests serve the SPA (no 401 page, no session needed)", async () => {
     const ctx = makeTestContext();
     const { assets, calls } = makeAssetsFake();
-    const deps = makeDeps(ctx, assets, { DEV_ALLOW_UNAUTHENTICATED: undefined });
-    const response = await handlePanel(new Request(`${BASE}${path}`), deps);
+    const deps = makeDeps(ctx, assets);
+    const response = await handlePanel(new Request(`${BASE}/panel/devices`), deps);
+    expect(response?.status).toBe(200);
+    expect(await response!.text()).toBe(SHELL);
+    expect(calls).toEqual(["/index.html"]);
+  });
+
+  it("unauthenticated asset requests serve the asset bytes", async () => {
+    const ctx = makeTestContext();
+    const { assets } = makeAssetsFake();
+    const deps = makeDeps(ctx, assets);
+    const response = await handlePanel(new Request(`${BASE}/panel/assets/index-abc.js`), deps);
+    expect(response?.status).toBe(200);
+    expect(await response!.text()).toBe(JS_BODY);
+  });
+
+  it("unauthenticated API requests are still 401 JSON (data stays behind auth)", async () => {
+    const ctx = makeTestContext();
+    const { assets, calls } = makeAssetsFake();
+    const deps = makeDeps(ctx, assets);
+    const response = await handlePanel(new Request(`${BASE}/panel/api/overview`), deps);
     expect(response?.status).toBe(401);
+    expect(response?.headers.get("content-type")).toContain("application/json");
     expect(calls).toEqual([]);
-    if (path.startsWith("/panel/api")) {
-      expect(response?.headers.get("content-type")).toContain("application/json");
-    } else {
-      const body = await response!.text();
-      expect(body).not.toContain('id="root"');
-      expect(body).not.toContain(JS_BODY);
-    }
   });
 });
 
 describe("SPA serving: shell", () => {
   it.each(["/panel", "/panel/", "/panel/devices", "/panel/config/some-project", "/panel/activity/run-1"])(
-    "authenticated GET %s serves the SPA shell with §2 headers and no-store",
+    "GET %s serves the SPA shell with §2 headers and no-store",
     async (path) => {
       const ctx = makeTestContext();
       const { assets, calls } = makeAssetsFake();

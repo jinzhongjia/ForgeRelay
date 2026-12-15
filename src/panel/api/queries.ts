@@ -582,12 +582,12 @@ export type ConfigSaveAttempt =
  */
 export function attemptConfigSave(
   ctx: HubContext,
-  email: string,
+  actor: string,
   input: { yaml: string; note: string | null; baseVersion: number | null; projectId?: string },
 ): ConfigSaveAttempt {
   const result = saveConfig(ctx, {
     yaml: input.yaml,
-    author: email,
+    author: actor,
     note: input.note,
     baseVersion: input.baseVersion,
     knownDaemonSlugs: knownActiveDaemonSlugs(ctx.sql),
@@ -728,7 +728,7 @@ export interface SystemChecklistInput {
 }
 
 export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem[] {
-  const { ctx, secretFlags: flags, env } = input;
+  const { ctx, secretFlags: flags } = input;
   const items: ChecklistItem[] = [
     {
       label: "Webhook secret 已设置",
@@ -804,16 +804,37 @@ export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem
         : `${lastSync.ok ? "成功" : "失败"}（${formatInt(lastSync.installations)} 个安装，${formatInt(lastSync.repositories)} 个仓库），上次同步 ${formatTime(lastSync.at)}${lastSync.error !== undefined ? `，错误：${lastSync.error}` : ""}`,
   });
 
-  const accessConfigured = (env.ACCESS_TEAM_DOMAIN ?? "") !== "" && (env.ACCESS_AUD ?? "") !== "";
-  const devBypass = env.DEV_ALLOW_UNAUTHENTICATED === "1";
-  // A dev bypass is a failing state, never a pass: the panel is reachable
-  // without login, so this checklist item stays red until it is turned off.
+  // Own authentication (docs/auth-plan.md §4/§5) replaces Cloudflare
+  // Access: the account item passes once the single operator account
+  // exists (creation always enrolls a TOTP secret), and the SETUP_TOKEN
+  // item warns while the setup secret is still present after setup.
+  let account: { totp_secret_ciphertext: string } | undefined;
+  try {
+    account = ctx.sql.one<{ totp_secret_ciphertext: string }>(
+      "SELECT totp_secret_ciphertext FROM accounts ORDER BY created_at ASC LIMIT 1",
+    );
+  } catch {
+    account = undefined;
+  }
+  const accountReady = account !== undefined && account.totp_secret_ciphertext !== "";
   items.push({
-    label: "Cloudflare Access 已配置（team domain 与 audience）",
-    ok: !devBypass && accessConfigured,
-    detail: devBypass
-      ? "开发免登录已开启（DEV_ALLOW_UNAUTHENTICATED=1），面板无需登录即可访问——生产环境必须关闭"
-      : setText(accessConfigured),
+    label: "账户已设置并启用 TOTP",
+    ok: accountReady,
+    detail: accountReady
+      ? "已设置"
+      : "未设置：请完成首次设置（需要 SETUP_TOKEN，见 README）",
+  });
+  const setupTokenSet = flags.setupTokenSet ?? false;
+  items.push({
+    label: "SETUP_TOKEN 已在设置完成后删除",
+    ok: !(accountReady && setupTokenSet),
+    detail: accountReady
+      ? setupTokenSet
+        ? "设置完成后请删除 SETUP_TOKEN secret"
+        : "已删除"
+      : setupTokenSet
+        ? "尚未完成首次设置：SETUP_TOKEN 用于首次设置"
+        : "尚未完成首次设置，且未配置 SETUP_TOKEN",
   });
 
   const projects = listProjects(ctx.sql);

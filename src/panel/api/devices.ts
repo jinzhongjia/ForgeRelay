@@ -32,8 +32,7 @@ import type {
 
 // Devices (§3): list, one-time pairing key, execute/max-concurrent/rename/
 // revoke actions, the per-device queue, and queued-run cancellation. Every
-// write is audited with the Access email as actor, exactly as the HTML
-// handlers do (router-side audit rows there; explicit audit() here).
+// write is audited with the session username as actor (auth-plan §5).
 
 const createPairingKeySchema = z.strictObject({
   execute: z.boolean(),
@@ -85,7 +84,7 @@ export async function handleCreatePairingKey(ac: PanelApiContext, rawBody: unkno
       : await ac.services.createEnrollmentToken({ permissions });
   const command = pairingCommand(ac.ctx.publicUrl, { token: created.token, expiresAt: created.expiresAt, permissions });
   // Audit never carries the key itself — only its expiry and permissions.
-  audit(ac.ctx, ac.email, "daemon.pairing_key.create", "enrollment", {
+  audit(ac.ctx, ac.username, "daemon.pairing_key.create", "enrollment", {
     expiresAt: created.expiresAt,
     permissions,
   });
@@ -96,8 +95,8 @@ export async function handleCreatePairingKey(ac: PanelApiContext, rawBody: unkno
 export async function handleSetDeviceExecute(ac: PanelApiContext, daemonId: string, rawBody: unknown): Promise<Response> {
   const daemon = requireDaemon(ac, daemonId);
   const input = parseWith(setExecuteSchema, rawBody);
-  await ac.services.setDaemonExecute(daemon.id, input.enabled, ac.email);
-  audit(ac.ctx, ac.email, "daemon.execute.set", daemon.id, { slug: daemon.slug, enabled: input.enabled });
+  await ac.services.setDaemonExecute(daemon.id, input.enabled, ac.username);
+  audit(ac.ctx, ac.username, "daemon.execute.set", daemon.id, { slug: daemon.slug, enabled: input.enabled });
   const body: SetDeviceExecuteResponse = { ok: true, deviceId: daemon.id, enabled: input.enabled };
   return jsonResponse(body);
 }
@@ -105,8 +104,8 @@ export async function handleSetDeviceExecute(ac: PanelApiContext, daemonId: stri
 export async function handleSetDeviceMaxConcurrent(ac: PanelApiContext, daemonId: string, rawBody: unknown): Promise<Response> {
   const daemon = requireDaemon(ac, daemonId);
   const input = parseWith(setMaxConcurrentSchema, rawBody);
-  await ac.services.setDaemonMaxConcurrent(daemon.id, input.value, ac.email);
-  audit(ac.ctx, ac.email, "daemon.max_concurrent.set", daemon.id, { slug: daemon.slug, maxConcurrent: input.value });
+  await ac.services.setDaemonMaxConcurrent(daemon.id, input.value, ac.username);
+  audit(ac.ctx, ac.username, "daemon.max_concurrent.set", daemon.id, { slug: daemon.slug, maxConcurrent: input.value });
   const body: SetDeviceMaxConcurrentResponse = { ok: true, deviceId: daemon.id, value: input.value };
   return jsonResponse(body);
 }
@@ -116,7 +115,7 @@ export async function handleRenameDevice(ac: PanelApiContext, daemonId: string, 
   const input = parseWith(renameSchema, rawBody);
   let renamed: unknown;
   try {
-    renamed = await ac.services.renameDaemon(daemon.id, input.slug, ac.email);
+    renamed = await ac.services.renameDaemon(daemon.id, input.slug, ac.username);
   } catch {
     throw new ApiError(409, "slug_conflict", "slug is already in use");
   }
@@ -124,7 +123,7 @@ export async function handleRenameDevice(ac: PanelApiContext, daemonId: string, 
     throw new ApiError(409, "slug_conflict", "slug is already in use");
   }
   const actualSlug = getDaemonById(ac.ctx.sql, daemon.id)?.slug ?? input.slug;
-  audit(ac.ctx, ac.email, "daemon.rename", daemon.id, { previousSlug: daemon.slug, slug: input.slug });
+  audit(ac.ctx, ac.username, "daemon.rename", daemon.id, { previousSlug: daemon.slug, slug: input.slug });
   const body: RenameDeviceResponse = { ok: true, deviceId: daemon.id, slug: actualSlug };
   return jsonResponse(body);
 }
@@ -137,8 +136,8 @@ export async function handleRevokeDevice(ac: PanelApiContext, daemonId: string, 
       issues: [{ path: ["confirmSlug"], message: "does not match the device slug" }],
     });
   }
-  await ac.services.revokeDaemon(daemon.id, ac.email);
-  audit(ac.ctx, ac.email, "daemon.revoke", daemon.id, { slug: daemon.slug });
+  await ac.services.revokeDaemon(daemon.id, ac.username);
+  audit(ac.ctx, ac.username, "daemon.revoke", daemon.id, { slug: daemon.slug });
   const body: RevokeDeviceResponse = { ok: true, deviceId: daemon.id, slug: daemon.slug };
   return jsonResponse(body);
 }
@@ -154,8 +153,8 @@ export function handleDeviceQueue(ac: PanelApiContext, daemonId: string): Respon
 
 export async function handleCancelRun(ac: PanelApiContext, runId: string, rawBody: unknown): Promise<Response> {
   parseWith(emptySchema, rawBody);
-  await ac.services.cancelQueuedRun(runId, ac.email);
-  audit(ac.ctx, ac.email, "run.cancel_queued", runId, {});
+  await ac.services.cancelQueuedRun(runId, ac.username);
+  audit(ac.ctx, ac.username, "run.cancel_queued", runId, {});
   const body: CancelRunResponse = { ok: true, runId };
   return jsonResponse(body);
 }

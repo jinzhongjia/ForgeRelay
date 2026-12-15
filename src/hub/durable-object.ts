@@ -591,13 +591,13 @@ export class HubDO extends DurableObject<Env> {
       ctx: hub,
       services,
       // Workers Static Assets binding (web/dist SPA). The panel handler
-      // calls it only for /panel paths after the Access check passes.
+      // calls it only for /panel paths; shell/assets are public (no data),
+      // all /panel/api/* data requires a session (auth-plan §5).
       assets: env.ASSETS as unknown as PanelDeps["assets"],
-      env: {
-        ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN,
-        ACCESS_AUD: env.ACCESS_AUD,
-        DEV_ALLOW_UNAUTHENTICATED: env.DEV_ALLOW_UNAUTHENTICATED,
-      },
+      env: {},
+      // Optional SETUP_TOKEN secret value for setup/break-glass handlers
+      // (never logged/audited/returned); "" disables both flows.
+      setupToken: env.SETUP_TOKEN ?? "",
       // Boolean-only secret presence flags (never the values).
       secrets: {
         webhookSecretSet: isSet(env.WEBHOOK_SECRET),
@@ -605,6 +605,7 @@ export class HubDO extends DurableObject<Env> {
         completionSecretSet: isSet(env.COMPLETION_SECRET),
         appIdSet: isSet(env.GITHUB_APP_ID),
         appPrivateKeySet: isSet(env.GITHUB_APP_PRIVATE_KEY),
+        setupTokenSet: isSet(env.SETUP_TOKEN),
       },
     };
   }

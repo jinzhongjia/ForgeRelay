@@ -7,6 +7,11 @@ import type { Sql } from "./sql";
 // Schema v3 (additive): pairing_keys table (panel-issued one-time pairing
 // keys exchanged for enrollment tokens by the real Paseo CLI) and
 // github_installations.permissions (granted App permissions from sync).
+// Schema v4 (additive, docs/auth-plan.md §2): own authentication replacing
+// Cloudflare Access — accounts, recovery_codes, sessions, mfa_challenges,
+// api_keys, rate_limits, plus the 10-minute pending_setup row used by the
+// first-time setup flow (§4). Only hashes/ciphertexts are stored, never
+// passwords, TOTP secrets in plaintext, recovery codes, or tokens.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -219,7 +224,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -270,10 +275,86 @@ function migrateV3(sql: Sql): void {
   }
 }
 
+/**
+ * v4 migration (additive only, idempotent; docs/auth-plan.md §2): own
+ * authentication tables. `accounts` holds the single operator account
+ * (PBKDF2 password hash, AES-GCM-encrypted TOTP secret, lockout state);
+ * `pending_setup` is the singleton 10-minute first-time-setup row (§4).
+ * All credential columns store hashes/ciphertexts only.
+ */
+function migrateV4(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS accounts (" +
+      "id TEXT PRIMARY KEY, " +
+      "username TEXT UNIQUE NOT NULL, " +
+      "password_hash TEXT NOT NULL, " +
+      "totp_secret_ciphertext TEXT NOT NULL, " +
+      "totp_last_counter INTEGER, " +
+      "failed_logins INTEGER NOT NULL DEFAULT 0, " +
+      "locked_until INTEGER, " +
+      "password_changed_at INTEGER NOT NULL, " +
+      "created_at INTEGER NOT NULL" +
+      ");" +
+      "CREATE TABLE IF NOT EXISTS recovery_codes (" +
+      "id TEXT PRIMARY KEY, " +
+      "account_id TEXT NOT NULL, " +
+      "code_hash TEXT NOT NULL UNIQUE, " +
+      "used_at INTEGER" +
+      ");" +
+      "CREATE INDEX IF NOT EXISTS idx_recovery_codes_account ON recovery_codes(account_id);" +
+      "CREATE TABLE IF NOT EXISTS sessions (" +
+      "id_hash TEXT PRIMARY KEY, " +
+      "account_id TEXT NOT NULL, " +
+      "created_at INTEGER NOT NULL, " +
+      "last_seen_at INTEGER NOT NULL, " +
+      "idle_expires_at INTEGER NOT NULL, " +
+      "expires_at INTEGER NOT NULL, " +
+      "revoked_at INTEGER, " +
+      "user_agent TEXT, " +
+      "ip TEXT" +
+      ");" +
+      "CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account_id);" +
+      "CREATE TABLE IF NOT EXISTS mfa_challenges (" +
+      "id_hash TEXT PRIMARY KEY, " +
+      "account_id TEXT NOT NULL, " +
+      "expires_at INTEGER NOT NULL, " +
+      "attempts INTEGER NOT NULL DEFAULT 0" +
+      ");" +
+      "CREATE INDEX IF NOT EXISTS idx_mfa_challenges_account ON mfa_challenges(account_id);" +
+      "CREATE TABLE IF NOT EXISTS api_keys (" +
+      "id TEXT PRIMARY KEY, " +
+      "account_id TEXT NOT NULL, " +
+      "name TEXT NOT NULL, " +
+      "prefix TEXT NOT NULL, " +
+      "key_hash TEXT NOT NULL UNIQUE, " +
+      "scopes TEXT NOT NULL, " +
+      "expires_at INTEGER NOT NULL, " +
+      "last_used_at INTEGER, " +
+      "last_used_ip TEXT, " +
+      "created_at INTEGER NOT NULL, " +
+      "revoked_at INTEGER" +
+      ");" +
+      "CREATE INDEX IF NOT EXISTS idx_api_keys_account ON api_keys(account_id);" +
+      "CREATE TABLE IF NOT EXISTS rate_limits (" +
+      "key TEXT PRIMARY KEY, " +
+      "window_start INTEGER NOT NULL, " +
+      "count INTEGER NOT NULL" +
+      ");" +
+      "CREATE TABLE IF NOT EXISTS pending_setup (" +
+      "id TEXT PRIMARY KEY, " +
+      "password_hash TEXT NOT NULL, " +
+      "totp_secret_ciphertext TEXT NOT NULL, " +
+      "expires_at INTEGER NOT NULL, " +
+      "created_at INTEGER NOT NULL" +
+      ");",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
   migrateV3(sql);
+  migrateV4(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

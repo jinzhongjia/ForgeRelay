@@ -1,4 +1,7 @@
-import { verifyAccessJwtDetailed } from "../auth";
+import { authenticateApiKey, parseScopes } from "../../auth/apikeys";
+import { clientIp } from "../../auth/ratelimit";
+import { getSessionByToken, sessionTokenFromRequest, touchSession } from "../../auth/sessions";
+import { getAccountById } from "../../auth/setup";
 import type { PanelDeps, PanelSecretFlags } from "../services";
 import {
   ApiError,
@@ -11,7 +14,30 @@ import {
   notFound,
   readJsonBody,
   type PanelApiContext,
+  type PanelPrincipal,
 } from "./http";
+import {
+  handleAuthMe,
+  handleBreakGlassReset,
+  handleLegacyMe,
+  handleLogin,
+  handleLogout,
+  handleMfa,
+  handleSetupFinish,
+  handleSetupStart,
+} from "./auth";
+import {
+  handleChangePassword,
+  handleCreateApiKey,
+  handleListApiKeys,
+  handleListSessions,
+  handleRegenerateRecoveryCodes,
+  handleRevokeApiKey,
+  handleRevokeOtherSessions,
+  handleRevokeSession,
+  handleResetTotp,
+} from "./account";
+import { handleDebugSnapshot, handleDebugTables } from "./debug";
 import { handleGetRun, handleListRuns } from "./activity";
 import {
   handleCancelRun,
@@ -36,28 +62,50 @@ import {
   handleValidateConfig,
 } from "./configs";
 import { handleListInbox } from "./inbox";
-import { handleMe, handleOverview } from "./session";
+import { handleOverview } from "./session";
 import { handleGetReceipt, handleListReceipts, handleSimulate } from "./simulator";
 import { handleGetSystem, handleListAudit } from "./system";
 
-// JSON API router for `/panel/api/*` (§3, security §2). `handlePanel`
-// (src/panel/router.ts) runs the existing Access check first and only then
-// delegates here with the verified email; when called directly without an
-// email this entry point verifies Access itself and answers 401 JSON —
-// API auth failures are never redirects. Mutations then pass the §2 CSRF
-// gate (JSON content type + `x-forge-csrf: 1` + Origin) before a bounded
-// body read; every response carries the §2 security headers and
-// `cache-control: no-store` (via jsonResponse / panelSecurityHeaders).
+// JSON API router for `/panel/api/*` (§3, security §2; auth model
+// docs/auth-plan.md §5). This entry point owns authentication for the
+// whole API surface: it resolves the session cookie (or, for
+// GET /panel/api/debug/* only, a debug:read API key) into a principal.
+// Public auth endpoints (setup/login/mfa/me/reset) run anonymously;
+// every other /panel/api/* route requires a session and answers 401 JSON
+// without one — API auth failures are never redirects. An
+// `Authorization: Bearer …` header anywhere else (including a valid API
+// key on a non-debug route or a mutation) is rejected with 401.
+// Mutations then pass the §2 CSRF gate (JSON content type +
+// `x-forge-csrf: 1` + Origin) before a bounded body read; every response
+// carries the §2 security headers and `cache-control: no-store`.
 
 export interface PanelApiDeps extends PanelDeps {
   /**
-   * Verified Access email. Panel/router wiring passes it after its own
-   * Access check; when omitted, handlePanelApi verifies the request JWT
-   * itself (401 JSON on failure) — defense in depth for direct callers.
+   * Pre-resolved principal, for internal callers that already
+   * authenticated. Production wiring never sets this — handlePanelApi
+   * resolves the session/API key from the request itself.
    */
-  email?: string;
+  principal?: PanelPrincipal;
   /** Pre-resolved boolean secret-presence flags (see resolveSecretFlags). */
   secretFlags?: PanelSecretFlags;
+}
+
+/** Routes that run without a session (docs/auth-plan.md §5). */
+export function isPublicAuthRoute(method: string, pathname: string): boolean {
+  const upper = method.toUpperCase();
+  if (pathname === "/panel/api/auth/me" && (upper === "GET" || upper === "HEAD")) return true;
+  if (upper !== "POST") return false;
+  return (
+    pathname === "/panel/api/auth/setup/start" ||
+    pathname === "/panel/api/auth/setup/finish" ||
+    pathname === "/panel/api/auth/login" ||
+    pathname === "/panel/api/auth/mfa" ||
+    pathname === "/panel/api/auth/reset"
+  );
+}
+
+function isDebugRoute(pathname: string): boolean {
+  return pathname === "/panel/api/debug" || pathname.startsWith("/panel/api/debug/");
 }
 
 /** Boolean-only secret presence (never the secret values). Moved from
@@ -94,6 +142,11 @@ export function resolveSecretFlags(deps: PanelDeps): PanelSecretFlags {
     appIdSet: deps.secrets?.appIdSet ?? secretIsSet(ctx.secrets.appId),
     appPrivateKeySet:
       deps.secrets?.appPrivateKeySet ?? secretIsSet(ctx.secrets.appPrivateKeyPem),
+    setupTokenSet:
+      deps.secrets?.setupTokenSet ??
+      deps.setupTokenSet ??
+      fromEnv("SETUP_TOKEN_SET") ??
+      (deps.setupToken !== undefined ? deps.setupToken !== "" : false),
   };
 }
 
@@ -124,7 +177,86 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
     case "me": {
       if (rest.length !== 1) throw notFound("api route not found");
       assertMethod(request, "GET");
-      return handleMe(ac);
+      return handleLegacyMe(ac);
+    }
+    case "auth": {
+      if (a === "me" && rest.length === 2) {
+        assertMethod(request, "GET");
+        return handleAuthMe(ac);
+      }
+      if (a === "setup" && b === "start" && rest.length === 3) {
+        assertMethod(request, "POST");
+        return handleSetupStart(ac, await mutationBody());
+      }
+      if (a === "setup" && b === "finish" && rest.length === 3) {
+        assertMethod(request, "POST");
+        return handleSetupFinish(ac, await mutationBody());
+      }
+      if (a === "login" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleLogin(ac, await mutationBody());
+      }
+      if (a === "mfa" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleMfa(ac, await mutationBody());
+      }
+      if (a === "reset" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleBreakGlassReset(ac, await mutationBody());
+      }
+      if (a === "logout" && rest.length === 2) {
+        assertMethod(request, "POST");
+        await mutationBody();
+        return handleLogout(ac);
+      }
+      throw notFound("api route not found");
+    }
+    case "account": {
+      if (a === "sessions" && rest.length === 2) {
+        assertMethod(request, "GET");
+        return handleListSessions(ac);
+      }
+      if (a === "sessions" && b === "revoke-others" && rest.length === 3) {
+        assertMethod(request, "POST");
+        return handleRevokeOtherSessions(ac, await mutationBody());
+      }
+      if (a === "sessions" && b !== undefined && c === "revoke" && rest.length === 4) {
+        assertMethod(request, "POST");
+        return handleRevokeSession(ac, b, await mutationBody());
+      }
+      if (a === "password" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleChangePassword(ac, await mutationBody());
+      }
+      if (a === "recovery-codes" && b === "regenerate" && rest.length === 3) {
+        assertMethod(request, "POST");
+        return handleRegenerateRecoveryCodes(ac, await mutationBody());
+      }
+      if (a === "totp" && b === "reset" && rest.length === 3) {
+        assertMethod(request, "POST");
+        return handleResetTotp(ac, await mutationBody());
+      }
+      if (a === "api-keys" && rest.length === 2) {
+        if (request.method.toUpperCase() === "GET") return handleListApiKeys(ac);
+        assertMethod(request, "POST");
+        return handleCreateApiKey(ac, await mutationBody());
+      }
+      if (a === "api-keys" && b !== undefined && c === "revoke" && rest.length === 4) {
+        assertMethod(request, "POST");
+        return handleRevokeApiKey(ac, b, await mutationBody());
+      }
+      throw notFound("api route not found");
+    }
+    case "debug": {
+      if (a === "tables" && rest.length === 2) {
+        assertMethod(request, "GET");
+        return handleDebugTables(ac);
+      }
+      if (a === "snapshot" && rest.length === 2) {
+        assertMethod(request, "GET");
+        return handleDebugSnapshot(ac);
+      }
+      throw notFound("api route not found");
     }
     case "overview": {
       if (rest.length !== 1) throw notFound("api route not found");
@@ -271,6 +403,71 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
   }
 }
 
+function unauthorized(): Response {
+  return jsonResponse(errorBody("unauthorized", "authentication required"), 401);
+}
+
+/**
+ * Resolve the request principal: API key (debug GETs only), else session
+ * cookie, else anonymous. Any Authorization header that is not a valid
+ * debug API key is a hard 401 here — API keys never reach the panel API,
+ * log in, or mutate (auth-plan §5).
+ */
+async function resolvePrincipal(
+  request: Request,
+  deps: PanelApiDeps,
+  url: URL,
+): Promise<PanelPrincipal | Response> {
+  const { ctx } = deps;
+  if (deps.principal !== undefined) return deps.principal;
+
+  const authorization = request.headers.get("authorization");
+  if (authorization !== null && authorization.trim() !== "") {
+    const debugGet =
+      isDebugRoute(url.pathname) && request.method.toUpperCase() === "GET";
+    if (!debugGet || !authorization.startsWith("Bearer ")) return unauthorized();
+    const presented = authorization.slice("Bearer ".length).trim();
+    const row = await authenticateApiKey(
+      ctx.sql,
+      ctx.secrets.pepper,
+      presented,
+      ctx.now(),
+      clientIp(request),
+    );
+    if (row === undefined) return unauthorized();
+    const scopes = parseScopes(row.scopes);
+    if (!scopes.includes("debug:read")) return unauthorized();
+    const account = getAccountById(ctx.sql, row.account_id);
+    if (account === undefined) return unauthorized();
+    return {
+      kind: "apikey",
+      accountId: account.id,
+      username: account.username,
+      apiKeyId: row.id,
+      prefix: row.prefix,
+      scopes,
+    };
+  }
+
+  const token = sessionTokenFromRequest(request, ctx.publicUrl);
+  if (token !== null) {
+    const row = await getSessionByToken(ctx.sql, token, ctx.now());
+    if (row !== undefined) {
+      const touched = touchSession(ctx.sql, row, ctx.now());
+      const account = getAccountById(ctx.sql, touched.account_id);
+      if (account !== undefined) {
+        return {
+          kind: "session",
+          accountId: account.id,
+          username: account.username,
+          sessionIdHash: touched.id_hash,
+        };
+      }
+    }
+  }
+  return { kind: "anonymous" };
+}
+
 export async function handlePanelApi(request: Request, deps: PanelApiDeps): Promise<Response> {
   let url: URL;
   try {
@@ -280,29 +477,36 @@ export async function handlePanelApi(request: Request, deps: PanelApiDeps): Prom
   }
   const { ctx } = deps;
   const env = deps.env ?? {};
-  const fetchFn = deps.fetch ?? deps.fetchFn;
 
-  let email = deps.email ?? "";
-  if (email === "") {
-    const auth = await verifyAccessJwtDetailed(request, {
-      teamDomain: env.ACCESS_TEAM_DOMAIN ?? "",
-      aud: env.ACCESS_AUD ?? "",
-      fetch: fetchFn,
-      now: ctx.now,
-      env: { DEV_ALLOW_UNAUTHENTICATED: env.DEV_ALLOW_UNAUTHENTICATED },
-    });
-    if (auth.user === null) {
-      ctx.log("warn", "panel.access_auth_failed", { reason: auth.reason, path: url.pathname });
-      return jsonResponse(errorBody("unauthorized", "authentication required"), 401);
+  const principal = await resolvePrincipal(request, deps, url);
+  if (principal instanceof Response) return principal;
+
+  // Authorization gate (§5): public auth endpoints run anonymously;
+  // debug accepts session or API key; everything else needs a session.
+  if (!isPublicAuthRoute(request.method, url.pathname)) {
+    if (isDebugRoute(url.pathname)) {
+      if (principal.kind === "anonymous") return unauthorized();
+    } else if (principal.kind !== "session") {
+      ctx.log("warn", "panel.auth_required", { path: url.pathname });
+      return unauthorized();
     }
-    email = auth.user.email;
   }
+
+  const username =
+    principal.kind === "apikey"
+      ? `apikey:${principal.prefix}`
+      : principal.kind === "session"
+        ? principal.username
+        : "";
 
   const ac: PanelApiContext = {
     ctx,
     services: deps.services,
     env,
-    email,
+    principal,
+    username,
+    setupToken: deps.setupToken ?? "",
+    passwordIterations: deps.passwordIterations,
     secretFlags: deps.secretFlags ?? resolveSecretFlags(deps),
     url,
     request,

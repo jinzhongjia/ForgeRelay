@@ -8,14 +8,14 @@ ForgeRelay 是 [Paseo Hub](https://github.com/getpaseo/hub) 的 Cloudflare Worke
 
 ```
 GitHub webhook ─▶ Worker POST /webhook（HMAC 验签在 Worker 内完成）
-面板 SPA（SolidJS，web/ 构建产物经 ASSETS 绑定分发；Cloudflare Access 只保护 panel 路径）─▶ Worker `GET /` 302 → `/panel`、`/panel/*`
+面板 SPA（SolidJS，web/ 构建产物经 ASSETS 绑定分发；壳与静态资源公开、无数据，全部数据接口走自有登录会话鉴权，见下）─▶ Worker `GET /` 302 → `/panel`、`/panel/*`
 daemon ──wss──▶ Worker /api/daemons/socket ─▶ HubDO（唯一实例）
 Cron 每 10 分钟 ─▶ hub.reconcile() 兜底重设 Alarm
 ```
 
-- `src/worker.ts`：路由（`/health`、`/webhook` 验签后转发 DO，其余全部转发给 HubDO）、`scheduled()`。`wrangler.jsonc` 的 `assets.run_worker_first: true` 保证每个请求都先经过 Worker，绝不让静态资源绕过鉴权直达浏览器。
+- `src/worker.ts`：路由（`/health`、`/webhook` 验签后转发 DO，其余全部转发给 HubDO）、`scheduled()`。`wrangler.jsonc` 的 `assets.run_worker_first: true` 保证每个请求都先经过 Worker；面板壳/资源可公开（无数据），所有数据接口 `/panel/api/*` 由 Worker/DO 内的自有会话鉴权把关。
 - `web/`：SolidJS 单页应用（`pnpm web:build` 构建到 `web/dist`，base 路径 `/panel/`），只通过 `/panel/api/*` JSON 接口与后端通信；原来的服务端渲染 HTML 面板已删除。
-- `src/hub/durable-object.ts`：`HubDO` 类，在 DO 内组装唯一的 `HubContext`（SQL、GitHub 客户端、Workers AI 分类器、Socket 传输、dispatcher），驱动 Alarm。DO 内的面板入口（`handlePanel`）先验 Cloudflare Access JWT，再分发：`/panel/api/*` 走 JSON API、`/panel/assets/<file>` 从 ASSETS 绑定取构建产物、其余 `/panel*` GET 返回 SPA 的 `index.html` 壳；非 panel 路径永不读 ASSETS。
+- `src/hub/durable-object.ts`：`HubDO` 类，在 DO 内组装唯一的 `HubContext`（SQL、GitHub 客户端、Workers AI 分类器、Socket 传输、dispatcher），驱动 Alarm。DO 内的面板入口（`handlePanel`）分发：`/panel/api/*` 走 JSON API（自有账号密码 + TOTP 登录会话鉴权，见 `docs/auth-plan.md`；调试导出接口另接受只读 API Key）、`/panel/assets/<file>` 从 ASSETS 绑定取构建产物、其余 `/panel*` GET 返回 SPA 的 `index.html` 壳；非 panel 路径永不读 ASSETS。
 - 路由表：`POST /webhook`、`POST /api/v1/daemons/enrollment-tokens`（真实 CLI 的配对码兑换）、`POST /api/daemons/enroll`、`PATCH/DELETE /api/daemons/{id}`、`GET /api/daemons/socket`（WS）、`/agent-executions/{id}/mcp`、`GET /`（302 跳转 `/panel`，不鉴权、无数据）、面板 SPA `/panel` 与 `/panel/*`（含 `/panel/api/*` JSON 接口）。
 
 ## 部署
@@ -54,22 +54,36 @@ pnpm exec wrangler login
 - 按需把 App 安装到目标账号/组织并勾选仓库（或安装时选具体仓库）。
 - 安装完成后，打开面板「GitHub」页点击「立即同步」，把安装与仓库列表同步进 Hub（之后也会每天自动同步一次，安装变更事件会触发即时同步）；同步后可用每仓库的启用开关决定是否接收该仓库的事件。同步结果（安装数/仓库数或错误原因）会显示在页面上，也会出现在系统页的检查清单里。
 
-### 2. 创建 Cloudflare Access 应用并取得 AUD
+### 2. 面板登录鉴权（自有账号 + TOTP，替代原 Cloudflare Access）
 
-**先建 Access 应用、拿到 AUD，再改 vars、再部署**（顺序别反，否则面板要么打不开要么 401）。
+面板不再使用 Cloudflare Access，改为应用自带鉴权（设计见 `docs/auth-plan.md`）：单个账号 `jinzhongjia`，密码 + 强制 TOTP 两步登录，浏览器用 `__Host-` 会话 Cookie（12 小时空闲 / 7 天绝对过期）。SPA 壳与哈希静态资源是公开的（不含任何数据）；`/panel/api/*` 除公开认证端点外全部要求有效会话，调试导出接口（`/panel/api/debug/*`）另接受作用域为 `debug:read` 的 API Key（`Authorization: Bearer frk_…`，仅 GET，任何其他路径一律 401）。
 
-在 Zero Trust → Access → Applications 里建一个 Self-hosted 应用：**Hostname = Hub 主机名（与 `PUBLIC_URL` 同主机），Path = `panel`**。这样只覆盖 `/panel` 与 `/panel/*`（面板首页现在就在 `/panel`，`GET /` 只是个不鉴权的 302 跳转、不返回任何数据）；策略只放行你自己的身份（建议叠加 WebAuthn）。
+**首次设置**（仅在尚无账号时可用，设置完成后相关端点永久返回 404）：先生成一次性 setup token 并写入 secret：
 
-AUD 在哪找：打开刚建的 Access 应用 → **Overview**（页面上部的 **Basic information** 区域），把 **Application Audience (AUD) tag** 的值复制出来，下一步填进 vars 的 `ACCESS_AUD`；`ACCESS_TEAM_DOMAIN` 填你的团队域名（`*.cloudflareaccess.com` 的团队名部分，按 Dashboard 里显示的填）。
+```bash
+openssl rand -base64 32 | pnpm exec wrangler secret put SETUP_TOKEN
+```
 
-**以下路径必须留在 Access 之外，不要把整个主机名都保护起来**，否则机器对机器的流量会被挡住、全部失效：
+然后部署（第 5 步），打开面板按页面指引完成首次设置：填入 SETUP_TOKEN、设置密码（12–256 字符，不得与用户名相同、不能是常见密码），页面返回 TOTP secret 与 `otpauth://` 链接，用验证器 App 扫码/录入后填入 6 位验证码完成绑定，页面会一次性给出 10 个恢复码（务必保存，单次使用；丢失后只能走下面的 break-glass 重置）。
+
+**设置完成后立即删除 `SETUP_TOKEN` secret**（面板「系统」页检查清单在设置完成后若仍检测到该 secret 会标红告警）：
+
+```bash
+pnpm exec wrangler secret delete SETUP_TOKEN
+```
+
+`SETUP_TOKEN` 是可选 secret（不在 `wrangler.jsonc` 的 `secrets.required` 中）：未设置时首次设置与 break-glass 重置都不可用，系统页检查清单会如实反映当前状态。已完成设置后删除它不会影响正常登录（密码 + TOTP 会话与它无关）。
+
+**从旧版（Cloudflare Access）升级**：部署本版后，到 Zero Trust → Access → Applications 里**删除原来的 Access 应用**（面板鉴权已由应用内登录接管，Access 应用继续留着只会多一次无意义的边缘跳转/拦截）。
+
+卡住时的 **break-glass 重置**（密码与 TOTP 全丢时）：重新写入一个新的 `SETUP_TOKEN` secret，再调用 `POST /panel/api/auth/reset`（JSON + `x-forge-csrf: 1` 头 + 同源 Origin，body `{"setupToken": "<新 token>"}`）。它会删除账号、全部会话、恢复码与 API Key 并重新开放首次设置（审计留痕、按 IP 限流；`SETUP_TOKEN` 未设置时该端点返回 404）。重置后按首次设置流程重建账号并删除 `SETUP_TOKEN`。
+
+以下路径与面板鉴权无关，行为不变：
 
 - `/webhook` —— GitHub webhook，靠 HMAC-SHA256 验签鉴权；
 - `/api/daemons/*`、`/api/v1/daemons/*` —— daemon 配对与 WebSocket，靠 daemon 凭证鉴权；
 - `/agent-executions/*` —— agent 完成回调（MCP），靠按执行派生的 token 鉴权；
 - `/health` —— 健康检查。
-
-作为纵深防御，Worker 在 Access 之外还会自己校验 `Cf-Access-Jwt-Assertion` 头（团队域名 + AUD 见 vars），所以绕过 Access 的直连请求也会被拒（401，页面会提示检查团队域名与 AUD，日志里只记录失败类别如 missing header / bad signature / aud mismatch / expired / misconfigured）。注意：`wrangler dev` 本地没有 Access，第 2 步的生产环境才生效；本地用 `DEV_ALLOW_UNAUTHENTICATED=1`。
 
 **限流（纵深防御，真正的控制在 WAF）**：Worker isolate 内置一个按 IP 的固定窗口限流（内存 Map，isolate 被回收就会清零、跨 isolate/机房也不共享，只是尽力而为的第一道兜底）：`POST /api/daemons/enroll` 与 `POST /api/v1/daemons/enrollment-tokens` 各 10 次/分钟/IP、`/api/daemons/socket` 30 次/分钟/IP，超限返回 429 + `Retry-After`。在 Cloudflare Dashboard → Security → WAF → Rate limiting rules 建以下规则作为真正的控制（按 IP 计数、Action = Block、Duration 10 秒量级即可，上限与 Worker 内置值一致）：
 
@@ -77,10 +91,13 @@ AUD 在哪找：打开刚建的 Access 应用 → **Overview**（页面上部的
 | --- | --- | --- |
 | daemon 配对限流 | Method = POST 且 Path 以 `/api/daemons/enroll` 或 `/api/v1/daemons/enrollment-tokens` 结尾 | 10 次 / 60 秒 / IP |
 | daemon 连接限流 | Path 以 `/api/daemons/socket` 结尾 | 30 次 / 60 秒 / IP |
+| 面板认证限流 | Path 以 `/panel/api/auth/` 开头（setup/login/mfa/reset） | 10 次 / 60 秒 / IP |
+
+注：面板认证接口在应用内另有 DO 内持久限流（登录 5 次/分钟/IP 且 30 次/分钟全局、MFA 10 次/分钟/IP、setup 与 break-glass 5 次/分钟/IP）与账号锁定（连续失败 10 次后 1 分钟起倍增、最长 1 小时），上表 WAF 规则是边缘兜底、与之叠加而非替代。
 
 ### 3. 修改 wrangler.jsonc 的 vars
 
-把占位值改成你的域名：`PUBLIC_URL`（带协议、无尾斜杠）、`ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`（上一步 Access 应用给出）。`GITHUB_API_BASE` 留空字符串表示官方 `api.github.com`；`DEV_ALLOW_UNAUTHENTICATED` 生产环境保持 `"0"`。
+把占位值改成你的域名：`PUBLIC_URL`（带协议、无尾斜杠）。`GITHUB_API_BASE` 留空字符串表示官方 `api.github.com`。（旧版的 `ACCESS_TEAM_DOMAIN`/`ACCESS_AUD`/`DEV_ALLOW_UNAUTHENTICATED` 已删除，不要再保留这三个 vars。）
 
 **`PUBLIC_URL` 必须与实际绑定的自定义域名完全一致**（协议 + 主机名一致，先在 Cloudflare 面板把 Worker 绑定到自定义域名，再让 `PUBLIC_URL` 指向它）：配对与 enrollment 接口会校验请求来源与 `PUBLIC_URL` 是否同源，不一致直接返回 409 `public_url_mismatch`（且不消耗配对码）；面板系统页也会把仍是占位值（`example`/`placeholder`/空）或与当前请求不同源的 `PUBLIC_URL` 标红。所以在绑定域名、改对 `PUBLIC_URL` 并重新部署之前，不要配对、也不要指望保存的配置能正常派发。
 
@@ -94,9 +111,10 @@ pnpm exec wrangler secret put PEPPER
 pnpm exec wrangler secret put COMPLETION_SECRET
 pnpm exec wrangler secret put GITHUB_APP_ID
 pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY < private-key-pkcs8.pem
+openssl rand -base64 32 | pnpm exec wrangler secret put SETUP_TOKEN
 ```
 
-WEBHOOK_SECRET / PEPPER / COMPLETION_SECRET 各用 32 字节随机值，例如 `openssl rand -hex 32`。`wrangler.jsonc` 的 `secrets.required` 已声明这五个必填 secret，缺任何一个都会在部署/本地启动时被提示；部署后用 `/health` 复核（见第 6 步）。
+WEBHOOK_SECRET / PEPPER / COMPLETION_SECRET 各用 32 字节随机值，例如 `openssl rand -hex 32`。`wrangler.jsonc` 的 `secrets.required` 已声明这五个必填 secret，缺任何一个都会在部署/本地启动时被提示；部署后用 `/health` 复核（见第 6 步）。`SETUP_TOKEN` 是可选的一次性 secret（不在 `secrets.required` 中）：只用于首次设置与 break-glass 重置，**设置完成后请按第 2 步删除它**。
 
 ### 5. 部署
 
@@ -114,9 +132,9 @@ pnpm exec wrangler deploy
 部署完按顺序逐项确认，任何一项不绿先别配对：
 
 1. `GET /health` 返回 HTTP 200 且 `{"ok": true, "secrets": {...}}` 五项全 `true`（缺任何 secret 时返回 503 + 对应项为 `false`；响应只有布尔值，不含密钥本身）。
-2. 打开面板「系统」页安全检查清单全部通过：五个 secret 已设置、GitHub App 私钥格式有效（PKCS#8、`BEGIN/END PRIVATE KEY` 齐全）、`PUBLIC_URL` 已绑定真实域名并与当前请求一致、Access 已配置。
-3. 面板「GitHub」页点「立即同步」显示各安装数/仓库数且不报错；系统页上次同步状态为成功（失败时先看错误信息，通常是 App ID/私钥未配对或权限不足）。
-4. 用 Access 登录能打开面板首页（401 时按页面提示核对 `ACCESS_TEAM_DOMAIN` 与 `ACCESS_AUD`）。
+2. 打开面板「系统」页安全检查清单全部通过：五个必填 secret 已设置、GitHub App 私钥格式有效（PKCS#8、`BEGIN/END PRIVATE KEY` 齐全）、`PUBLIC_URL` 已绑定真实域名并与当前请求一致、账户已设置并启用 TOTP、SETUP_TOKEN 已在设置完成后删除。
+3. 按第 2 步完成首次设置（SETUP_TOKEN + 密码 + TOTP 绑定），妥善保存页面给出的一次性恢复码，然后删除 `SETUP_TOKEN` secret；从旧版升级的，还要到 Zero Trust 删除原来的 Access 应用。
+4. 面板「GitHub」页点「立即同步」显示各安装数/仓库数且不报错；系统页上次同步状态为成功（失败时先看错误信息，通常是 App ID/私钥未配对或权限不足）。
 
 ## 配对设备
 
@@ -183,26 +201,25 @@ pnpm dev         # wrangler dev 本地运行（Worker，含从 web/dist 服务 S
 pnpm web:dev     # Vite 开发服务器（热更新；/panel/api 代理到 127.0.0.1:8787 的 wrangler dev）
 ```
 
-本地调面板 UI 时两个服务一起开：`pnpm dev`（Worker，需 `.dev.vars` 里 `DEV_ALLOW_UNAUTHENTICATED=1`）+ `pnpm web:dev`（Vite，浏览器开它打印的地址，API 请求经代理打到 Worker）。只开 `pnpm dev` 也能看面板——它会直接从 `web/dist` 服务构建好的 SPA（改前端代码后需重新 `pnpm web:build`）。
+本地调面板 UI 时两个服务一起开：`pnpm dev`（Worker，需 `.dev.vars` 里配好 `SETUP_TOKEN`）+ `pnpm web:dev`（Vite，浏览器开它打印的地址，API 请求经代理打到 Worker）。只开 `pnpm dev` 也能看面板——它会直接从 `web/dist` 服务构建好的 SPA（改前端代码后需重新 `pnpm web:build`）。本地没有免登录捷径了：首次打开按页面完成设置（密码 + TOTP），之后每次走真实登录流程（密码 → 验证器 6 位码）。本地 `PUBLIC_URL` 是 `http://127.0.0.1:…`/`http://localhost:…` 时，会话 Cookie 用不带 `__Host-` 前缀、不带 `Secure` 的同名 Cookie（由 `PUBLIC_URL` 决定，与请求头无关），其余属性（HttpOnly、SameSite=Strict、Path=/）不变。
 
 本地运行需要一个 `.dev.vars`（已被 `.gitignore` 忽略，**不要提交**），键名与 Secrets 相同，另加：
 
 ```
 PUBLIC_URL=http://127.0.0.1:8787
-DEV_ALLOW_UNAUTHENTICATED=1
+SETUP_TOKEN=local-dev-setup-token-0123456789
 GITHUB_API_BASE=                  # 留空走官方 API；测试脚本会指向假 GitHub
 AI_MODEL=@cf/meta/llama-3.1-8b-instruct
-ACCESS_TEAM_DOMAIN=
-ACCESS_AUD=
 ```
 
 把私钥写成 `GITHUB_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"`（双引号内 `\n` 转义）即可。
 
-`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥与随机 secret）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 用面板 JSON API（`/panel/api/*`，JSON + `x-forge-csrf` 头）保存配置、生成配对码 → 像真实 CLI 一样先调 `/api/v1/daemons/enrollment-tokens` 换 enrollment token、再假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发 → 再断言 SPA 分发门禁（shell 的 CSP/`X-Frame-Options` 头、哈希资产的 immutable 缓存、资源穿越/缺失文件 404 不回退到 shell、表单编码的 mutation 被 403 拒绝、`/webhook` 与 `/health` 行为不变）。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。注意 e2e 用 `wrangler dev --infer-origin-from-routes=false` 启动：否则 wrangler 会按 `wrangler.jsonc` 的自定义域名 route 改写请求 Origin，与本地 `PUBLIC_URL` 不一致导致 CSRF 403（根因与证据见 `test/e2e/lib.mjs` 注释）。
+`pnpm e2e`（`test/e2e/smoke.mjs`）会：备份并临时改写 `.dev.vars`（生成测试 RSA 密钥与随机 secret）→ 起一个假 GitHub API（记录 token、reaction、comment、delivery 请求）→ 起 `wrangler dev --local` → 用面板 JSON API（`/panel/api/*`，JSON + `x-forge-csrf` 头）保存配置、生成配对码 → 像真实 CLI 一样先调 `/api/v1/daemons/enrollment-tokens` 换 enrollment token、再假 daemon 配对并连 WebSocket、发一条签名正确的 `@forge` 评论 webhook、回答 `create_agent_request` 并把 agent 跑到 idle → 断言假 GitHub 收到 👀 reaction 和带 `<!-- forge:reply -->` 标记的完成回帖 → 重投同一 delivery 断言不会重复派发 → 再断言 SPA 分发门禁（shell 的 CSP/`X-Frame-Options` 头、哈希资产的 immutable 缓存、资源穿越/缺失文件 404 不回退到 shell、表单编码的 mutation 被 403 拒绝、`/webhook` 与 `/health` 行为不变）。每步打印 PASS/FAIL，任一步失败退出码非零。结束时它会杀掉 wrangler、关掉假服务并还原 `.dev.vars`，本地状态存放在临时目录并清理。注意 e2e 用 `wrangler dev --infer-origin-from-routes=false` 启动：否则 wrangler 会按 `wrangler.jsonc` 的自定义域名 route 改写请求 Origin，与本地 `PUBLIC_URL` 不一致导致 CSRF 403（根因与证据见 `test/e2e/lib.mjs` 注释）。注意：e2e 脚本正在迁移到真实登录流程（setup→login→MFA），迁移完成前 `pnpm e2e` 会失败，这是预期的中间状态。
 
 ## 运维要点
 
 - **回滚 Worker**：`pnpm exec wrangler rollback`；配置回滚在面板「配置」历史里选版本设为生效（生成新版本，不改历史）。
 - **不丢事件**：回执 claim 与待办在同一事务；处理失败 GitHub 侧标记失败投递，Cron 每 10 分钟触发的对账会要求 GitHub 重投（见设计 §6）。
 - **密钥轮换**：pepper 轮换等于全部设备重新配对；在面板系统页可查看 secret 设置状态。
+- **密码/TOTP 全丢时**：按第 2 步的 break-glass 流程重置（新 `SETUP_TOKEN` + `POST /panel/api/auth/reset`），它会删账号与全部会话/API Key 并重新开放首次设置；恢复码用完前不要轻易触发。
 - **成本**：自用量级在 Workers Paid 含额的 10% 以内（见设计 §7）；建议在账号上设置 spending limit 告警。

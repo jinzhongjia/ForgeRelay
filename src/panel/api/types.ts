@@ -20,7 +20,7 @@
  * - webhook verification material: `receipts.signature_hash`
  *   (receipt `delivery_id` is shown only as a plain identifier);
  * - every secret *value* (webhook secret, pepper, completion secret,
- *   GitHub App private key, Access JWTs): the GitHub/system responses
+ *   GitHub App private key, session/MFA tokens, setup token): the GitHub/system responses
  *   carry only boolean "configured" flags, deliberately named without
  *   the word for the secret itself (`webhookConfigured`, …), and the
  *   system row counts use UI-safe aliases (`enrollments`, `leases`,
@@ -56,17 +56,220 @@ export interface PageQuery {
   limit?: number;
 }
 
-// --- Session -----------------------------------------------------------------
+// --- Session / authentication (docs/auth-plan.md §4/§5) ---------------------
+//
+// Own authentication replaces Cloudflare Access. The SPA shell and hashed
+// assets are public; every data endpoint requires a session cookie (or,
+// for GET /panel/api/debug/* only, a debug:read API key).
+// `GET /panel/api/auth/me` returns this shape with 200 when a session is
+// valid and with 401 (username: null) when it is not — the status tells
+// the SPA to show the login or setup page, `setupRequired` says which.
 
 export interface MeResponse {
-  email: string;
-  publicUrl: string;
+  /** Signed-in username, or null when unauthenticated (401 responses). */
+  username: string | null;
+  /** True while no account exists yet (first-time setup is required). */
+  setupRequired: boolean;
   /**
-   * True while DEV_ALLOW_UNAUTHENTICATED=1 lets the panel be reached
-   * without Cloudflare Access login. The SPA shows a persistent red
-   * banner whenever this is true (it must never be a passing state).
+   * @deprecated Legacy Access-era fields. The server no longer returns
+   * them; they stay optional here only so the not-yet-migrated SPA keeps
+   * typechecking until it adopts {username, setupRequired}. Remove with
+   * the SPA auth migration.
    */
-  devBypass: boolean;
+  email?: string;
+  publicUrl?: string;
+  devBypass?: boolean;
+}
+
+export interface SetupStartRequest {
+  setupToken: string;
+  password: string;
+}
+
+/** One-time enrollment material: the only response carrying the TOTP secret. */
+export interface SetupStartResponse {
+  username: string;
+  secret: string;
+  otpauthUrl: string;
+  expiresAt: number;
+}
+
+export interface SetupFinishRequest {
+  code: string;
+}
+
+/** Recovery codes are returned exactly once, here and only here. */
+export interface SetupFinishResponse {
+  ok: true;
+  username: string;
+  recoveryCodes: string[];
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface LoginResponse {
+  ok: true;
+  mfaRequired: true;
+  username: string;
+}
+
+export interface MfaRequest {
+  /** 6-digit TOTP code (exactly one of code / recoveryCode). */
+  code?: string;
+  /** Single-use recovery code (exactly one of code / recoveryCode). */
+  recoveryCode?: string;
+}
+
+export interface MfaResponse {
+  ok: true;
+  username: string;
+}
+
+export interface LogoutResponse {
+  ok: true;
+}
+
+export interface BreakGlassResetRequest {
+  setupToken: string;
+}
+
+export interface BreakGlassResetResponse {
+  ok: true;
+  setupRequired: true;
+}
+
+// --- Account -----------------------------------------------------------------
+
+export interface SessionItem {
+  /** Session id_hash (safe to display/revoke by; never a credential). */
+  id: string;
+  createdAt: number;
+  lastSeenAt: number;
+  idleExpiresAt: number;
+  expiresAt: number;
+  ip: string | null;
+  userAgent: string | null;
+  current: boolean;
+}
+
+export interface SessionsResponse {
+  sessions: SessionItem[];
+}
+
+export interface RevokeSessionResponse {
+  ok: true;
+}
+
+export interface RevokeOtherSessionsResponse {
+  ok: true;
+  revoked: number;
+}
+
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+  /** Fresh TOTP code. */
+  code: string;
+}
+
+export interface ChangePasswordResponse {
+  ok: true;
+}
+
+export interface RegenerateRecoveryCodesRequest {
+  /** Fresh TOTP code. */
+  code: string;
+}
+
+/** New recovery codes, shown exactly once. */
+export interface RegenerateRecoveryCodesResponse {
+  recoveryCodes: string[];
+}
+
+export interface TotpResetRequest {
+  password: string;
+  /** Current TOTP code (exactly one of code / recoveryCode). */
+  code?: string;
+  /** Single-use recovery code (exactly one of code / recoveryCode). */
+  recoveryCode?: string;
+}
+
+/** New TOTP enrollment material, shown exactly once. */
+export interface TotpResetResponse {
+  username: string;
+  secret: string;
+  otpauthUrl: string;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  /** Display prefix (first 12 chars of the key); never the full key. */
+  prefix: string;
+  scopes: string[];
+  expiresAt: number;
+  lastUsedAt: number | null;
+  lastUsedIp: string | null;
+  createdAt: number;
+  revokedAt: number | null;
+}
+
+export interface ApiKeysResponse {
+  apiKeys: ApiKeyItem[];
+}
+
+export interface CreateApiKeyRequest {
+  name: string;
+  /** Fresh TOTP code (required). */
+  code: string;
+  /** 1–90 days; defaults to 30 server-side. */
+  expiresInDays?: number;
+}
+
+/**
+ * The sole exception to the no-key-in-responses rule (like the pairing-key
+ * create response): the freshly minted API key, shown exactly once. Only
+ * its HMAC is stored; the SPA must not persist or log it.
+ */
+export interface CreateApiKeyResponse {
+  ok: true;
+  /** Full `frk_…` key — one-time only. */
+  apiKey: string;
+  id: string;
+  prefix: string;
+  name: string;
+  scopes: string[];
+  expiresAt: number;
+  createdAt: number;
+}
+
+export interface RevokeApiKeyResponse {
+  ok: true;
+  id: string;
+}
+
+// --- Debug export (docs/auth-plan.md §6) --------------------------------------
+
+export interface DebugTableInfo {
+  name: string;
+  rowCount: number;
+  /** Exported columns (the per-table allowlist), in export order. */
+  columns: string[];
+}
+
+export interface DebugTablesResponse {
+  schemaVersion: number;
+  tables: DebugTableInfo[];
+}
+
+export interface DebugSnapshotResponse {
+  table: string;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  nextCursor: string | null;
 }
 
 // --- Home / overview -----------------------------------------------------------
