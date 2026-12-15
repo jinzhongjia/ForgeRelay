@@ -255,9 +255,20 @@ describe("ConfigGuiForm", () => {
     expect((doc()["triggers"] as unknown[]).length).toBe(2);
     expect(inputById("gui-trigger-1-name").value).toBe("trigger-2");
 
+    // Existing steps without auto_archive show unchecked (omitted -> false).
+    const firstArchive = inputById("gui-step-0-0-auto-archive") as HTMLInputElement;
+    expect(firstArchive.checked).toBe(false);
+    fireEvent.click(firstArchive);
+    expect((triggerSteps(doc())[0] as Record<string, unknown>)["auto_archive"]).toBe(true);
+    fireEvent.click(inputById("gui-step-0-0-auto-archive"));
+    expect("auto_archive" in (triggerSteps(doc())[0] as Record<string, unknown>)).toBe(false);
+
     fireEvent.click(screen.getAllByRole("button", { name: "添加步骤" })[0]!);
     expect(triggerSteps(doc()).length).toBe(2);
     expect(inputById("gui-step-0-1-id").value).toBe("step-2");
+    // New steps created in the GUI opt into auto_archive explicitly.
+    expect((triggerSteps(doc())[1] as Record<string, unknown>)["auto_archive"]).toBe(true);
+    expect((inputById("gui-step-0-1-auto-archive") as HTMLInputElement).checked).toBe(true);
 
     fireEvent.click(screen.getAllByRole("button", { name: "删除步骤" })[0]!);
     expect(triggerSteps(doc()).length).toBe(1);

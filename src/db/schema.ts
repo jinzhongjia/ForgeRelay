@@ -38,6 +38,11 @@ import type { Sql } from "./sql";
 // actually used: [{path, contentHash, version}]). Upstream stores partials
 // in the repo; ForgeRelay stores them in the hub (design deviation) and
 // reads them live at dispatch.
+// Schema v10 (additive): workspace auto-archive bookkeeping on executions —
+// archive_state (NULL = not applicable | 'pending' | 'sent' | 'done' |
+// 'failed' | 'skipped'), archive_due_at (epoch ms; earliest time the
+// archive_workspace_request may be sent) and archive_attempts (sends so
+// far). Persisted so DO eviction / daemon reconnect never archives twice.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -250,7 +255,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -513,6 +518,26 @@ function migrateV9(sql: Sql): void {
   }
 }
 
+/**
+ * v10 migration (additive only, idempotent): per-execution workspace
+ * auto-archive state (see src/executions/archive.ts).
+ */
+function migrateV10(sql: Sql): void {
+  const columns = columnNames(sql, "executions");
+  if (!columns.has("archive_state")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_state TEXT");
+  }
+  if (!columns.has("archive_due_at")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_due_at INTEGER");
+  }
+  if (!columns.has("archive_attempts")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_attempts INTEGER NOT NULL DEFAULT 0");
+  }
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_executions_archive_state ON executions(archive_state, archive_due_at);",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -523,6 +548,7 @@ export function migrate(sql: Sql): void {
   migrateV7(sql);
   migrateV8(sql);
   migrateV9(sql);
+  migrateV10(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

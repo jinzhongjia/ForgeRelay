@@ -572,6 +572,10 @@ function TriggerCard(props: {
                   idle_timeout: "10m",
                   agent: { provider: "claude" },
                   prompt: [{ text: "${{ paseo.prompt }}" }],
+                  // New steps opt into workspace auto-archive explicitly.
+                  // Existing configs that omit the field keep compiling to
+                  // false (backward compatible; see src/config/schema.ts).
+                  auto_archive: true,
                 });
                 target.steps = targetSteps;
               });
@@ -837,6 +841,15 @@ function TriggerCard(props: {
                   checked={readBoolean(step(), "background")}
                   onChange={(checked) =>
                     mutateStep(si(), (target) => setOptionalBoolean(target, "background", checked))
+                  }
+                />
+
+                <Checkbox
+                  id={`gui-step-${props.triggerIndex}-${si()}-auto-archive`}
+                  label="执行结束后自动归档 workspace（auto_archive）"
+                  checked={readBoolean(step(), "auto_archive")}
+                  onChange={(checked) =>
+                    mutateStep(si(), (target) => setOptionalBoolean(target, "auto_archive", checked))
                   }
                 />
 
