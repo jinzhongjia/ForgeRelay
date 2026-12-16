@@ -257,6 +257,9 @@ const EXPECTED: Record<string, TableSpec> = {
       "updated_at",
       "agent_session_id",
       "prompt_partials",
+      "archive_state",
+      "archive_due_at",
+      "archive_attempts",
     ],
     api: [
       "id",

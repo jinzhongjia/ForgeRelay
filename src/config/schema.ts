@@ -337,6 +337,14 @@ export const StepSchema = z
     env: z.record(z.string(), z.string()).optional(),
     /** Hide the dispatched agent in the Paseo UI (upstream step field; default false). */
     background: z.boolean().optional(),
+    /**
+     * Archive the Paseo workspace once the execution reaches a terminal
+     * state (upstream `run.auto_archive`). Upstream defaults new triggers to
+     * true; ForgeRelay defaults an omitted field to false so existing
+     * configs keep their workspaces (backward compatible). The GUI writes
+     * `auto_archive: true` explicitly on new steps instead.
+     */
+    auto_archive: z.boolean().optional(),
     github: AuthoredGitHubAuthoritySchema.optional(),
   })
   .strict();

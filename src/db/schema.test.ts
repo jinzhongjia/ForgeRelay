@@ -47,14 +47,16 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 9 (v2..v9)", () => {
+  it("migrate() is idempotent and records schema_version = 11 (v2..v11)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
-    const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("9");
+    const meta = sql.one<{ value: string }>(
+      "SELECT value FROM meta WHERE key = 'schema_version'",
+    );
+    expect(meta?.value).toBe("11");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -187,6 +189,10 @@ describe("schema", () => {
       ]),
     );
     expect(columnsOf("executions")).toContain("prompt_partials");
+    // v10: workspace auto-archive bookkeeping.
+    expect(columnsOf("executions")).toEqual(
+      expect.arrayContaining(["archive_state", "archive_due_at", "archive_attempts"]),
+    );
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
     const pairingCols = sql
@@ -277,4 +283,58 @@ describe("schema", () => {
     expect(sql.one("SELECT id FROM receipts WHERE id = 'receipt-inner'")).toBeUndefined();
     expect(sql.one("SELECT id FROM receipts WHERE id = 'receipt-after'")).toBeDefined();
   });
+
+  it("v11 accepts cancelled executions/runs and preserves rows across the v10→v11 table rebuild", () => {
+    const sql = nodeSql();
+    // Simulate a pre-v10 database whose CHECK constraints lack 'cancelled'.
+    sql.script(`
+      CREATE TABLE trigger_runs (
+        id TEXT PRIMARY KEY, receipt_id TEXT NOT NULL, project_id TEXT NOT NULL,
+        config_version INTEGER NOT NULL, trigger_name TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('accepted','queued','running','succeeded','failed','timed_out','rejected')),
+        review_key TEXT UNIQUE, repo_full_name TEXT NOT NULL, installation_id INTEGER NOT NULL,
+        item_number INTEGER, comment_id INTEGER, inputs TEXT NOT NULL, prompt TEXT NOT NULL,
+        context TEXT NOT NULL, error TEXT, queued_notice_sent INTEGER NOT NULL DEFAULT 0,
+        startup_deadline_at INTEGER, deadline_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL, UNIQUE(receipt_id, project_id, trigger_name)
+      );
+      CREATE TABLE executions (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL, step_run_id TEXT NOT NULL, daemon_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed')),
+        agent_id TEXT, workspace_id TEXT, launch_intent TEXT NOT NULL,
+        completion_token_hash TEXT NOT NULL, startup_deadline_at INTEGER, idle_deadline_at INTEGER,
+        hard_deadline_at INTEGER NOT NULL, summary TEXT, error TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status,
+        repo_full_name, installation_id, item_number, comment_id, inputs, prompt, context,
+        deadline_at, created_at, updated_at)
+      VALUES ('old-run', 'old-receipt', 'old-project', 1, 'fix', 'running',
+        'owner/repo', 42, 7, 99, '{}', 'prompt', '{}', 9999999999999, 1000, 1000);
+      INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent,
+        completion_token_hash, hard_deadline_at, created_at, updated_at)
+      VALUES ('surviving-exec', 'old-run', 'old-step', 'd1', 'running', '{}', 'hash',
+        9999999999999, 1000, 1000);
+    `);
+    migrate(sql);
+
+    expect(
+      sql.one("SELECT id, status, review_key, reaction_content FROM trigger_runs WHERE id = 'old-run'"),
+    ).toEqual({ id: "old-run", status: "running", review_key: null, reaction_content: null });
+    expect(
+      sql.one(
+        "SELECT status, archive_state, archive_attempts FROM executions WHERE id = 'surviving-exec'",
+      ),
+    ).toEqual({ status: "running", archive_state: null, archive_attempts: 0 });
+    sql.run("UPDATE trigger_runs SET status = 'cancelled' WHERE id = 'old-run'");
+    sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, " +
+        "completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('old-exec', 'old-run', 'old-step', 'd1', 'cancelled', '{}', 'hash', 9999999999999, 1000, 1000)",
+    );
+    expect(sql.one("SELECT status FROM executions WHERE id = 'old-exec'")).toEqual({
+      status: "cancelled",
+    });
+  });
+
 });

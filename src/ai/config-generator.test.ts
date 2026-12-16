@@ -98,13 +98,15 @@ describe("config generator prompt", () => {
     expect(user).toContain("daemon: linux-box");
   });
 
-  it("the shared schema reference documents continuation, title and background", () => {
+  it("the shared schema reference documents continuation, title, background and auto_archive", () => {
     expect(CONFIG_SCHEMA_REFERENCE).toContain("continuation");
     expect(CONFIG_SCHEMA_REFERENCE).toContain('"new"');
     expect(CONFIG_SCHEMA_REFERENCE).toContain('"conversation"');
     expect(CONFIG_SCHEMA_REFERENCE).toContain('"key"');
     expect(CONFIG_SCHEMA_REFERENCE).toContain("- title:");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("- background:");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("- auto_archive:");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("default false");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("github.issue_comment_created");
   });
 

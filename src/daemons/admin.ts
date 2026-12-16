@@ -169,7 +169,8 @@ export function cancelQueuedRun(ctx: HubContext, runId: string, actor: string): 
     run.status === "succeeded" ||
     run.status === "failed" ||
     run.status === "timed_out" ||
-    run.status === "rejected"
+    run.status === "rejected" ||
+    run.status === "cancelled"
   ) {
     return false;
   }

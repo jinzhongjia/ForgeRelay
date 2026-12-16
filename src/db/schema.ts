@@ -38,6 +38,13 @@ import type { Sql } from "./sql";
 // actually used: [{path, contentHash, version}]). Upstream stores partials
 // in the repo; ForgeRelay stores them in the hub (design deviation) and
 // reads them live at dispatch.
+// Schema v10 (additive): workspace auto-archive bookkeeping on executions —
+// archive_state (NULL = not applicable | 'pending' | 'sent' | 'done' |
+// 'failed' | 'skipped'), archive_due_at (epoch ms; earliest time the
+// archive_workspace_request may be sent) and archive_attempts (sends so
+// far). Persisted so DO eviction / daemon reconnect never archives twice.
+// Schema v11: widen the trigger_runs and executions status CHECKs with
+// 'cancelled' (steering a live continuation supersedes older executions).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -97,7 +104,7 @@ CREATE TABLE IF NOT EXISTS trigger_runs (
   project_id TEXT NOT NULL,
   config_version INTEGER NOT NULL,
   trigger_name TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('accepted','queued','running','succeeded','failed','timed_out','rejected')),
+  status TEXT NOT NULL CHECK(status IN ('accepted','queued','running','succeeded','failed','timed_out','rejected','cancelled')),
   review_key TEXT UNIQUE,
   repo_full_name TEXT NOT NULL,
   installation_id INTEGER NOT NULL,
@@ -152,7 +159,7 @@ CREATE TABLE IF NOT EXISTS executions (
   run_id TEXT NOT NULL,
   step_run_id TEXT NOT NULL,
   daemon_id TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed')),
+  status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed','cancelled')),
   agent_id TEXT,
   workspace_id TEXT,
   launch_intent TEXT NOT NULL,
@@ -250,12 +257,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 11;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
   const rows = sql.all<{ name: string }>(`PRAGMA table_info(${table})`);
   return new Set(rows.map((row) => row.name));
+}
+
+function tableSql(sql: Sql, table: string): string {
+  return sql.one<{ sql: string | null }>(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+    table,
+  )?.sql ?? "";
 }
 
 /**
@@ -511,6 +525,119 @@ function migrateV9(sql: Sql): void {
   }
 }
 
+/**
+ * v10 migration (additive only, idempotent): per-execution workspace
+ * auto-archive state (see src/executions/archive.ts).
+ */
+function migrateV10(sql: Sql): void {
+  const columns = columnNames(sql, "executions");
+  if (!columns.has("archive_state")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_state TEXT");
+  }
+  if (!columns.has("archive_due_at")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_due_at INTEGER");
+  }
+  if (!columns.has("archive_attempts")) {
+    sql.run("ALTER TABLE executions ADD COLUMN archive_attempts INTEGER NOT NULL DEFAULT 0");
+  }
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_executions_archive_state ON executions(archive_state, archive_due_at);",
+  );
+}
+
+/**
+ * v11 migration (idempotent): widen trigger_runs/executions status CHECK
+ * constraints with 'cancelled' for superseded continuation executions.
+ * SQLite cannot alter a CHECK constraint in place, so pre-v11 tables are
+ * rebuilt with explicit column lists and existing rows copied over.
+ * Fresh databases already have the widened CHECK from SCHEMA_V1.
+ */
+function migrateV11(sql: Sql): void {
+  if (!tableSql(sql, "trigger_runs").includes("'cancelled'")) {
+    sql.transaction(() => {
+      sql.script(
+        "ALTER TABLE trigger_runs RENAME TO trigger_runs_v10;" +
+          "CREATE TABLE trigger_runs (" +
+          "id TEXT PRIMARY KEY, " +
+          "receipt_id TEXT NOT NULL, " +
+          "project_id TEXT NOT NULL, " +
+          "config_version INTEGER NOT NULL, " +
+          "trigger_name TEXT NOT NULL, " +
+          "status TEXT NOT NULL CHECK(status IN ('accepted','queued','running','succeeded','failed','timed_out','rejected','cancelled')), " +
+          "review_key TEXT UNIQUE, " +
+          "repo_full_name TEXT NOT NULL, " +
+          "installation_id INTEGER NOT NULL, " +
+          "item_number INTEGER, " +
+          "comment_id INTEGER, " +
+          "inputs TEXT NOT NULL, " +
+          "prompt TEXT NOT NULL, " +
+          "context TEXT NOT NULL, " +
+          "error TEXT, " +
+          "queued_notice_sent INTEGER NOT NULL DEFAULT 0, " +
+          "startup_deadline_at INTEGER, " +
+          "deadline_at INTEGER NOT NULL, " +
+          "created_at INTEGER NOT NULL, " +
+          "updated_at INTEGER NOT NULL, " +
+          "comment_kind TEXT, " +
+          "reaction_id INTEGER, " +
+          "reaction_content TEXT, " +
+          "UNIQUE(receipt_id, project_id, trigger_name)" +
+          ");" +
+          "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
+          "review_key, repo_full_name, installation_id, item_number, comment_id, inputs, prompt, context, " +
+          "error, queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at, " +
+          "comment_kind, reaction_id, reaction_content) " +
+          "SELECT id, receipt_id, project_id, config_version, trigger_name, status, review_key, " +
+          "repo_full_name, installation_id, item_number, comment_id, inputs, prompt, context, " +
+          "error, queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at, " +
+          "comment_kind, reaction_id, reaction_content FROM trigger_runs_v10;" +
+          "DROP TABLE trigger_runs_v10;",
+      );
+    });
+  }
+  if (!tableSql(sql, "executions").includes("'cancelled'")) {
+    sql.transaction(() => {
+      sql.script(
+        "ALTER TABLE executions RENAME TO executions_v10;" +
+          "CREATE TABLE executions (" +
+          "id TEXT PRIMARY KEY, " +
+          "run_id TEXT NOT NULL, " +
+          "step_run_id TEXT NOT NULL, " +
+          "daemon_id TEXT NOT NULL, " +
+          "status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed','cancelled')), " +
+          "agent_id TEXT, " +
+          "workspace_id TEXT, " +
+          "launch_intent TEXT NOT NULL, " +
+          "completion_token_hash TEXT NOT NULL, " +
+          "startup_deadline_at INTEGER, " +
+          "idle_deadline_at INTEGER, " +
+          "hard_deadline_at INTEGER NOT NULL, " +
+          "summary TEXT, " +
+          "error TEXT, " +
+          "created_at INTEGER NOT NULL, " +
+          "updated_at INTEGER NOT NULL, " +
+          "agent_session_id TEXT, " +
+          "prompt_partials TEXT, " +
+          "archive_state TEXT, " +
+          "archive_due_at INTEGER, " +
+          "archive_attempts INTEGER NOT NULL DEFAULT 0" +
+          ");" +
+          "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, " +
+          "launch_intent, completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, " +
+          "summary, error, created_at, updated_at, agent_session_id, prompt_partials, " +
+          "archive_state, archive_due_at, archive_attempts) " +
+          "SELECT id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, " +
+          "completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, " +
+          "summary, error, created_at, updated_at, agent_session_id, prompt_partials, " +
+          "archive_state, archive_due_at, archive_attempts FROM executions_v10;" +
+          "DROP TABLE executions_v10;" +
+          "CREATE INDEX IF NOT EXISTS idx_executions_agent_session ON executions(agent_session_id);" +
+          "CREATE INDEX IF NOT EXISTS idx_executions_archive_state ON executions(archive_state, archive_due_at);",
+      );
+    });
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -521,6 +648,8 @@ export function migrate(sql: Sql): void {
   migrateV7(sql);
   migrateV8(sql);
   migrateV9(sql);
+  migrateV10(sql);
+  migrateV11(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

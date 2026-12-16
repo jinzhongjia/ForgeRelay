@@ -1,9 +1,14 @@
 import type { HubContext } from "../hub/context";
-import { HUB_REPLY_MARKER, formatHubComment, type HubCommentKind } from "../hub/comment-format";
-import { reactToRunOutcome } from "../hub/replies";
+import {
+  HUB_REPLY_MARKER,
+  formatHubComment,
+  type HubCommentKind,
+} from "../hub/comment-format";
+import { clearRunReaction, reactToRunOutcome } from "../hub/replies";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
 import { sessionActiveExecutionIds, listSessionExecutions } from "./sessions";
+import { planWorkspaceArchive } from "./archive";
 
 // Execution lifecycle (plan §5/§7, design §2.3). Ported from upstream
 // `.reference/hub/src/daemons/lifecycle.ts` handleAgentStatus /
@@ -25,7 +30,7 @@ export { HUB_REPLY_MARKER };
 export const DEFAULT_IDLE_SUMMARY = "agent finished without calling finish_execution";
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
-export type ExecutionStatus = "pending" | "spawning" | "running" | "succeeded" | "failed";
+export type ExecutionStatus = "pending" | "spawning" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface LaunchIntent {
   runId?: string;
@@ -174,7 +179,91 @@ export function listLiveExecutionsByAgentId(
 }
 
 export function isTerminalExecutionStatus(status: string): boolean {
-  return status === "succeeded" || status === "failed";
+  return status === "succeeded" || status === "failed" || status === "cancelled";
+}
+
+/** Error code stored on runs/executions superseded by a newer steering message. */
+export const SUPERSEDED_REASON = "superseded_by_newer_message";
+
+export interface SupersededExecution {
+  executionId: string;
+  runId: string;
+  runTransitioned: boolean;
+}
+
+/**
+ * Supersede older live executions of a continuation session when a newer
+ * message steers the same agent. Must be called inside the caller's SQL
+ * transaction (all writes are synchronous): marks each execution and its
+ * step/run cancelled, clears its deadlines/wakeup, and drops its pending
+ * RPCs so no late reply can revive it. No failure comment or 👎 is posted;
+ * callers clear the 👀 via clearSupersededRunReactions outside the txn.
+ */
+export function supersedeLiveExecutionsInTransaction(
+  ctx: HubContext,
+  executionIds: readonly string[],
+  reason: string = SUPERSEDED_REASON,
+): SupersededExecution[] {
+  const now = ctx.now();
+  const results: SupersededExecution[] = [];
+  for (const executionId of executionIds) {
+    const execution = getExecution(ctx, executionId);
+    if (execution === undefined || isTerminalExecutionStatus(execution.status)) continue;
+    const updated = ctx.sql.run(
+      "UPDATE executions SET status = 'cancelled', summary = NULL, error = ?, idle_deadline_at = NULL, updated_at = ? " +
+        "WHERE id = ? AND status IN ('pending', 'spawning', 'running')",
+      reason,
+      now,
+      executionId,
+    );
+    if (updated.changes === 0) continue;
+    ctx.sql.run(
+      "UPDATE step_runs SET status = 'cancelled', updated_at = ? WHERE id = ? " +
+        "AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+      now,
+      execution.stepRunId,
+    );
+    ctx.sql.run(
+      "UPDATE pending_rpcs SET status = 'lost' WHERE execution_id = ? AND status = 'sent'",
+      executionId,
+    );
+    let runTransitioned = false;
+    const runRow = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM trigger_runs WHERE id = ?",
+      execution.runId,
+    );
+    if (runRow !== undefined && !RUN_TERMINAL_STATUSES.has(runRow.status)) {
+      const claimed = ctx.sql.run(
+        "UPDATE trigger_runs SET status = 'cancelled', error = ?, updated_at = ? " +
+          "WHERE id = ? AND status IN ('accepted', 'queued', 'running')",
+        reason,
+        now,
+        execution.runId,
+      );
+      if (claimed.changes > 0) {
+        runTransitioned = true;
+        ctx.sql.run(
+          "UPDATE step_runs SET status = 'cancelled', updated_at = ? WHERE run_id = ? " +
+            "AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+          now,
+          execution.runId,
+        );
+        ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", execution.runId);
+      }
+    }
+    results.push({ executionId, runId: execution.runId, runTransitioned });
+  }
+  return results;
+}
+
+/** Side effects of superseding: remove the old run's 👀 (never add 👎). */
+export async function clearSupersededRunReactions(
+  ctx: HubContext,
+  superseded: readonly SupersededExecution[],
+): Promise<void> {
+  for (const item of superseded) {
+    if (item.runTransitioned) await clearRunReaction(ctx, item.runId);
+  }
 }
 
 function updateIntentFlags(
@@ -428,16 +517,24 @@ async function postRunComment(
   await postCommentForRun(ctx, run, body, kind, execution.id);
 }
 
-const RUN_TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "rejected"]);
+const RUN_TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "rejected", "cancelled"]);
 
 /** Delay before the scheduler retries a next-step dispatch (F3). */
 export const NEXT_STEP_RETRY_DELAY_MS = 60_000;
+
+export interface FinalizeExecutionOptions {
+  /** MCP finish: the agent is still finishing its turn, so archive waits for idle. */
+  agentReported?: boolean;
+  /** finish_execution fallback: cancel any other live turns in the same agent session. */
+  supersedeSessionSiblings?: boolean;
+}
 
 async function finalizeExecution(
   ctx: HubContext,
   executionId: string,
   terminalStatus: "succeeded" | "failed",
   fields: { summary?: string | null; error?: string | null },
+  options: FinalizeExecutionOptions = {},
 ): Promise<ExecutionRecord | undefined> {
   const existing = getExecution(ctx, executionId);
   if (existing === undefined) return undefined;
@@ -447,10 +544,15 @@ async function finalizeExecution(
   const summary = fields.summary ?? null;
   const error = fields.error ?? null;
 
-  const outcome = ctx.sql.transaction(() => {
+  const outcome = ctx.sql.transaction((): {
+    transitioned: boolean;
+    nextStepExists: boolean;
+    runAlreadyTerminal: boolean;
+    superseded: SupersededExecution[];
+  } => {
     const updated = ctx.sql.run(
       "UPDATE executions SET status = ?, summary = ?, error = ?, idle_deadline_at = NULL, updated_at = ? " +
-        "WHERE id = ? AND status NOT IN ('succeeded', 'failed')",
+        "WHERE id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')",
       terminalStatus,
       summary,
       error,
@@ -458,7 +560,7 @@ async function finalizeExecution(
       executionId,
     );
     if (updated.changes === 0) {
-      return { transitioned: false, nextStepExists: false, runAlreadyTerminal: false };
+      return { transitioned: false, nextStepExists: false, runAlreadyTerminal: false, superseded: [] };
     }
     ctx.sql.run(
       "UPDATE step_runs SET status = ?, updated_at = ? WHERE id = ?",
@@ -466,6 +568,13 @@ async function finalizeExecution(
       now,
       existing.stepRunId,
     );
+    const superseded =
+      options.supersedeSessionSiblings === true && existing.agentSessionId !== null
+        ? supersedeLiveExecutionsInTransaction(
+            ctx,
+            sessionActiveExecutionIds(ctx, existing.agentSessionId, executionId),
+          )
+        : [];
 
     // The run-deadline sweep (F3) claims a run as timed_out BEFORE failing
     // its live executions; a run that is already terminal must keep that
@@ -508,12 +617,15 @@ async function finalizeExecution(
       );
       ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
     }
-    return { transitioned: true, nextStepExists, runAlreadyTerminal };
+    return { transitioned: true, nextStepExists, runAlreadyTerminal, superseded };
   });
 
   const execution = getExecution(ctx, executionId) ?? existing;
   if (!outcome.transitioned) return execution;
   const runFinal = !outcome.nextStepExists;
+  if (outcome.superseded.length > 0) {
+    await clearSupersededRunReactions(ctx, outcome.superseded);
+  }
 
   // Release the GitHub token lease (revocation proceeds in runTimers).
   // A continued agent shares the creation execution's scoped token while
@@ -528,6 +640,19 @@ async function finalizeExecution(
     }
   } else {
     releaseLease(ctx, executionId);
+  }
+
+  // Workspace auto-archive (issue #3): record the decision durably; the
+  // request is sent by the dispatcher's archive sweep once the run is
+  // terminal (and, for agent-reported completions, after the agent idles).
+  // Archive problems are logged and never change the run outcome.
+  try {
+    planWorkspaceArchive(ctx, execution, options);
+  } catch (archiveError) {
+    ctx.log("warn", "execution.archive_plan_failed", {
+      executionId: execution.id,
+      error: archiveError instanceof Error ? archiveError.message : String(archiveError),
+    });
   }
 
   if (runFinal && !outcome.runAlreadyTerminal) {
@@ -621,11 +746,18 @@ export async function succeedExecution(
   ctx: HubContext,
   executionId: string,
   summary?: string | null,
+  options: FinalizeExecutionOptions = {},
 ): Promise<ExecutionRecord | undefined> {
-  return finalizeExecution(ctx, executionId, "succeeded", {
-    summary: summary ?? null,
-    error: null,
-  });
+  return finalizeExecution(
+    ctx,
+    executionId,
+    "succeeded",
+    {
+      summary: summary ?? null,
+      error: null,
+    },
+    options,
+  );
 }
 
 /**
@@ -637,11 +769,18 @@ export async function failExecution(
   executionId: string,
   reason: string,
   summary?: string | null,
+  options: FinalizeExecutionOptions = {},
 ): Promise<ExecutionRecord | undefined> {
-  return finalizeExecution(ctx, executionId, "failed", {
-    summary: summary ?? null,
-    error: reason,
-  });
+  return finalizeExecution(
+    ctx,
+    executionId,
+    "failed",
+    {
+      summary: summary ?? null,
+      error: reason,
+    },
+    options,
+  );
 }
 
 /** Aliases (upstream naming). */
@@ -659,10 +798,24 @@ export async function finishExecution(
   status: "succeeded" | "failed",
   summary: string,
 ): Promise<ExecutionRecord | undefined> {
+  // agentReported: the agent is still finishing the turn that called the
+  // tool, so a workspace archive waits for its idle update (archive.ts).
+  // supersedeSessionSiblings: finishing one turn cancels any other live
+  // turns left in the same continuation session.
+  const options: FinalizeExecutionOptions = {
+    agentReported: true,
+    supersedeSessionSiblings: true,
+  };
   if (status === "succeeded") {
-    return succeedExecution(ctx, executionId, summary);
+    return succeedExecution(ctx, executionId, summary, options);
   }
-  return failExecution(ctx, executionId, summary.trim() !== "" ? summary : "failed", summary);
+  return failExecution(
+    ctx,
+    executionId,
+    summary.trim() !== "" ? summary : "failed",
+    summary,
+    options,
+  );
 }
 
 export function deadlineReasonFor(kind: "startup" | "hard" | "idle"): string {
@@ -675,7 +828,7 @@ export function deadlineReasonFor(kind: "startup" | "hard" | "idle"): string {
 export async function expireDueExecutions(ctx: HubContext): Promise<void> {
   const now = ctx.now();
   const rows = ctx.sql.all<ExecutionRow>(
-    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE status NOT IN ('succeeded', 'failed') ORDER BY hard_deadline_at ASC, id ASC`,
+    `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE status NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY hard_deadline_at ASC, id ASC`,
   );
   for (const row of rows) {
     const execution = getExecution(ctx, row.id);
@@ -706,8 +859,8 @@ export function nextExecutionTimerAt(ctx: HubContext): number | null {
   const row = ctx.sql.one<{ earliest: number | null }>(
     "SELECT MIN(d) AS earliest FROM (" +
       "SELECT startup_deadline_at AS d FROM executions WHERE status = 'spawning' AND startup_deadline_at IS NOT NULL " +
-      "UNION ALL SELECT idle_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed') AND idle_deadline_at IS NOT NULL " +
-      "UNION ALL SELECT hard_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed')" +
+      "UNION ALL SELECT idle_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed', 'cancelled') AND idle_deadline_at IS NOT NULL " +
+      "UNION ALL SELECT hard_deadline_at FROM executions WHERE status NOT IN ('succeeded', 'failed', 'cancelled')" +
       ")",
   );
   if (row === undefined || row.earliest === null) return null;
@@ -742,7 +895,7 @@ export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
     if (claimed.changes === 0) continue;
     ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", run.id);
     const live = ctx.sql.all<{ id: string }>(
-      "SELECT id FROM executions WHERE run_id = ? AND status NOT IN ('succeeded', 'failed') ORDER BY created_at ASC, id ASC",
+      "SELECT id FROM executions WHERE run_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY created_at ASC, id ASC",
       run.id,
     );
     for (const entry of live) {
