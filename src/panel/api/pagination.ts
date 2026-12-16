@@ -34,8 +34,7 @@ export function decodeCursor(raw: string): CursorPosition {
   const at = record["at"];
   const id = record["id"];
   const idOk =
-    (typeof id === "string" && id.length > 0) ||
-    (typeof id === "number" && Number.isInteger(id));
+    (typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isInteger(id));
   if (typeof at !== "number" || !Number.isInteger(at) || at < 0 || !idOk) {
     throw new ApiError(400, "invalid_cursor", "cursor is invalid");
   }
@@ -67,7 +66,6 @@ export function parsePagination(url: URL): PaginationParams {
     limit = Math.min(parsed, MAX_PAGE_SIZE);
   }
   const rawCursor = url.searchParams.get("cursor");
-  const cursor =
-    rawCursor !== null && rawCursor !== "" ? decodeCursor(rawCursor) : null;
+  const cursor = rawCursor !== null && rawCursor !== "" ? decodeCursor(rawCursor) : null;
   return { limit, cursor };
 }

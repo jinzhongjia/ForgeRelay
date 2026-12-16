@@ -37,7 +37,10 @@ function seedRun(
   return runId;
 }
 
-function reactionState(ctx: TestContext, runId: string): {
+function reactionState(
+  ctx: TestContext,
+  runId: string,
+): {
   reaction_id: number | null;
   reaction_content: string | null;
 } {
@@ -65,9 +68,7 @@ describe("acknowledge (eyes) reaction persistence", () => {
       reaction_id: 1000,
       reaction_content: "eyes",
     });
-    expect(
-      ctx.fakes.github.calls.filter((call) => call.method === "addReaction"),
-    ).toEqual([
+    expect(ctx.fakes.github.calls.filter((call) => call.method === "addReaction")).toEqual([
       {
         method: "addReaction",
         args: [42, "owner/repo", { kind: "comment", id: 99 }, "eyes"],
@@ -118,9 +119,7 @@ describe("acknowledge (eyes) reaction persistence", () => {
       reaction_id: null,
       reaction_content: null,
     });
-    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_failed")).toBe(
-      true,
-    );
+    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_failed")).toBe(true);
   });
 });
 

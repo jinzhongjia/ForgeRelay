@@ -185,8 +185,7 @@ function classifyReviewComment(event: NormalizedGitHubEvent): GitHubClassifiedEv
     // R5: a created review comment is a PR comment (only `created` counts,
     // design §4.3). commentKind marks it a review comment so 👀 uses the
     // /pulls/comments/{id}/reactions endpoint, not /issues/comments (R10).
-    semanticEvent:
-      payload.action === "created" ? "github.pull_request_comment_created" : undefined,
+    semanticEvent: payload.action === "created" ? "github.pull_request_comment_created" : undefined,
     actor,
     actorAssociation: actorAssociation(actor, payload.comment),
     isBot: senderIsBot([payload.sender, event.sender, payload.comment?.user], actor),

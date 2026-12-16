@@ -15,7 +15,9 @@ async function makePem(): Promise<string> {
     true,
     ["sign", "verify"],
   )) as CryptoKeyPair;
-  const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer);
+  const der = new Uint8Array(
+    (await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer,
+  );
   let binary = "";
   for (let i = 0; i < der.length; i += 0x8000) {
     binary += String.fromCharCode(...der.subarray(i, i + 0x8000));
@@ -129,15 +131,11 @@ describe("reactions and comments", () => {
     expect(calls[0]?.method).toBe("POST");
     expect(calls[0]?.body).toEqual({ content: "eyes" });
     // And NOT the issue-comment endpoint, which 404s for review comments.
-    expect(
-      requestsTo(recorded, "/repos/owner/repo/issues/comments/77/reactions"),
-    ).toHaveLength(0);
+    expect(requestsTo(recorded, "/repos/owner/repo/issues/comments/77/reactions")).toHaveLength(0);
   });
 
   it("addReaction swallows 404 as a no-op returning null", async () => {
-    const { fetchFn } = makeFetch(() =>
-      Response.json({ message: "Not Found" }, { status: 404 }),
-    );
+    const { fetchFn } = makeFetch(() => Response.json({ message: "Not Found" }, { status: 404 }));
     const client = makeClient(fetchFn);
     await expect(
       client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes"),
@@ -172,15 +170,13 @@ describe("reactions and comments", () => {
       expect(calls[0]?.headers.get("authorization")).toBe("Bearer inst-token");
     }
     // Review-comment deletes must not use the issue-comment endpoint (R10).
-    expect(
-      requestsTo(recorded, "/repos/owner/repo/issues/comments/77/reactions/503"),
-    ).toHaveLength(0);
+    expect(requestsTo(recorded, "/repos/owner/repo/issues/comments/77/reactions/503")).toHaveLength(
+      0,
+    );
   });
 
   it("deleteReaction treats 404 as success", async () => {
-    const { fetchFn } = makeFetch(() =>
-      Response.json({ message: "Not Found" }, { status: 404 }),
-    );
+    const { fetchFn } = makeFetch(() => Response.json({ message: "Not Found" }, { status: 404 }));
     const client = makeClient(fetchFn);
     await expect(
       client.deleteReaction(9, "owner/repo", { kind: "comment", id: 55 }, 502),
@@ -188,9 +184,7 @@ describe("reactions and comments", () => {
   });
 
   it("deleteReaction throws GitHubApiError on other failures", async () => {
-    const { fetchFn } = makeFetch(() =>
-      Response.json({ message: "server boom" }, { status: 500 }),
-    );
+    const { fetchFn } = makeFetch(() => Response.json({ message: "server boom" }, { status: 500 }));
     const client = makeClient(fetchFn);
     const failure = await client
       .deleteReaction(9, "owner/repo", { kind: "issue", number: 7 }, 501)
@@ -203,14 +197,14 @@ describe("reactions and comments", () => {
   });
 
   it("addReaction throws GitHubApiError on other failures", async () => {
-    const { fetchFn } = makeFetch(() =>
-      Response.json({ message: "server boom" }, { status: 500 }),
-    );
+    const { fetchFn } = makeFetch(() => Response.json({ message: "server boom" }, { status: 500 }));
     const client = makeClient(fetchFn);
-    const failure = await client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes").then(
-      () => null,
-      (error: unknown) => error,
-    );
+    const failure = await client
+      .addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes")
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
     expect(failure).toBeInstanceOf(GitHubApiError);
     expect((failure as GitHubApiError).status).toBe(500);
   });
@@ -233,11 +227,7 @@ describe("reactions and comments", () => {
 describe("pull request files and listings", () => {
   it("listPullRequestFiles returns filenames capped at max", async () => {
     const { fetchFn, recorded } = makeFetch(() =>
-      Response.json([
-        { filename: "src/a.ts" },
-        { filename: "src/b.ts" },
-        { filename: "src/c.ts" },
-      ]),
+      Response.json([{ filename: "src/a.ts" }, { filename: "src/b.ts" }, { filename: "src/c.ts" }]),
     );
     const client = makeClient(fetchFn);
 
@@ -259,7 +249,12 @@ describe("pull request files and listings", () => {
           suspended_at: null,
           permissions: { contents: "write", issues: "write", metadata: "read" },
         },
-        { id: 2, account: { login: "globex" }, suspended_at: "2026-07-01T00:00:00Z", permissions: {} },
+        {
+          id: 2,
+          account: { login: "globex" },
+          suspended_at: "2026-07-01T00:00:00Z",
+          permissions: {},
+        },
       ]),
     );
     const client = makeClient(fetchFn);

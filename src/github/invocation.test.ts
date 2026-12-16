@@ -116,15 +116,18 @@ describe("parseInvocation (ported upstream)", () => {
       message: "repo=hub repo=paseo investigate",
       reason: /duplicate.*repo/iu,
     },
-  ])("preserves the complete prompt after a $name control-token rejection", ({ message, reason }) => {
-    const result = parseInvocation(message, inputs);
-    expect(result.status).toBe("rejected");
-    if (result.status === "rejected") {
-      expect(result.prompt).toBe(message);
-      expect(result.reason).toMatch(reason);
-      expect(typeof result.rejection.code).toBe("string");
-    }
-  });
+  ])(
+    "preserves the complete prompt after a $name control-token rejection",
+    ({ message, reason }) => {
+      const result = parseInvocation(message, inputs);
+      expect(result.status).toBe("rejected");
+      if (result.status === "rejected") {
+        expect(result.prompt).toBe(message);
+        expect(result.reason).toMatch(reason);
+        expect(typeof result.rejection.code).toBe("string");
+      }
+    },
+  );
 
   it.each([
     ["required", "repo=hub investigate", /required input.*dry/iu],

@@ -56,7 +56,7 @@ describe("I1: webhook authenticity", () => {
     const body = JSON.stringify(payload);
     const good = await h.signBody(body);
     const hex = good.slice("sha256=".length);
-    const tampered = "sha256=" + (hex.startsWith("0") ? "1" : "0") + hex.slice(1);
+    const tampered = `sha256=${hex.startsWith("0") ? "1" : "0"}${hex.slice(1)}`;
 
     const result = await h.deliverWebhook({
       deliveryId: "d-i1-sig",
@@ -227,7 +227,11 @@ describe("I5: routing stability", () => {
 
     const run = h.onlyRun();
     const firstDecision = h.decisionFor(run.id);
-    expect(firstDecision).toMatchObject({ source: "ai", environment: "win", daemon_slug: "win-box" });
+    expect(firstDecision).toMatchObject({
+      source: "ai",
+      environment: "win",
+      daemon_slug: "win-box",
+    });
     expect(h.fakes.classifier.inputs).toHaveLength(1);
     expect(h.framesOfType(win.daemonId, "create_agent_request")).toHaveLength(1);
     expect(h.framesOfType(linux.daemonId, "create_agent_request")).toHaveLength(0);
@@ -331,9 +335,7 @@ describe("I7: bounded termination while the device is offline", () => {
     const timedOut = h.onlyRun();
     expect(timedOut.status).toBe("timed_out");
     expect(timedOut.error).toBe("startup_timeout");
-    expect(
-      h.ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", run.id),
-    ).toBeUndefined();
+    expect(h.ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", run.id)).toBeUndefined();
     const timeoutBodies = h.commentBodies().filter((b) => b.includes("Startup timed out"));
     expect(timeoutBodies).toHaveLength(1);
     expect(timeoutBodies[0]?.trimEnd().endsWith(HUB_REPLY_MARKER)).toBe(true);

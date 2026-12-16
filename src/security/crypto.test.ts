@@ -14,13 +14,8 @@ import {
 
 describe("hmacSha256Hex", () => {
   it("matches the known HMAC-SHA256 test vector", async () => {
-    const digest = await hmacSha256Hex(
-      "key",
-      "The quick brown fox jumps over the lazy dog",
-    );
-    expect(digest).toBe(
-      "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
-    );
+    const digest = await hmacSha256Hex("key", "The quick brown fox jumps over the lazy dog");
+    expect(digest).toBe("f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8");
   });
 });
 

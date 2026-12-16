@@ -17,7 +17,11 @@ async function upstreamVerifier(credential: string): Promise<string> {
   return base64urlEncode(await sha256Bytes(credential));
 }
 
-async function enrollBody(ctx: TestContext, credential: string, overrides: Record<string, unknown> = {}) {
+async function enrollBody(
+  ctx: TestContext,
+  credential: string,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     daemonId: ctx.uuid(),
     idempotencyKey: ctx.uuid(),
@@ -45,7 +49,11 @@ interface DaemonDbRow {
   permissions: string;
 }
 
-async function enrollOk(ctx: TestContext, credential = "daemon-secret-1", overrides: Record<string, unknown> = {}) {
+async function enrollOk(
+  ctx: TestContext,
+  credential = "daemon-secret-1",
+  overrides: Record<string, unknown> = {},
+) {
   const { token } = await createEnrollmentToken(ctx);
   const body = await enrollBody(ctx, credential, overrides);
   const response = await handleEnroll(ctx, enrollRequest(token, body));
@@ -60,9 +68,7 @@ describe("enrollment", () => {
     const { token, expiresAt } = await createEnrollmentToken(ctx);
     expect(token.length).toBeGreaterThan(20);
     expect(expiresAt).toBe(ctx.now() + 10 * 60_000);
-    const tokenRow = ctx.sql.one<{ verifier: string }>(
-      "SELECT verifier FROM enrollment_tokens",
-    );
+    const tokenRow = ctx.sql.one<{ verifier: string }>("SELECT verifier FROM enrollment_tokens");
     expect(tokenRow?.verifier).not.toContain(token);
 
     const body = await enrollBody(ctx, "daemon-secret-1");

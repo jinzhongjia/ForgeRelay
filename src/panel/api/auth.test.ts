@@ -25,7 +25,6 @@ import {
   wrongTotpFor,
   type AuthClient,
 } from "../../../test/auth-panel";
-import type { PanelDeps } from "../services";
 
 // Own-auth integration suite (docs/auth-plan.md §4/§5): setup, login+MFA,
 // recovery codes, lockout, rate limits, sessions, password change, TOTP
@@ -45,7 +44,7 @@ function setupClient(ctx: TestContext, overrides: { setupToken?: string } = {}) 
 
 async function loginOnly(
   client: AuthClient,
-  ctx: TestContext,
+  _ctx: TestContext,
   password: string = TEST_PASSWORD,
   options: Parameters<AuthClient["post"]>[2] = {},
 ): Promise<Response> {
@@ -91,7 +90,10 @@ describe("auth: first-time setup", () => {
 
     const me = await client.get("/panel/api/auth/me");
     expect(me.status).toBe(401);
-    expect((await readBody(me, "setup/me-anon")).json).toEqual({ username: null, setupRequired: true });
+    expect((await readBody(me, "setup/me-anon")).json).toEqual({
+      username: null,
+      setupRequired: true,
+    });
 
     const wrongToken = "wrong-setup-token-9876543210";
     registerSecret(wrongToken);
@@ -195,7 +197,9 @@ describe("auth: first-time setup", () => {
       username: USERNAME,
       setupRequired: false,
     });
-    expect(auditRows(ctx).some((r) => r.action === "auth.setup" && r.actor === USERNAME)).toBe(true);
+    expect(auditRows(ctx).some((r) => r.action === "auth.setup" && r.actor === USERNAME)).toBe(
+      true,
+    );
   });
 
   it("setup endpoints return 404 forever after the account exists, even with the correct token", async () => {
@@ -271,7 +275,9 @@ describe("auth: login + MFA", () => {
     await readBody(okRes, "mfa/ok");
     const setCookies = setCookieValues(okRes);
     expect(setCookies.some((c) => c.startsWith("__Host-forge_session="))).toBe(true);
-    expect(setCookies.some((c) => c.startsWith("__Host-forge_mfa=") && c.includes("Max-Age=0"))).toBe(true);
+    expect(
+      setCookies.some((c) => c.startsWith("__Host-forge_mfa=") && c.includes("Max-Age=0")),
+    ).toBe(true);
     const sessionCookie = cookieHeaderFor(okRes, ctx.publicUrl, "session") as string;
     registerSecret(sessionCookie.split("=")[1] ?? "");
 
@@ -287,7 +293,9 @@ describe("auth: login + MFA", () => {
     const me = await client.get("/panel/api/auth/me", { cookie: sessionCookie });
     expect(me.status).toBe(200);
     await readBody(me, "login/me");
-    expect(auditRows(ctx).some((r) => r.action === "auth.login.success" && r.actor === USERNAME)).toBe(true);
+    expect(
+      auditRows(ctx).some((r) => r.action === "auth.login.success" && r.actor === USERNAME),
+    ).toBe(true);
     expectAuditAndLogsClean(ctx, [TEST_PASSWORD, secret, TEST_SETUP_TOKEN]);
   });
 
@@ -319,7 +327,11 @@ describe("auth: login + MFA", () => {
     expect(login1.status).toBe(200);
     await readBody(login1, "recovery/login1");
     const mfa1 = cookieHeaderFor(login1, ctx.publicUrl, "mfa") as string;
-    const use1 = await client.post("/panel/api/auth/mfa", { recoveryCode: recovery }, { cookie: mfa1 });
+    const use1 = await client.post(
+      "/panel/api/auth/mfa",
+      { recoveryCode: recovery },
+      { cookie: mfa1 },
+    );
     expect(use1.status).toBe(200);
     await readBody(use1, "recovery/use1");
     const usedRow = ctx.sql.one<{ used_at: number | null }>(
@@ -331,7 +343,11 @@ describe("auth: login + MFA", () => {
     expect(login2.status).toBe(200);
     await readBody(login2, "recovery/login2");
     const mfa2 = cookieHeaderFor(login2, ctx.publicUrl, "mfa") as string;
-    const use2 = await client.post("/panel/api/auth/mfa", { recoveryCode: recovery }, { cookie: mfa2 });
+    const use2 = await client.post(
+      "/panel/api/auth/mfa",
+      { recoveryCode: recovery },
+      { cookie: mfa2 },
+    );
     expect(use2.status).toBe(401);
     expect((await readBody(use2, "recovery/use2-rejected")).json).toEqual(GENERIC);
     expect(auditRows(ctx).some((r) => r.action === "auth.recovery.use")).toBe(true);
@@ -439,7 +455,11 @@ describe("auth: rate limits", () => {
       await readBody(login, "rl/mfa-login");
       const mfaCookie = cookieHeaderFor(login, ctx.publicUrl, "mfa") as string;
       const wrong = await wrongTotpFor(secret, ctx.now());
-      const res = await client.post("/panel/api/auth/mfa", { code: wrong }, { cookie: mfaCookie, ip });
+      const res = await client.post(
+        "/panel/api/auth/mfa",
+        { code: wrong },
+        { cookie: mfaCookie, ip },
+      );
       expect(res.status).toBe(401);
       await readBody(res, "rl/mfa");
     }
@@ -447,7 +467,11 @@ describe("auth: rate limits", () => {
     expect(login.status).toBe(200);
     await readBody(login, "rl/mfa-login-11");
     const mfaCookie = cookieHeaderFor(login, ctx.publicUrl, "mfa") as string;
-    const over = await client.post("/panel/api/auth/mfa", { code: "000000" }, { cookie: mfaCookie, ip });
+    const over = await client.post(
+      "/panel/api/auth/mfa",
+      { code: "000000" },
+      { cookie: mfaCookie, ip },
+    );
     expect(over.status).toBe(429);
     await readBody(over, "rl/mfa-429");
   });
@@ -492,9 +516,15 @@ describe("auth: sessions & account", () => {
     expect(current).toBeDefined();
     expect(other).toBeDefined();
     expect(typeof current.createdAt).toBe("number");
-    expect(listBody.sessions.every((s: any) => typeof s.id === "string" && s.id.length === 64)).toBe(true);
+    expect(
+      listBody.sessions.every((s: any) => typeof s.id === "string" && s.id.length === 64),
+    ).toBe(true);
 
-    const revoke = await client.post(`/panel/api/account/sessions/${other.id}/revoke`, {}, { cookie: cookieB });
+    const revoke = await client.post(
+      `/panel/api/account/sessions/${other.id}/revoke`,
+      {},
+      { cookie: cookieB },
+    );
     expect(revoke.status).toBe(200);
     await readBody(revoke, "account/session-revoke");
     const meA = await client.get("/panel/api/me", { cookie: cookieA });
@@ -503,9 +533,16 @@ describe("auth: sessions & account", () => {
 
     ctx.clock.advance(30_000);
     const cookieC = await loginWithTotp(client, ctx, secret);
-    const revokeOthers = await client.post("/panel/api/account/sessions/revoke-others", {}, { cookie: cookieB });
+    const revokeOthers = await client.post(
+      "/panel/api/account/sessions/revoke-others",
+      {},
+      { cookie: cookieB },
+    );
     expect(revokeOthers.status).toBe(200);
-    expect((await readBody<any>(revokeOthers, "account/revoke-others")).json).toMatchObject({ ok: true, revoked: 1 });
+    expect((await readBody<any>(revokeOthers, "account/revoke-others")).json).toMatchObject({
+      ok: true,
+      revoked: 1,
+    });
     const meC = await client.get("/panel/api/me", { cookie: cookieC });
     expect(meC.status).toBe(401);
     await readBody(meC, "account/revoke-others-me");
@@ -514,7 +551,11 @@ describe("auth: sessions & account", () => {
     await readBody(meB, "account/current-still-valid");
 
     // Logout without CSRF is refused and does not revoke.
-    const badLogout = await client.post("/panel/api/auth/logout", {}, { cookie: cookieB, csrf: false });
+    const badLogout = await client.post(
+      "/panel/api/auth/logout",
+      {},
+      { cookie: cookieB, csrf: false },
+    );
     expect(badLogout.status).toBe(403);
     await readBody(badLogout, "account/logout-csrf");
     const meB2 = await client.get("/panel/api/me", { cookie: cookieB });
@@ -524,7 +565,11 @@ describe("auth: sessions & account", () => {
     const logout = await client.post("/panel/api/auth/logout", {}, { cookie: cookieB });
     expect(logout.status).toBe(200);
     await readBody(logout, "account/logout");
-    expect(setCookieValues(logout).some((c) => c.startsWith("__Host-forge_session=") && c.includes("Max-Age=0"))).toBe(true);
+    expect(
+      setCookieValues(logout).some(
+        (c) => c.startsWith("__Host-forge_session=") && c.includes("Max-Age=0"),
+      ),
+    ).toBe(true);
     const meB3 = await client.get("/panel/api/me", { cookie: cookieB });
     expect(meB3.status).toBe(401);
     await readBody(meB3, "account/logout-me");
@@ -541,7 +586,10 @@ describe("auth: sessions & account", () => {
     ctx.clock.advance(12 * 60 * 60 * 1000 + 1000);
     const me = await client.get("/panel/api/auth/me", { cookie: sessionCookie });
     expect(me.status).toBe(401);
-    expect((await readBody(me, "account/idle-expired")).json).toEqual({ username: null, setupRequired: false });
+    expect((await readBody(me, "account/idle-expired")).json).toEqual({
+      username: null,
+      setupRequired: false,
+    });
   });
 
   it("absolute expiry: sliding keeps a busy session alive until 7 days, then it dies", async () => {
@@ -569,7 +617,11 @@ describe("auth: sessions & account", () => {
 
     const wrongCurrent = await client.post(
       "/panel/api/account/password",
-      { currentPassword: "nope-nope-nope", newPassword: TEST_NEW_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      {
+        currentPassword: "nope-nope-nope",
+        newPassword: TEST_NEW_PASSWORD,
+        code: await totpFor(secret, ctx.now()),
+      },
       { cookie: cookieB },
     );
     expect(wrongCurrent.status).toBe(401);
@@ -578,7 +630,11 @@ describe("auth: sessions & account", () => {
     ctx.clock.advance(30_000);
     const wrongCode = await client.post(
       "/panel/api/account/password",
-      { currentPassword: TEST_PASSWORD, newPassword: TEST_NEW_PASSWORD, code: await wrongTotpFor(secret, ctx.now()) },
+      {
+        currentPassword: TEST_PASSWORD,
+        newPassword: TEST_NEW_PASSWORD,
+        code: await wrongTotpFor(secret, ctx.now()),
+      },
       { cookie: cookieB },
     );
     expect(wrongCode.status).toBe(401);
@@ -586,7 +642,11 @@ describe("auth: sessions & account", () => {
 
     const ok = await client.post(
       "/panel/api/account/password",
-      { currentPassword: TEST_PASSWORD, newPassword: TEST_NEW_PASSWORD, code: await totpFor(secret, ctx.now()) },
+      {
+        currentPassword: TEST_PASSWORD,
+        newPassword: TEST_NEW_PASSWORD,
+        code: await totpFor(secret, ctx.now()),
+      },
       { cookie: cookieB },
     );
     expect(ok.status).toBe(200);
@@ -636,7 +696,8 @@ describe("auth: sessions & account", () => {
       { cookie: cookieB },
     );
     expect(regen.status).toBe(200);
-    const fresh = (await readBody<any>(regen, "recovery-regen/ok", recoveryCodes)).json.recoveryCodes as string[];
+    const fresh = (await readBody<any>(regen, "recovery-regen/ok", recoveryCodes)).json
+      .recoveryCodes as string[];
     for (const c of [...recoveryCodes, ...fresh]) registerSecret(c);
     const entry = responseRegistry[responseRegistry.length - 1];
     for (const c of fresh) entry?.allowed.add(c);
@@ -768,9 +829,10 @@ describe("auth: sessions & account", () => {
     expect(confirmed.status).toBe(200);
     expect(confirmed.json).toEqual({ ok: true, username: USERNAME });
     expect(ctx.sql.one("SELECT account_id FROM pending_totp")).toBeUndefined();
-    const accountAfter = ctx.sql.one<{ totp_secret_ciphertext: string; totp_last_counter: number | null }>(
-      "SELECT totp_secret_ciphertext, totp_last_counter FROM accounts",
-    );
+    const accountAfter = ctx.sql.one<{
+      totp_secret_ciphertext: string;
+      totp_last_counter: number | null;
+    }>("SELECT totp_secret_ciphertext, totp_last_counter FROM accounts");
     expect(accountAfter?.totp_secret_ciphertext).not.toBe(ciphertextBefore);
     expect(accountAfter?.totp_secret_ciphertext).not.toContain(newSecret);
     // totp_last_counter is the confirm code's counter (replay anchor).
@@ -792,7 +854,12 @@ describe("auth: sessions & account", () => {
 
     // Replayed confirm code: a second confirm (pending gone) and a
     // login MFA attempt with the very same code both fail.
-    const replayConfirm = await confirmTotpReset(client, cookieB, confirmCode, "totp-reset/confirm-replay");
+    const replayConfirm = await confirmTotpReset(
+      client,
+      cookieB,
+      confirmCode,
+      "totp-reset/confirm-replay",
+    );
     expect(replayConfirm.status).toBe(401);
     const loginReplay = await loginOnly(client, ctx);
     await readBody(loginReplay, "totp-reset/login-replay");
@@ -936,7 +1003,9 @@ describe("auth: sessions & account", () => {
     const { secret, recoveryCodes, sessionCookie: cookieB } = await runSetupFlow(client, ctx);
     const recovery = recoveryCodes[1] as string;
     const usedCount = () =>
-      ctx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM recovery_codes WHERE used_at IS NOT NULL")?.n;
+      ctx.sql.one<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM recovery_codes WHERE used_at IS NOT NULL",
+      )?.n;
     expect(usedCount()).toBe(0);
 
     ctx.clock.advance(30_000);
@@ -1116,7 +1185,12 @@ describe("auth: API keys", () => {
     expect(used?.last_used_ip).toBe("203.0.113.9");
 
     // The key is rejected everywhere else: panel reads, account, mutations.
-    for (const path of ["/panel/api/overview", "/panel/api/me", "/panel/api/account/api-keys", "/panel/api/account/sessions"]) {
+    for (const path of [
+      "/panel/api/overview",
+      "/panel/api/me",
+      "/panel/api/account/api-keys",
+      "/panel/api/account/sessions",
+    ]) {
       const res = await client.get(path, { headers: { authorization: `Bearer ${key}` } });
       expect(res.status, path).toBe(401);
       await readBody(res, `apikey/rejected-get:${path}`);
@@ -1160,7 +1234,9 @@ describe("auth: API keys", () => {
     await readBody(afterRevoke, "apikey/after-revoke");
 
     const actions = auditRows(ctx);
-    expect(actions.some((r) => r.action === "auth.apikey.create" && r.actor === USERNAME)).toBe(true);
+    expect(actions.some((r) => r.action === "auth.apikey.create" && r.actor === USERNAME)).toBe(
+      true,
+    );
     expect(actions.some((r) => r.action === "auth.apikey.revoke")).toBe(true);
     expect(
       actions.some((r) => r.action === "debug.export" && r.actor === `apikey:${created.prefix}`),
@@ -1348,11 +1424,16 @@ describe("auth: break-glass reset", () => {
       { ip },
     );
     expect(reset.status).toBe(200);
-    expect((await readBody(reset, "breakglass/ok")).json).toEqual({ ok: true, setupRequired: true });
+    expect((await readBody(reset, "breakglass/ok")).json).toEqual({
+      ok: true,
+      setupRequired: true,
+    });
     expect(ctx.sql.all("SELECT id FROM accounts")).toHaveLength(0);
     expect(ctx.sql.all("SELECT id_hash FROM sessions")).toHaveLength(0);
     expect(ctx.sql.all("SELECT id FROM api_keys")).toHaveLength(0);
-    expect(auditRows(ctx).some((r) => r.action === "auth.breakglass_reset" && r.actor === USERNAME)).toBe(true);
+    expect(
+      auditRows(ctx).some((r) => r.action === "auth.breakglass_reset" && r.actor === USERNAME),
+    ).toBe(true);
 
     const anon = await client.get("/panel/api/auth/me");
     expect(anon.status).toBe(401);
@@ -1397,7 +1478,11 @@ describe("auth: secret-leak grep (suite-wide)", () => {
     registerSecret(key);
     responseRegistry[responseRegistry.length - 1]?.allowed.add(key);
 
-    for (const path of ["/panel/api/account/api-keys", "/panel/api/account/sessions", "/panel/api/debug/tables"]) {
+    for (const path of [
+      "/panel/api/account/api-keys",
+      "/panel/api/account/sessions",
+      "/panel/api/debug/tables",
+    ]) {
       const res = path.startsWith("/panel/api/debug")
         ? await client.get(path, { headers: { authorization: `Bearer ${key}` } })
         : await client.get(path, { cookie: sessionCookie });

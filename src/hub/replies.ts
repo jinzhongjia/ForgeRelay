@@ -2,10 +2,7 @@ import type { HubContext } from "./context";
 import type { ReactionTarget } from "../github/types";
 import { githubRetryDelayMs, isRetryableGitHubError } from "../github/app-auth";
 import type { RoutingDecision } from "./routing";
-import {
-  formatInvocationRejection,
-  type InvocationRejection,
-} from "../github/invocation";
+import { formatInvocationRejection, type InvocationRejection } from "../github/invocation";
 import { HUB_REPLY_MARKER, formatHubComment } from "./comment-format";
 
 // GitHub feedback (design §3.5, plan §7). Every comment ends with the hidden
@@ -35,11 +32,7 @@ function logFailure(ctx: HubContext, event: string, error: unknown): void {
   });
 }
 
-async function postComment(
-  ctx: HubContext,
-  target: ReplyTarget,
-  body: string,
-): Promise<void> {
+async function postComment(ctx: HubContext, target: ReplyTarget, body: string): Promise<void> {
   if (target.issueNumber === null || target.issueNumber === undefined) {
     ctx.log("warn", "reply_skipped_no_issue_number", { repo: target.repo });
     return;
@@ -91,12 +84,7 @@ export async function acknowledge(
       return null;
     }
     const reactionId = reactionIdOrNull(
-      await ctx.github.addReaction(
-        target.installationId,
-        target.repo,
-        reactionTarget,
-        "eyes",
-      ),
+      await ctx.github.addReaction(target.installationId, target.repo, reactionTarget, "eyes"),
     );
     if (runId !== undefined) {
       try {
@@ -404,10 +392,7 @@ export interface RoutingNoticeInput extends ReplyTarget {
  * `default` decisions reached after an AI fallback (design §3.5/§3.2:
  * transparent, reroutable); explicit/label/single decisions stay quiet.
  */
-export async function routingNotice(
-  ctx: HubContext,
-  input: RoutingNoticeInput,
-): Promise<void> {
+export async function routingNotice(ctx: HubContext, input: RoutingNoticeInput): Promise<void> {
   const { decision } = input;
   const inputName = input.inputName ?? "device";
   const deviceLabel = decision.daemonSlug
@@ -453,15 +438,10 @@ export interface RejectionNoticeInput extends ReplyTarget {
   choices?: readonly unknown[];
 }
 
-export async function rejectionNotice(
-  ctx: HubContext,
-  input: RejectionNoticeInput,
-): Promise<void> {
+export async function rejectionNotice(ctx: HubContext, input: RejectionNoticeInput): Promise<void> {
   const reason = formatInvocationRejection(input.rejection);
   const choices =
-    input.rejection.code === "invalid_choice"
-      ? input.rejection.choices
-      : input.choices;
+    input.rejection.code === "invalid_choice" ? input.rejection.choices : input.choices;
   const choiceText =
     choices !== undefined && choices.length > 0
       ? choices.map((choice) => String(choice)).join(", ")
@@ -479,10 +459,7 @@ export interface QueuedNoticeInput extends ReplyTarget {
   device?: string;
 }
 
-export async function queuedNotice(
-  ctx: HubContext,
-  input: QueuedNoticeInput,
-): Promise<void> {
+export async function queuedNotice(ctx: HubContext, input: QueuedNoticeInput): Promise<void> {
   const device = input.daemonSlug ?? input.device ?? input.environment ?? "device";
   await postComment(
     ctx,

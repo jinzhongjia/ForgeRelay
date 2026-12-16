@@ -1,10 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  onCleanup,
-  Show,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { HighlightLang, HighlightToken } from "../highlight/highlighter";
 import { isHighlightable, tokenize } from "../highlight/highlighter";
 import { TokenLines } from "./HighlightedCode";
@@ -56,9 +50,7 @@ export function YamlEditor(props: YamlEditorProps) {
     Array.from({ length: lineCount() }, (_, i) => String(i + 1)).join("\n"),
   );
   /** Overlay mode only when tokens exist for a still-highlightable text. */
-  const overlayActive = createMemo(
-    () => tokens() !== null && isHighlightable(props.value),
-  );
+  const overlayActive = createMemo(() => tokens() !== null && isHighlightable(props.value));
 
   createEffect(() => {
     const value = props.value;

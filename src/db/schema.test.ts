@@ -53,9 +53,7 @@ describe("schema", () => {
     migrate(sql);
     migrate(sql);
 
-    const meta = sql.one<{ value: string }>(
-      "SELECT value FROM meta WHERE key = 'schema_version'",
-    );
+    const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
     expect(meta?.value).toBe("12");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
@@ -63,9 +61,15 @@ describe("schema", () => {
       sql.all<{ name: string }>(`PRAGMA table_info(${table})`).map((row) => row.name);
     expect(columnsOf("accounts")).toEqual(
       expect.arrayContaining([
-        "id", "username", "password_hash", "totp_secret_ciphertext",
-        "totp_last_counter", "failed_logins", "locked_until",
-        "password_changed_at", "created_at",
+        "id",
+        "username",
+        "password_hash",
+        "totp_secret_ciphertext",
+        "totp_last_counter",
+        "failed_logins",
+        "locked_until",
+        "password_changed_at",
+        "created_at",
       ]),
     );
     expect(columnsOf("recovery_codes")).toEqual(
@@ -73,8 +77,15 @@ describe("schema", () => {
     );
     expect(columnsOf("sessions")).toEqual(
       expect.arrayContaining([
-        "id_hash", "account_id", "created_at", "last_seen_at",
-        "idle_expires_at", "expires_at", "revoked_at", "user_agent", "ip",
+        "id_hash",
+        "account_id",
+        "created_at",
+        "last_seen_at",
+        "idle_expires_at",
+        "expires_at",
+        "revoked_at",
+        "user_agent",
+        "ip",
       ]),
     );
     expect(columnsOf("mfa_challenges")).toEqual(
@@ -82,8 +93,17 @@ describe("schema", () => {
     );
     expect(columnsOf("api_keys")).toEqual(
       expect.arrayContaining([
-        "id", "account_id", "name", "prefix", "key_hash", "scopes",
-        "expires_at", "last_used_at", "last_used_ip", "created_at", "revoked_at",
+        "id",
+        "account_id",
+        "name",
+        "prefix",
+        "key_hash",
+        "scopes",
+        "expires_at",
+        "last_used_at",
+        "last_used_ip",
+        "created_at",
+        "revoked_at",
       ]),
     );
     expect(columnsOf("rate_limits")).toEqual(
@@ -91,38 +111,55 @@ describe("schema", () => {
     );
     expect(columnsOf("pending_setup")).toEqual(
       expect.arrayContaining([
-        "id", "password_hash", "totp_secret_ciphertext", "expires_at", "created_at",
+        "id",
+        "password_hash",
+        "totp_secret_ciphertext",
+        "expires_at",
+        "created_at",
       ]),
     );
     // v5: pending TOTP secret for the two-step reset (ciphertext only).
     expect(columnsOf("pending_totp")).toEqual(
-      expect.arrayContaining([
-        "account_id", "secret_ciphertext", "expires_at", "created_at",
-      ]),
+      expect.arrayContaining(["account_id", "secret_ciphertext", "expires_at", "created_at"]),
     );
     // v6: conversation continuity session table + execution link.
     expect(columnsOf("agent_sessions")).toEqual(
       expect.arrayContaining([
-        "id", "project_id", "continuation_key", "daemon_id", "agent_id",
-        "workspace_id", "compatibility", "capability_token_hash",
-        "created_at", "updated_at",
+        "id",
+        "project_id",
+        "continuation_key",
+        "daemon_id",
+        "agent_id",
+        "workspace_id",
+        "compatibility",
+        "capability_token_hash",
+        "created_at",
+        "updated_at",
       ]),
     );
     expect(columnsOf("executions")).toContain("agent_session_id");
     // v7: device authorizations (hashes only, never raw codes).
     expect(columnsOf("device_authorizations")).toEqual(
       expect.arrayContaining([
-        "id", "device_code_hash", "user_code_hash", "client_name", "scopes",
-        "status", "account_id", "client_ip", "interval_ms", "last_poll_at",
-        "created_at", "expires_at", "decided_at",
+        "id",
+        "device_code_hash",
+        "user_code_hash",
+        "client_name",
+        "scopes",
+        "status",
+        "account_id",
+        "client_ip",
+        "interval_ms",
+        "last_poll_at",
+        "created_at",
+        "expires_at",
+        "decided_at",
       ]),
     );
     const deviceIndexes = sql.all<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'device_authorizations'",
     );
-    expect(deviceIndexes.map((row) => row.name)).toContain(
-      "idx_device_authorizations_expires_at",
-    );
+    expect(deviceIndexes.map((row) => row.name)).toContain("idx_device_authorizations_expires_at");
     // v8: per-run reaction lifecycle state on trigger_runs (nullable).
     expect(columnsOf("trigger_runs")).toEqual(
       expect.arrayContaining(["comment_kind", "reaction_id", "reaction_content"]),
@@ -134,12 +171,23 @@ describe("schema", () => {
     // v9: global prompt-partial library + execution audit column.
     expect(columnsOf("prompt_partials")).toEqual(
       expect.arrayContaining([
-        "path", "content", "content_hash", "version", "updated_at", "updated_by",
+        "path",
+        "content",
+        "content_hash",
+        "version",
+        "updated_at",
+        "updated_by",
       ]),
     );
     expect(columnsOf("prompt_partial_revisions")).toEqual(
       expect.arrayContaining([
-        "path", "version", "content", "content_hash", "created_at", "created_by", "deleted",
+        "path",
+        "version",
+        "content",
+        "content_hash",
+        "created_at",
+        "created_by",
+        "deleted",
       ]),
     );
     expect(columnsOf("executions")).toContain("prompt_partials");
@@ -196,9 +244,7 @@ describe("schema", () => {
     const indexes = sql.all<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'wakeups'",
     );
-    expect(indexes.map((row) => row.name)).toContain(
-      "idx_wakeups_waiting_for_daemon_id",
-    );
+    expect(indexes.map((row) => row.name)).toContain("idx_wakeups_waiting_for_daemon_id");
   });
 
   it("enforces UNIQUE on receipts.delivery_id", () => {
@@ -275,7 +321,9 @@ describe("schema", () => {
     migrate(sql);
 
     expect(
-      sql.one("SELECT id, status, review_key, reaction_content FROM trigger_runs WHERE id = 'old-run'"),
+      sql.one(
+        "SELECT id, status, review_key, reaction_content FROM trigger_runs WHERE id = 'old-run'",
+      ),
     ).toEqual({ id: "old-run", status: "running", review_key: null, reaction_content: null });
     expect(
       sql.one(
@@ -292,5 +340,4 @@ describe("schema", () => {
       status: "cancelled",
     });
   });
-
 });

@@ -45,7 +45,8 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
   const entries = () => (response()?.available === true ? response()!.entries : []);
   const entry = () => findEntry(entries(), provider());
   const models = () => selectableModels(entry());
-  const modes = () => (entry()?.status === "ready" && entry()?.enabled === true ? entry()!.modes : []);
+  const modes = () =>
+    entry()?.status === "ready" && entry()?.enabled === true ? entry()!.modes : [];
   const thinkingOptions = () => findModel(entry(), model())?.thinkingOptions ?? [];
   const failure = () => providerCatalogFailure(entries(), provider());
 
@@ -96,7 +97,11 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
             <Select
               id={`${props.idPrefix}-provider-pick`}
               ariaLabel="从设备选择 provider"
-              value={selectableProviders(entries()).some((e) => e.provider === provider()) ? provider() : ""}
+              value={
+                selectableProviders(entries()).some((e) => e.provider === provider())
+                  ? provider()
+                  : ""
+              }
               onChange={(event) => {
                 const value = event.currentTarget.value;
                 if (value === "") return;
@@ -108,7 +113,11 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
             >
               <option value="">从设备选择…</option>
               <For each={selectableProviders(entries())}>
-                {(candidate) => <option value={candidate.provider}>{candidate.label ?? candidate.provider}</option>}
+                {(candidate) => (
+                  <option value={candidate.provider}>
+                    {candidate.label ?? candidate.provider}
+                  </option>
+                )}
               </For>
             </Select>
           </Show>
@@ -128,7 +137,9 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
               id={`${props.idPrefix}-model-pick`}
               ariaLabel="从设备选择模型"
               value={findModel(entry(), model())?.id ?? ""}
-              onChange={(event) => select({ provider: provider(), model: event.currentTarget.value })}
+              onChange={(event) =>
+                select({ provider: provider(), model: event.currentTarget.value })
+              }
             >
               <option value="">（provider 默认模型）</option>
               <For each={models()}>
@@ -158,7 +169,9 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
               }}
             >
               <option value="">（不设置）</option>
-              <For each={modes()}>{(candidate) => <option value={candidate.id}>{candidate.label}</option>}</For>
+              <For each={modes()}>
+                {(candidate) => <option value={candidate.id}>{candidate.label}</option>}
+              </For>
             </Select>
           </Show>
           <Input
@@ -176,10 +189,14 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
             <Select
               id={`${props.idPrefix}-thinking-pick`}
               ariaLabel="从设备选择 thinking option"
-              value={thinkingOptions().some((candidate) => candidate.id === thinking()) ? thinking() : ""}
+              value={
+                thinkingOptions().some((candidate) => candidate.id === thinking()) ? thinking() : ""
+              }
               onChange={(event) => {
                 const value = event.currentTarget.value;
-                props.onAgentChange((target) => setOptionalString(target, "thinkingOptionId", value));
+                props.onAgentChange((target) =>
+                  setOptionalString(target, "thinkingOptionId", value),
+                );
               }}
             >
               <option value="">（不设置）</option>

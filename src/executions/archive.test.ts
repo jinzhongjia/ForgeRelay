@@ -15,10 +15,7 @@ import {
 
 const FUTURE = 4_102_444_800_000;
 
-function seedRun(
-  ctx: TestContext,
-  options: { runId?: string; status?: string } = {},
-): string {
+function seedRun(ctx: TestContext, options: { runId?: string; status?: string } = {}): string {
   const runId = options.runId ?? "run-1";
   const now = ctx.now();
   ctx.sql.run(
@@ -177,9 +174,7 @@ describe("workspace auto-archive", () => {
     ctx.sql.run("UPDATE trigger_runs SET status = 'succeeded' WHERE id = ?", runId);
     expect(nextArchiveTimerAt(ctx)).toBe(ctx.now());
     processWorkspaceArchives(ctx, send);
-    expect(calls).toEqual([
-      { daemonId: "daemon-1", workspaceId: "ws-1", executionId },
-    ]);
+    expect(calls).toEqual([{ daemonId: "daemon-1", workspaceId: "ws-1", executionId }]);
     expect(archiveRow(ctx, executionId)).toMatchObject({
       archive_state: "sent",
       archive_attempts: 1,
@@ -286,9 +281,7 @@ describe("workspace auto-archive", () => {
     expect(planWorkspaceArchive(ctx, planInput(ctx, "exec-2"))).toBeNull();
     expect(archiveRow(ctx, first).archive_due_at).toBe(ctx.now());
     processWorkspaceArchives(ctx, send);
-    expect(calls).toEqual([
-      { daemonId: "daemon-1", workspaceId: "ws-shared", executionId: first },
-    ]);
+    expect(calls).toEqual([{ daemonId: "daemon-1", workspaceId: "ws-shared", executionId: first }]);
   });
 
   it("collapses several auto_archive turns of one session into one pending archive", () => {
@@ -341,9 +334,7 @@ describe("workspace auto-archive", () => {
     const third = "exec-3";
     planWorkspaceArchive(ctx, planInput(ctx, third));
     processWorkspaceArchives(ctx, send);
-    expect(calls).toEqual([
-      { daemonId: "daemon-1", workspaceId: "ws-shared", executionId: third },
-    ]);
+    expect(calls).toEqual([{ daemonId: "daemon-1", workspaceId: "ws-shared", executionId: third }]);
   });
 
   it("postpones a pending archive when a new turn starts before it was sent", () => {
@@ -492,12 +483,7 @@ describe("workspace auto-archive", () => {
     processWorkspaceArchives(ctx, send);
 
     expect(() =>
-      recordArchiveResponse(
-        ctx,
-        executionId,
-        { ok: false, error: "rpc_error" },
-        "daemon-1",
-      ),
+      recordArchiveResponse(ctx, executionId, { ok: false, error: "rpc_error" }, "daemon-1"),
     ).not.toThrow();
     expect(archiveRow(ctx, executionId).archive_state).toBe("failed");
     expect(ctx.fakes.logs).toContainEqual(

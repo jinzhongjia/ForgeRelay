@@ -119,8 +119,7 @@ function matchesFilter(
 
   const excludeLabels = filter.exclude_labels;
   if (
-    excludeLabels !== undefined &&
-    excludeLabels.some((labelName) =>
+    excludeLabels?.some((labelName) =>
       classified.labels.some((current) => sameLabel(labelName, current)),
     )
   ) {

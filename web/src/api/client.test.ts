@@ -19,7 +19,11 @@ describe("api client mutations", () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init: init ?? {} });
-      return fakeResponse(200, { key: "k", expiresAt: 1, command: "paseo hub connect --api-key k" });
+      return fakeResponse(200, {
+        key: "k",
+        expiresAt: 1,
+        command: "paseo hub connect --api-key k",
+      });
     }) as typeof fetch;
     const client = createApiClient({ fetchFn, onUnauthorized: () => undefined });
 
@@ -73,7 +77,9 @@ describe("api client mutations", () => {
       })) as typeof fetch;
     const client = createApiClient({ fetchFn, onUnauthorized });
 
-    await expect(client.login({ username: "jinzhongjia", password: "wrong" })).rejects.toMatchObject({
+    await expect(
+      client.login({ username: "jinzhongjia", password: "wrong" }),
+    ).rejects.toMatchObject({
       name: "ApiError",
       status: 401,
       code: "invalid_credentials",
@@ -126,7 +132,9 @@ describe("api client mutations", () => {
 describe("api client 401 handling", () => {
   it("calls the unauthorized handler and throws ApiError on 401", async () => {
     const fetchFn = (async () =>
-      fakeResponse(401, { error: { code: "unauthorized", message: "authentication required" } })) as typeof fetch;
+      fakeResponse(401, {
+        error: { code: "unauthorized", message: "authentication required" },
+      })) as typeof fetch;
     const onUnauthorized = vi.fn();
     const client = createApiClient({ fetchFn, onUnauthorized });
 
@@ -140,7 +148,9 @@ describe("api client 401 handling", () => {
 
   it("invokes the registered unauthorized handler (auth gate) instead of reloading", async () => {
     const fetchFn = (async () =>
-      fakeResponse(401, { error: { code: "unauthorized", message: "authentication required" } })) as typeof fetch;
+      fakeResponse(401, {
+        error: { code: "unauthorized", message: "authentication required" },
+      })) as typeof fetch;
     const handler = vi.fn();
     setUnauthorizedHandler(handler);
     const client = createApiClient({ fetchFn });
@@ -167,7 +177,9 @@ describe("api client 401 handling", () => {
 
   it("without a registered handler, navigates to /panel/login preserving the path", async () => {
     const fetchFn = (async () =>
-      fakeResponse(401, { error: { code: "unauthorized", message: "authentication required" } })) as typeof fetch;
+      fakeResponse(401, {
+        error: { code: "unauthorized", message: "authentication required" },
+      })) as typeof fetch;
     const originalLocation = window.location;
     const location = {
       pathname: "/panel/devices",
@@ -237,7 +249,7 @@ describe("api client device approval", () => {
     expect(JSON.parse(String(calls[2]!.init.body))).toEqual({ userCode: "BCDF-GHJK" });
   });
 
-  it("surfaces a plain-string error code ({error: \"not_found\"}) as the ApiError code", async () => {
+  it('surfaces a plain-string error code ({error: "not_found"}) as the ApiError code', async () => {
     const fetchFn = (async () => fakeResponse(404, { error: "not_found" })) as typeof fetch;
     const client = createApiClient({ fetchFn, onUnauthorized: () => undefined });
 

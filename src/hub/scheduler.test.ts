@@ -117,8 +117,10 @@ function setMeta(ctx: TestContext, key: string, at: number): void {
 }
 
 function getMeta(ctx: TestContext, key: string): string | null {
-  return ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key)
-    ?.value ?? null;
+  return (
+    ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key)?.value ??
+    null
+  );
 }
 
 describe("scheduler: wakeup dispatch outcomes", () => {
@@ -326,12 +328,8 @@ describe("nextAlarmAt", () => {
 describe("runDue: github sync scheduling (Fix 2b)", () => {
   it("syncs when next_github_sync_at is missing, then not again until due", async () => {
     const ctx = makeTestContext();
-    ctx.fakes.github.results.listInstallations = [
-      { id: 42, account: "owner", suspended: false },
-    ];
-    ctx.fakes.github.results.listInstallationRepos = [
-      { id: 123, fullName: "owner/repo" },
-    ];
+    ctx.fakes.github.results.listInstallations = [{ id: 42, account: "owner", suspended: false }];
+    ctx.fakes.github.results.listInstallationRepos = [{ id: 123, fullName: "owner/repo" }];
     // Keep the other periodic passes out of the way.
     setMeta(ctx, "next_reconcile_at", ctx.now() + 10 * 60_000);
     setMeta(ctx, "next_retention_at", ctx.now() + DAY_MS);
@@ -375,8 +373,20 @@ describe("reconcileDeliveries", () => {
       ctx.now(),
     );
     ctx.fakes.github.results.listFailedDeliveries = [
-      { id: 11, guid: "guid-known", deliveredAt: ctx.now(), statusCode: 500, event: "issue_comment" },
-      { id: 12, guid: "guid-unknown", deliveredAt: ctx.now(), statusCode: 500, event: "issue_comment" },
+      {
+        id: 11,
+        guid: "guid-known",
+        deliveredAt: ctx.now(),
+        statusCode: 500,
+        event: "issue_comment",
+      },
+      {
+        id: 12,
+        guid: "guid-unknown",
+        deliveredAt: ctx.now(),
+        statusCode: 500,
+        event: "issue_comment",
+      },
       { id: 13, guid: "guid-checked", deliveredAt: ctx.now(), statusCode: 503, event: "issues" },
     ];
 
@@ -426,12 +436,7 @@ describe("runDue ordering (F14)", () => {
 });
 
 describe("runRetention", () => {
-  function insertReceipt(
-    ctx: TestContext,
-    id: string,
-    status: string,
-    receivedAt: number,
-  ): void {
+  function insertReceipt(ctx: TestContext, id: string, status: string, receivedAt: number): void {
     ctx.sql.run(
       "INSERT INTO receipts (id, delivery_id, signature_hash, event_name, payload, status, received_at) " +
         "VALUES (?, ?, ?, 'issue_comment', '{}', ?, ?)",
@@ -528,8 +533,12 @@ describe("runRetention", () => {
       ctx.sql.one("SELECT run_id FROM routing_decisions WHERE run_id = 'run-old'"),
     ).toBeUndefined();
 
-    expect(ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'old-check'")).toBeUndefined();
-    expect(ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'new-check'")).toBeDefined();
+    expect(
+      ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'old-check'"),
+    ).toBeUndefined();
+    expect(
+      ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'new-check'"),
+    ).toBeDefined();
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-old'")).toBeUndefined();
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-new'")).toBeDefined();
     expect(Number(getMeta(ctx, "next_retention_at"))).toBe(now + DAY_MS);

@@ -14,10 +14,7 @@ function toBinding(value: SqlValue): NodeBinding {
 function normalizeValue(value: unknown): SqlValue {
   if (value instanceof Uint8Array) {
     // BLOBs come back as Uint8Array; SqlValue represents them as ArrayBuffer.
-    return value.buffer.slice(
-      value.byteOffset,
-      value.byteOffset + value.byteLength,
-    ) as ArrayBuffer;
+    return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
   }
   if (typeof value === "bigint") return Number(value);
   return value as SqlValue;
@@ -37,19 +34,14 @@ export function nodeSql(): Sql {
 
   const sql: Sql = {
     all<T = Record<string, SqlValue>>(query: string, ...bindings: SqlValue[]): T[] {
-      const rows = db
-        .prepare(query)
-        .all(...bindings.map(toBinding)) as Record<string, unknown>[];
+      const rows = db.prepare(query).all(...bindings.map(toBinding)) as Record<string, unknown>[];
       return rows.map(normalizeRow) as unknown as T[];
     },
 
-    one<T = Record<string, SqlValue>>(
-      query: string,
-      ...bindings: SqlValue[]
-    ): T | undefined {
-      const row = db
-        .prepare(query)
-        .get(...bindings.map(toBinding)) as Record<string, unknown> | undefined;
+    one<T = Record<string, SqlValue>>(query: string, ...bindings: SqlValue[]): T | undefined {
+      const row = db.prepare(query).get(...bindings.map(toBinding)) as
+        | Record<string, unknown>
+        | undefined;
       if (row === undefined) return undefined;
       return normalizeRow(row) as unknown as T;
     },

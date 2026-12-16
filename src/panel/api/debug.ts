@@ -44,45 +44,136 @@ export const DEBUG_NEVER_TABLES: ReadonlySet<string> = new Set([
 export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
   meta: ["key", "value"],
   receipts: [
-    "id", "delivery_id", "event_name", "action", "installation_id", "repository_id",
-    "repository_full_name", "sender_login", "payload", "status", "drop_reason",
-    "received_at", "processed_at",
+    "id",
+    "delivery_id",
+    "event_name",
+    "action",
+    "installation_id",
+    "repository_id",
+    "repository_full_name",
+    "sender_login",
+    "payload",
+    "status",
+    "drop_reason",
+    "received_at",
+    "processed_at",
   ],
   pending_work: ["receipt_id", "available_at", "attempts", "last_error"],
   projects: ["id", "repo_full_name", "active_version", "created_at"],
   config_revisions: [
-    "project_id", "version", "yaml", "compiled", "author", "note", "base_version", "created_at",
+    "project_id",
+    "version",
+    "yaml",
+    "compiled",
+    "author",
+    "note",
+    "base_version",
+    "created_at",
   ],
   trigger_runs: [
-    "id", "receipt_id", "project_id", "config_version", "trigger_name", "status",
-    "repo_full_name", "installation_id", "item_number", "comment_id", "inputs", "prompt",
-    "context", "error", "queued_notice_sent", "startup_deadline_at", "deadline_at",
-    "created_at", "updated_at",
+    "id",
+    "receipt_id",
+    "project_id",
+    "config_version",
+    "trigger_name",
+    "status",
+    "repo_full_name",
+    "installation_id",
+    "item_number",
+    "comment_id",
+    "inputs",
+    "prompt",
+    "context",
+    "error",
+    "queued_notice_sent",
+    "startup_deadline_at",
+    "deadline_at",
+    "created_at",
+    "updated_at",
   ],
   routing_decisions: [
-    "run_id", "source", "environment", "daemon_slug", "confidence", "reason", "model", "created_at",
+    "run_id",
+    "source",
+    "environment",
+    "daemon_slug",
+    "confidence",
+    "reason",
+    "model",
+    "created_at",
   ],
-  step_runs: ["id", "run_id", "ordinal", "step_id", "execution_id", "status", "created_at", "updated_at"],
+  step_runs: [
+    "id",
+    "run_id",
+    "ordinal",
+    "step_id",
+    "execution_id",
+    "status",
+    "created_at",
+    "updated_at",
+  ],
   wakeups: ["run_id", "available_at", "waiting_for_daemon_id"],
   executions: [
-    "id", "run_id", "step_run_id", "daemon_id", "status", "agent_id", "workspace_id",
-    "launch_intent", "startup_deadline_at", "idle_deadline_at", "hard_deadline_at",
-    "summary", "error", "prompt_partials", "created_at", "updated_at",
+    "id",
+    "run_id",
+    "step_run_id",
+    "daemon_id",
+    "status",
+    "agent_id",
+    "workspace_id",
+    "launch_intent",
+    "startup_deadline_at",
+    "idle_deadline_at",
+    "hard_deadline_at",
+    "summary",
+    "error",
+    "prompt_partials",
+    "created_at",
+    "updated_at",
   ],
   // Operator-authored prompt content, like config_revisions.yaml: exported.
   prompt_partials: ["path", "content", "content_hash", "version", "updated_at", "updated_by"],
   prompt_partial_revisions: [
-    "path", "version", "content", "content_hash", "created_at", "created_by", "deleted",
+    "path",
+    "version",
+    "content",
+    "content_hash",
+    "created_at",
+    "created_by",
+    "deleted",
   ],
   pending_rpcs: [
-    "request_id", "daemon_id", "generation", "kind", "execution_id", "status",
-    "response", "deadline_at", "created_at",
+    "request_id",
+    "daemon_id",
+    "generation",
+    "kind",
+    "execution_id",
+    "status",
+    "response",
+    "deadline_at",
+    "created_at",
   ],
   daemons: [
-    "id", "slug", "name", "hostname", "platform", "version", "permissions", "status",
-    "generation", "max_concurrent", "connected", "last_seen_at", "created_at",
+    "id",
+    "slug",
+    "name",
+    "hostname",
+    "platform",
+    "version",
+    "permissions",
+    "status",
+    "generation",
+    "max_concurrent",
+    "connected",
+    "last_seen_at",
+    "created_at",
   ],
-  github_installations: ["installation_id", "account_login", "suspended", "updated_at", "permissions"],
+  github_installations: [
+    "installation_id",
+    "account_login",
+    "suspended",
+    "updated_at",
+    "permissions",
+  ],
   github_repositories: ["installation_id", "repository_id", "full_name", "enabled"],
   delivery_checks: ["delivery_guid", "checked_at"],
   audit_log: ["id", "at", "actor", "action", "target", "detail"],
@@ -128,7 +219,11 @@ function parseLimit(raw: string | null): number {
   if (raw === null || raw === "") return DEBUG_LIMIT_DEFAULT;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1 || value > DEBUG_LIMIT_MAX) {
-    throw new ApiError(400, "validation_failed", `limit must be an integer between 1 and ${DEBUG_LIMIT_MAX}`);
+    throw new ApiError(
+      400,
+      "validation_failed",
+      `limit must be an integer between 1 and ${DEBUG_LIMIT_MAX}`,
+    );
   }
   return value;
 }
@@ -141,7 +236,11 @@ function parseCursor(raw: string | null): number {
   if (raw === null || raw === "") return 0;
   try {
     const parsed = JSON.parse(decodeCursorText(raw)) as { offset?: unknown };
-    if (typeof parsed?.offset !== "number" || !Number.isInteger(parsed.offset) || parsed.offset < 0) {
+    if (
+      typeof parsed?.offset !== "number" ||
+      !Number.isInteger(parsed.offset) ||
+      parsed.offset < 0
+    ) {
       throw new Error("bad cursor");
     }
     return parsed.offset;
@@ -193,23 +292,19 @@ function enforceDebugRateLimit(ac: PanelApiContext): void {
     ac.principal.kind === "apikey"
       ? `debug:apikey:${ac.principal.apiKeyId}`
       : `debug:session:${ac.principal.kind === "session" ? ac.principal.accountId : "anonymous"}`;
-  const decision = checkRateLimit(
-    ac.ctx.sql,
-    key,
-    DEBUG_RATE_LIMIT_PER_MIN,
-    60_000,
-    ac.ctx.now(),
-  );
+  const decision = checkRateLimit(ac.ctx.sql, key, DEBUG_RATE_LIMIT_PER_MIN, 60_000, ac.ctx.now());
   if (decision.limited) throw rateLimitedError(decision.retryAfterSeconds);
 }
 
 export function handleDebugTables(ac: PanelApiContext): Response {
   enforceDebugRateLimit(ac);
-  const tables = Object.keys(DEBUG_EXPORT_COLUMNS).sort().map((name) => ({
-    name,
-    rowCount: rowCountFor(ac, name),
-    columns: [...(DEBUG_EXPORT_COLUMNS[name] as readonly string[])],
-  }));
+  const tables = Object.keys(DEBUG_EXPORT_COLUMNS)
+    .sort()
+    .map((name) => ({
+      name,
+      rowCount: rowCountFor(ac, name),
+      columns: [...(DEBUG_EXPORT_COLUMNS[name] as readonly string[])],
+    }));
   audit(ac.ctx, actorOf(ac), "debug.export", "tables", {
     ip: clientIp(ac.request),
     via: ac.principal.kind,
@@ -229,8 +324,7 @@ export function handleDebugSnapshot(ac: PanelApiContext): Response {
 
   const columnList = columns.map((column) => `"${column}"`).join(", ");
   const where = table === "meta" ? ` WHERE ${metaKeyFilter()}` : "";
-  const bindings: (string | number)[] =
-    table === "meta" ? [...DEBUG_META_KEY_ALLOWLIST] : [];
+  const bindings: (string | number)[] = table === "meta" ? [...DEBUG_META_KEY_ALLOWLIST] : [];
   const rows = ac.ctx.sql.all<Record<string, unknown>>(
     `SELECT ${columnList} FROM "${table}"${where} ORDER BY rowid ASC LIMIT ? OFFSET ?`,
     ...bindings,
@@ -242,9 +336,7 @@ export function handleDebugSnapshot(ac: PanelApiContext): Response {
     for (const column of columns) {
       const value = row[column] ?? null;
       out[column] =
-        table === "executions" && column === "launch_intent"
-          ? sanitizeLaunchIntent(value)
-          : value;
+        table === "executions" && column === "launch_intent" ? sanitizeLaunchIntent(value) : value;
     }
     return out;
   });

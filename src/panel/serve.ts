@@ -83,10 +83,7 @@ export function rawAssetPathHasTraversal(requestUrl: string): boolean {
   return false;
 }
 
-export type PanelAssetParse =
-  | { kind: "asset"; name: string }
-  | { kind: "invalid" }
-  | null;
+export type PanelAssetParse = { kind: "asset"; name: string } | { kind: "invalid" } | null;
 
 /**
  * Parse `/panel/assets/<file>` against the NORMALIZED pathname.
@@ -234,4 +231,3 @@ export async function serveSpaShell(
   headers.set("content-type", "text/html; charset=utf-8");
   return new Response(shellResponse.body, { status: 200, headers });
 }
-

@@ -208,7 +208,14 @@ function parseErrorEnvelope(status: number, data: unknown, retryAfterSeconds?: n
       return new ApiError(status, err, err, undefined, data, retryAfterSeconds);
     }
   }
-  return new ApiError(status, `http_${status}`, "request failed", undefined, data, retryAfterSeconds);
+  return new ApiError(
+    status,
+    `http_${status}`,
+    "request failed",
+    undefined,
+    data,
+    retryAfterSeconds,
+  );
 }
 
 /** Server error code from a parsed body, when it is an error envelope. */
@@ -374,9 +381,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     ): Promise<RegenerateRecoveryCodesResponse> => post("/account/recovery-codes/regenerate", body),
     startTotpReset: (body: TotpResetStartRequest): Promise<TotpResetStartResponse> =>
       post("/account/totp/reset/start", body),
-    confirmTotpReset: (
-      body: TotpResetConfirmRequest,
-    ): Promise<TotpResetConfirmResponse> => post("/account/totp/reset/confirm", body),
+    confirmTotpReset: (body: TotpResetConfirmRequest): Promise<TotpResetConfirmResponse> =>
+      post("/account/totp/reset/confirm", body),
     apiKeys: (): Promise<ApiKeysResponse> => get("/account/api-keys"),
     createApiKey: (body: CreateApiKeyRequest): Promise<CreateApiKeyResponse> =>
       post("/account/api-keys", body),
@@ -404,7 +410,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post(`/devices/${seg(deviceId)}/max-concurrent`, { value }),
     renameDevice: (deviceId: string, slug: string): Promise<RenameDeviceResponse> =>
       post(`/devices/${seg(deviceId)}/rename`, { slug }),
-    revokeDevice: (deviceId: string, confirmSlug: string): Promise<{ ok: true; deviceId: string; slug: string }> =>
+    revokeDevice: (
+      deviceId: string,
+      confirmSlug: string,
+    ): Promise<{ ok: true; deviceId: string; slug: string }> =>
       post(`/devices/${seg(deviceId)}/revoke`, { confirmSlug }),
     deviceQueue: (deviceId: string): Promise<DeviceQueueResponse> =>
       get(`/devices/${seg(deviceId)}/queue`),
@@ -417,8 +426,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
         }`,
       ),
     refreshDeviceProviders: (deviceId: string, cwd?: string): Promise<DeviceProvidersResponse> =>
-      post(`/devices/${seg(deviceId)}/providers/refresh`, cwd !== undefined && cwd !== "" ? { cwd } : {}),
-    cancelRun: (runId: string): Promise<CancelRunResponse> => post(`/runs/${seg(runId)}/cancel`, {}),
+      post(
+        `/devices/${seg(deviceId)}/providers/refresh`,
+        cwd !== undefined && cwd !== "" ? { cwd } : {},
+      ),
+    cancelRun: (runId: string): Promise<CancelRunResponse> =>
+      post(`/runs/${seg(runId)}/cancel`, {}),
 
     github: (): Promise<GithubResponse> => get("/github"),
     syncGithub: (): Promise<SyncGithubResponse> => post("/github/sync", {}),
@@ -435,11 +448,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     config: (projectId: string): Promise<ConfigDetailResponse> => get(`/configs/${seg(projectId)}`),
     configRevision: (projectId: string, version: number): Promise<RevisionDetailResponse> =>
       get(`/configs/${seg(projectId)}/revisions/${version}`),
-    configDiff: (
-      projectId: string,
-      from: number,
-      to?: number,
-    ): Promise<ConfigDiffResponse> =>
+    configDiff: (projectId: string, from: number, to?: number): Promise<ConfigDiffResponse> =>
       get(`/configs/${seg(projectId)}/diff${buildQuery({ from, to })}`),
     validateConfig: (yaml: string): Promise<ConfigValidateResponse> => {
       const body: ConfigValidateRequest = { yaml };
@@ -447,7 +456,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     },
     generateConfig: (body: ConfigGenerateRequest): Promise<ConfigGenerateResponse> =>
       post("/configs/generate", body),
-    saveConfig: (body: ConfigSaveRequest): Promise<ConfigSaveResponse> => post("/configs/save", body),
+    saveConfig: (body: ConfigSaveRequest): Promise<ConfigSaveResponse> =>
+      post("/configs/save", body),
     activateConfig: (projectId: string, version: number): Promise<ConfigActivateResponse> => {
       const body: ConfigActivateRequest = { version };
       return post(`/configs/${seg(projectId)}/activate`, body);
@@ -455,7 +465,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     starter: (): Promise<ConfigStarterResponse> => get("/configs/starter"),
 
     partials: (options: { includeDeleted?: boolean } = {}): Promise<PartialsResponse> =>
-      get(`/partials${buildQuery({ includeDeleted: options.includeDeleted === true ? "1" : undefined })}`),
+      get(
+        `/partials${buildQuery({ includeDeleted: options.includeDeleted === true ? "1" : undefined })}`,
+      ),
     // The path travels as one segment (encodeURIComponent escapes "/").
     // Revision views are query selectors (?revisions / ?version=N /
     // ?restore) on that segment, so paths containing "revisions" stay
@@ -465,16 +477,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get(`/partials/${seg(path)}?revisions`),
     partialRevision: (path: string, version: number): Promise<PartialRevisionResponse> =>
       get(`/partials/${seg(path)}?version=${version}`),
-    restorePartial: (
-      path: string,
-      body: RestorePartialRequest,
-    ): Promise<RestorePartialResponse> => post(`/partials/${seg(path)}?restore`, body),
+    restorePartial: (path: string, body: RestorePartialRequest): Promise<RestorePartialResponse> =>
+      post(`/partials/${seg(path)}?restore`, body),
     putPartial: (path: string, body: PutPartialRequest): Promise<PutPartialResponse> =>
       request<PutPartialResponse>("PUT", `/partials/${seg(path)}`, body),
-    deletePartial: (
-      path: string,
-      baseVersion?: number | null,
-    ): Promise<DeletePartialResponse> =>
+    deletePartial: (path: string, baseVersion?: number | null): Promise<DeletePartialResponse> =>
       request<DeletePartialResponse>("DELETE", `/partials/${seg(path)}`, {
         baseVersion: baseVersion ?? null,
       }),
@@ -485,16 +492,18 @@ export function createApiClient(options: ApiClientOptions = {}) {
     receipt: (receiptId: string): Promise<ReceiptDetailResponse> =>
       get(`/receipts/${seg(receiptId)}`),
 
-    runs: (params: { status?: string; repo?: string; cursor?: string; limit?: number } = {}): Promise<RunsResponse> =>
-      get(`/runs${buildQuery(params)}`),
+    runs: (
+      params: { status?: string; repo?: string; cursor?: string; limit?: number } = {},
+    ): Promise<RunsResponse> => get(`/runs${buildQuery(params)}`),
     run: (runId: string): Promise<RunDetailResponse> => get(`/runs/${seg(runId)}`),
 
     inbox: (params: { cursor?: string; limit?: number } = {}): Promise<InboxResponse> =>
       get(`/inbox${buildQuery(params)}`),
 
     system: (): Promise<SystemResponse> => get("/system"),
-    audit: (params: { action?: string; cursor?: string; limit?: number } = {}): Promise<AuditResponse> =>
-      get(`/audit${buildQuery(params)}`),
+    audit: (
+      params: { action?: string; cursor?: string; limit?: number } = {},
+    ): Promise<AuditResponse> => get(`/audit${buildQuery(params)}`),
   };
 }
 

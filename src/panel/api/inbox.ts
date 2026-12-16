@@ -12,7 +12,9 @@ export function handleListInbox(ac: PanelApiContext): Response {
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   const nextCursor =
-    rows.length > limit && last !== undefined ? encodeCursor({ at: last.received_at, id: last.id }) : null;
+    rows.length > limit && last !== undefined
+      ? encodeCursor({ at: last.received_at, id: last.id })
+      : null;
   const body: InboxResponse = {
     receipts: page.map((row) => ({
       id: row.id,

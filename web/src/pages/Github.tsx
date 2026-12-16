@@ -46,9 +46,7 @@ function RepositoryRow(props: { repository: GithubRepository; onChanged: () => v
     setPending(true);
     try {
       await api.setRepositoryEnabled(repo().installationId, repo().repositoryId, enabled);
-      toast.success(
-        `仓库 ${repo().fullName} 已${enabled ? "启用" : "禁用"}`,
-      );
+      toast.success(`仓库 ${repo().fullName} 已${enabled ? "启用" : "禁用"}`);
       props.onChanged();
     } catch (error) {
       toast.error(`设置仓库启用状态失败：${errorMessage(error)}`);
@@ -146,7 +144,9 @@ export function GithubPage() {
     try {
       const result = await api.syncGithub();
       if (result.ok) {
-        toast.success(`GitHub 同步成功：${result.installations} 个安装，${result.repositories} 个仓库`);
+        toast.success(
+          `GitHub 同步成功：${result.installations} 个安装，${result.repositories} 个仓库`,
+        );
       } else {
         toast.error(`GitHub 同步失败：${result.error ?? "未知错误"}`);
       }
@@ -170,14 +170,13 @@ export function GithubPage() {
       />
       <Switch>
         <Match when={githubRes.loading && githubRes.latest === undefined}>
-          <Table
-            loading
-            caption="GitHub 数据加载中"
-            columns={[{ label: "加载中" }]}
-          />
+          <Table loading caption="GitHub 数据加载中" columns={[{ label: "加载中" }]} />
         </Match>
         <Match when={githubRes.error !== undefined}>
-          <ErrorState message={errorMessage(githubRes.error, "GitHub 数据加载失败")} onRetry={refresh} />
+          <ErrorState
+            message={errorMessage(githubRes.error, "GitHub 数据加载失败")}
+            onRetry={refresh}
+          />
         </Match>
         <Match when={githubRes() !== undefined}>
           <Show when={githubRes()}>
@@ -201,12 +200,12 @@ export function GithubPage() {
                         </Show>
                       </span>
                     </div>
-                    <Table
-                      caption="密钥设置状态"
-                      columns={[{ label: "密钥" }, { label: "状态" }]}
-                    >
+                    <Table caption="密钥设置状态" columns={[{ label: "密钥" }, { label: "状态" }]}>
                       <SecretFlagRow label="Webhook secret" configured={data().webhookConfigured} />
-                      <SecretFlagRow label="Pepper（设备凭证）" configured={data().pepperConfigured} />
+                      <SecretFlagRow
+                        label="Pepper（设备凭证）"
+                        configured={data().pepperConfigured}
+                      />
                       <SecretFlagRow
                         label="Completion secret（执行完成回调）"
                         configured={data().completionConfigured}
@@ -293,7 +292,9 @@ export function GithubPage() {
                     ]}
                   >
                     <For each={data().repositories}>
-                      {(repository) => <RepositoryRow repository={repository} onChanged={refresh} />}
+                      {(repository) => (
+                        <RepositoryRow repository={repository} onChanged={refresh} />
+                      )}
                     </For>
                   </Table>
                 </section>

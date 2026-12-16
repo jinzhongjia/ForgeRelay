@@ -37,15 +37,48 @@ const EXPECTED: Record<string, TableSpec> = {
   meta: { columns: ["key", "value"], api: [], debug: ["key", "value"] },
   receipts: {
     columns: [
-      "id", "delivery_id", "signature_hash", "event_name", "action", "installation_id",
-      "repository_id", "repository_full_name", "sender_login", "payload", "status",
-      "drop_reason", "received_at", "processed_at",
+      "id",
+      "delivery_id",
+      "signature_hash",
+      "event_name",
+      "action",
+      "installation_id",
+      "repository_id",
+      "repository_full_name",
+      "sender_login",
+      "payload",
+      "status",
+      "drop_reason",
+      "received_at",
+      "processed_at",
     ],
-    api: ["id", "delivery_id", "event_name", "action", "repository_full_name", "sender_login", "payload", "status", "drop_reason", "received_at", "processed_at"],
+    api: [
+      "id",
+      "delivery_id",
+      "event_name",
+      "action",
+      "repository_full_name",
+      "sender_login",
+      "payload",
+      "status",
+      "drop_reason",
+      "received_at",
+      "processed_at",
+    ],
     debug: [
-      "id", "delivery_id", "event_name", "action", "installation_id", "repository_id",
-      "repository_full_name", "sender_login", "payload", "status", "drop_reason",
-      "received_at", "processed_at",
+      "id",
+      "delivery_id",
+      "event_name",
+      "action",
+      "installation_id",
+      "repository_id",
+      "repository_full_name",
+      "sender_login",
+      "payload",
+      "status",
+      "drop_reason",
+      "received_at",
+      "processed_at",
     ],
   },
   pending_work: {
@@ -59,40 +92,148 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: ["id", "repo_full_name", "active_version", "created_at"],
   },
   config_revisions: {
-    columns: ["project_id", "version", "yaml", "compiled", "author", "note", "base_version", "created_at"],
+    columns: [
+      "project_id",
+      "version",
+      "yaml",
+      "compiled",
+      "author",
+      "note",
+      "base_version",
+      "created_at",
+    ],
     api: ["project_id", "version", "yaml", "author", "note", "base_version", "created_at"],
-    debug: ["project_id", "version", "yaml", "compiled", "author", "note", "base_version", "created_at"],
+    debug: [
+      "project_id",
+      "version",
+      "yaml",
+      "compiled",
+      "author",
+      "note",
+      "base_version",
+      "created_at",
+    ],
   },
   trigger_runs: {
-    // v8/v10 reaction-lifecycle columns (comment_kind, reaction_id,
-    // reaction_content, reaction_attempts, reaction_retry_at) are internal hub state: neither panel-API nor
-    // debug-exported (absent from both allowlists below).
+    // v8/v12 reaction-lifecycle columns (comment_kind, reaction_id,
+    // reaction_content, reaction_attempts, reaction_retry_at) are internal
+    // hub state: neither panel-API nor debug-exported (absent from both
+    // allowlists below).
     columns: [
-      "id", "receipt_id", "project_id", "config_version", "trigger_name", "status", "review_key",
-      "repo_full_name", "installation_id", "item_number", "comment_id", "inputs", "prompt",
-      "context", "error", "queued_notice_sent", "startup_deadline_at", "deadline_at", "created_at", "updated_at",
-      "comment_kind", "reaction_id", "reaction_content", "reaction_attempts", "reaction_retry_at",
+      "id",
+      "receipt_id",
+      "project_id",
+      "config_version",
+      "trigger_name",
+      "status",
+      "review_key",
+      "repo_full_name",
+      "installation_id",
+      "item_number",
+      "comment_id",
+      "inputs",
+      "prompt",
+      "context",
+      "error",
+      "queued_notice_sent",
+      "startup_deadline_at",
+      "deadline_at",
+      "created_at",
+      "updated_at",
+      "comment_kind",
+      "reaction_id",
+      "reaction_content",
+      "reaction_attempts",
+      "reaction_retry_at",
     ],
     api: [
-      "id", "receipt_id", "project_id", "config_version", "trigger_name", "status",
-      "repo_full_name", "installation_id", "item_number", "comment_id", "inputs", "prompt",
-      "context", "error", "queued_notice_sent", "startup_deadline_at", "deadline_at", "created_at", "updated_at",
+      "id",
+      "receipt_id",
+      "project_id",
+      "config_version",
+      "trigger_name",
+      "status",
+      "repo_full_name",
+      "installation_id",
+      "item_number",
+      "comment_id",
+      "inputs",
+      "prompt",
+      "context",
+      "error",
+      "queued_notice_sent",
+      "startup_deadline_at",
+      "deadline_at",
+      "created_at",
+      "updated_at",
     ],
     debug: [
-      "id", "receipt_id", "project_id", "config_version", "trigger_name", "status",
-      "repo_full_name", "installation_id", "item_number", "comment_id", "inputs", "prompt",
-      "context", "error", "queued_notice_sent", "startup_deadline_at", "deadline_at", "created_at", "updated_at",
+      "id",
+      "receipt_id",
+      "project_id",
+      "config_version",
+      "trigger_name",
+      "status",
+      "repo_full_name",
+      "installation_id",
+      "item_number",
+      "comment_id",
+      "inputs",
+      "prompt",
+      "context",
+      "error",
+      "queued_notice_sent",
+      "startup_deadline_at",
+      "deadline_at",
+      "created_at",
+      "updated_at",
     ],
   },
   routing_decisions: {
-    columns: ["run_id", "source", "environment", "daemon_slug", "confidence", "reason", "model", "created_at"],
+    columns: [
+      "run_id",
+      "source",
+      "environment",
+      "daemon_slug",
+      "confidence",
+      "reason",
+      "model",
+      "created_at",
+    ],
     api: ["source", "environment", "daemon_slug", "confidence", "reason", "model", "created_at"],
-    debug: ["run_id", "source", "environment", "daemon_slug", "confidence", "reason", "model", "created_at"],
+    debug: [
+      "run_id",
+      "source",
+      "environment",
+      "daemon_slug",
+      "confidence",
+      "reason",
+      "model",
+      "created_at",
+    ],
   },
   step_runs: {
-    columns: ["id", "run_id", "ordinal", "step_id", "execution_id", "status", "created_at", "updated_at"],
+    columns: [
+      "id",
+      "run_id",
+      "ordinal",
+      "step_id",
+      "execution_id",
+      "status",
+      "created_at",
+      "updated_at",
+    ],
     api: ["id", "ordinal", "step_id", "execution_id", "status", "created_at", "updated_at"],
-    debug: ["id", "run_id", "ordinal", "step_id", "execution_id", "status", "created_at", "updated_at"],
+    debug: [
+      "id",
+      "run_id",
+      "ordinal",
+      "step_id",
+      "execution_id",
+      "status",
+      "created_at",
+      "updated_at",
+    ],
   },
   wakeups: {
     columns: ["run_id", "available_at", "waiting_for_daemon_id"],
@@ -101,20 +242,59 @@ const EXPECTED: Record<string, TableSpec> = {
   },
   executions: {
     columns: [
-      "id", "run_id", "step_run_id", "daemon_id", "status", "agent_id", "workspace_id",
-      "launch_intent", "completion_token_hash", "startup_deadline_at",
-      "idle_deadline_at", "hard_deadline_at", "summary", "error", "created_at", "updated_at",
-      "agent_session_id", "prompt_partials",
-      "archive_state", "archive_due_at", "archive_attempts",
+      "id",
+      "run_id",
+      "step_run_id",
+      "daemon_id",
+      "status",
+      "agent_id",
+      "workspace_id",
+      "launch_intent",
+      "completion_token_hash",
+      "startup_deadline_at",
+      "idle_deadline_at",
+      "hard_deadline_at",
+      "summary",
+      "error",
+      "created_at",
+      "updated_at",
+      "agent_session_id",
+      "prompt_partials",
+      "archive_state",
+      "archive_due_at",
+      "archive_attempts",
     ],
     api: [
-      "id", "daemon_id", "status", "agent_id", "workspace_id", "startup_deadline_at",
-      "idle_deadline_at", "hard_deadline_at", "summary", "error", "created_at", "updated_at",
+      "id",
+      "daemon_id",
+      "status",
+      "agent_id",
+      "workspace_id",
+      "startup_deadline_at",
+      "idle_deadline_at",
+      "hard_deadline_at",
+      "summary",
+      "error",
+      "created_at",
+      "updated_at",
     ],
     debug: [
-      "id", "run_id", "step_run_id", "daemon_id", "status", "agent_id", "workspace_id",
-      "launch_intent", "startup_deadline_at", "idle_deadline_at", "hard_deadline_at",
-      "summary", "error", "prompt_partials", "created_at", "updated_at",
+      "id",
+      "run_id",
+      "step_run_id",
+      "daemon_id",
+      "status",
+      "agent_id",
+      "workspace_id",
+      "launch_intent",
+      "startup_deadline_at",
+      "idle_deadline_at",
+      "hard_deadline_at",
+      "summary",
+      "error",
+      "prompt_partials",
+      "created_at",
+      "updated_at",
     ],
   },
   // v9 prompt partials: operator-authored content exported like configs;
@@ -133,20 +313,79 @@ const EXPECTED: Record<string, TableSpec> = {
   },
   pending_rpcs: {
     columns: [
-      "request_id", "daemon_id", "generation", "kind", "execution_id", "payload",
-      "status", "response", "deadline_at", "created_at",
+      "request_id",
+      "daemon_id",
+      "generation",
+      "kind",
+      "execution_id",
+      "payload",
+      "status",
+      "response",
+      "deadline_at",
+      "created_at",
     ],
     api: [],
-    debug: ["request_id", "daemon_id", "generation", "kind", "execution_id", "status", "response", "deadline_at", "created_at"],
+    debug: [
+      "request_id",
+      "daemon_id",
+      "generation",
+      "kind",
+      "execution_id",
+      "status",
+      "response",
+      "deadline_at",
+      "created_at",
+    ],
   },
   daemons: {
     columns: [
-      "id", "slug", "machine_id", "name", "hostname", "platform", "version", "permissions",
-      "credential_verifier", "status", "generation", "max_concurrent", "connected",
-      "last_seen_at", "created_at", "idempotency_key",
+      "id",
+      "slug",
+      "machine_id",
+      "name",
+      "hostname",
+      "platform",
+      "version",
+      "permissions",
+      "credential_verifier",
+      "status",
+      "generation",
+      "max_concurrent",
+      "connected",
+      "last_seen_at",
+      "created_at",
+      "idempotency_key",
     ],
-    api: ["id", "slug", "name", "hostname", "platform", "version", "permissions", "status", "generation", "max_concurrent", "connected", "last_seen_at", "created_at"],
-    debug: ["id", "slug", "name", "hostname", "platform", "version", "permissions", "status", "generation", "max_concurrent", "connected", "last_seen_at", "created_at"],
+    api: [
+      "id",
+      "slug",
+      "name",
+      "hostname",
+      "platform",
+      "version",
+      "permissions",
+      "status",
+      "generation",
+      "max_concurrent",
+      "connected",
+      "last_seen_at",
+      "created_at",
+    ],
+    debug: [
+      "id",
+      "slug",
+      "name",
+      "hostname",
+      "platform",
+      "version",
+      "permissions",
+      "status",
+      "generation",
+      "max_concurrent",
+      "connected",
+      "last_seen_at",
+      "created_at",
+    ],
   },
   enrollment_tokens: {
     columns: ["id", "verifier", "expires_at", "created_at", "permissions"],
@@ -164,7 +403,15 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: ["installation_id", "repository_id", "full_name", "enabled"],
   },
   token_leases: {
-    columns: ["execution_id", "installation_id", "token_ciphertext", "expires_at", "revoking", "attempts", "next_attempt_at"],
+    columns: [
+      "execution_id",
+      "installation_id",
+      "token_ciphertext",
+      "expires_at",
+      "revoking",
+      "attempts",
+      "next_attempt_at",
+    ],
     api: [],
     debug: [],
   },
@@ -189,7 +436,17 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: [],
   },
   accounts: {
-    columns: ["id", "username", "password_hash", "totp_secret_ciphertext", "totp_last_counter", "failed_logins", "locked_until", "password_changed_at", "created_at"],
+    columns: [
+      "id",
+      "username",
+      "password_hash",
+      "totp_secret_ciphertext",
+      "totp_last_counter",
+      "failed_logins",
+      "locked_until",
+      "password_changed_at",
+      "created_at",
+    ],
     api: ["username"],
     debug: [],
   },
@@ -199,8 +456,26 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: [],
   },
   sessions: {
-    columns: ["id_hash", "account_id", "created_at", "last_seen_at", "idle_expires_at", "expires_at", "revoked_at", "user_agent", "ip"],
-    api: ["id_hash", "created_at", "last_seen_at", "idle_expires_at", "expires_at", "user_agent", "ip"],
+    columns: [
+      "id_hash",
+      "account_id",
+      "created_at",
+      "last_seen_at",
+      "idle_expires_at",
+      "expires_at",
+      "revoked_at",
+      "user_agent",
+      "ip",
+    ],
+    api: [
+      "id_hash",
+      "created_at",
+      "last_seen_at",
+      "idle_expires_at",
+      "expires_at",
+      "user_agent",
+      "ip",
+    ],
     debug: [],
   },
   mfa_challenges: {
@@ -209,8 +484,30 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: [],
   },
   api_keys: {
-    columns: ["id", "account_id", "name", "prefix", "key_hash", "scopes", "expires_at", "last_used_at", "last_used_ip", "created_at", "revoked_at"],
-    api: ["id", "name", "prefix", "scopes", "expires_at", "last_used_at", "last_used_ip", "created_at", "revoked_at"],
+    columns: [
+      "id",
+      "account_id",
+      "name",
+      "prefix",
+      "key_hash",
+      "scopes",
+      "expires_at",
+      "last_used_at",
+      "last_used_ip",
+      "created_at",
+      "revoked_at",
+    ],
+    api: [
+      "id",
+      "name",
+      "prefix",
+      "scopes",
+      "expires_at",
+      "last_used_at",
+      "last_used_ip",
+      "created_at",
+      "revoked_at",
+    ],
     debug: [],
   },
   rate_limits: {
@@ -230,9 +527,16 @@ const EXPECTED: Record<string, TableSpec> = {
   },
   agent_sessions: {
     columns: [
-      "id", "project_id", "continuation_key", "daemon_id", "agent_id",
-      "workspace_id", "compatibility", "capability_token_hash",
-      "created_at", "updated_at",
+      "id",
+      "project_id",
+      "continuation_key",
+      "daemon_id",
+      "agent_id",
+      "workspace_id",
+      "compatibility",
+      "capability_token_hash",
+      "created_at",
+      "updated_at",
     ],
     api: [],
     debug: [],
@@ -243,9 +547,19 @@ const EXPECTED: Record<string, TableSpec> = {
   // else); the code hashes, internal ids and poll state never appear.
   device_authorizations: {
     columns: [
-      "id", "device_code_hash", "user_code_hash", "client_name", "scopes",
-      "status", "account_id", "client_ip", "interval_ms", "last_poll_at",
-      "created_at", "expires_at", "decided_at",
+      "id",
+      "device_code_hash",
+      "user_code_hash",
+      "client_name",
+      "scopes",
+      "status",
+      "account_id",
+      "client_ip",
+      "interval_ms",
+      "last_poll_at",
+      "created_at",
+      "expires_at",
+      "decided_at",
     ],
     api: ["client_name", "scopes", "client_ip", "created_at", "expires_at"],
     debug: [],
@@ -268,7 +582,9 @@ describe("L4 data exposure: classification completeness", () => {
         [...spec.debug].sort(),
       );
       if (DEBUG_NEVER_TABLES.has(table)) {
-        expect(spec.debug, `${table} is in DEBUG_NEVER_TABLES but classified exportable`).toEqual([]);
+        expect(spec.debug, `${table} is in DEBUG_NEVER_TABLES but classified exportable`).toEqual(
+          [],
+        );
       }
     }
     // No exported table may be a never-table, and every production export
@@ -318,7 +634,10 @@ const PRESENCE_TOKEN: Record<string, { panel?: string; debug?: string }> = {
   "github_repositories.enabled": { panel: '"enabled":true', debug: '"enabled":1' },
   "github_installations.suspended": { panel: '"suspended":true', debug: '"suspended":1' },
   "daemons.connected": { panel: '"connected":true', debug: '"connected":1' },
-  "trigger_runs.queued_notice_sent": { panel: '"queuedNoticeSent":true', debug: '"queued_notice_sent":1' },
+  "trigger_runs.queued_notice_sent": {
+    panel: '"queuedNoticeSent":true',
+    debug: '"queued_notice_sent":1',
+  },
   "prompt_partial_revisions.deleted": { panel: '"deleted":true', debug: '"deleted":1' },
   "meta.key": { debug: '"schema_version"' },
   "audit_log.id": {},
@@ -341,20 +660,29 @@ async function seedCanaries(ctx: TestContext): Promise<{
 }> {
   const now = ctx.now();
   ins(ctx, "accounts", {
-    id: C("accounts", "id"), username: C("accounts", "username"),
-    password_hash: C("accounts", "password_hash"), totp_secret_ciphertext: C("accounts", "totp_secret_ciphertext"),
-    totp_last_counter: N("accounts", "totp_last_counter"), failed_logins: N("accounts", "failed_logins"),
-    locked_until: N("accounts", "locked_until"), password_changed_at: N("accounts", "password_changed_at"),
+    id: C("accounts", "id"),
+    username: C("accounts", "username"),
+    password_hash: C("accounts", "password_hash"),
+    totp_secret_ciphertext: C("accounts", "totp_secret_ciphertext"),
+    totp_last_counter: N("accounts", "totp_last_counter"),
+    failed_logins: N("accounts", "failed_logins"),
+    locked_until: N("accounts", "locked_until"),
+    password_changed_at: N("accounts", "password_changed_at"),
     created_at: N("accounts", "created_at"),
   });
   const token = "formal-exposure-session-token-0123456789";
   const idHash = await sha256Hex(token);
   canaryStrings.set("sessions.id_hash", idHash);
   ins(ctx, "sessions", {
-    id_hash: idHash, account_id: C("accounts", "id"),
-    created_at: now - 5000, last_seen_at: now - 4000,
-    idle_expires_at: now + 3_600_000, expires_at: now + 86_400_000,
-    revoked_at: null, user_agent: C("sessions", "user_agent"), ip: C("sessions", "ip"),
+    id_hash: idHash,
+    account_id: C("accounts", "id"),
+    created_at: now - 5000,
+    last_seen_at: now - 4000,
+    idle_expires_at: now + 3_600_000,
+    expires_at: now + 86_400_000,
+    revoked_at: null,
+    user_agent: C("sessions", "user_agent"),
+    ip: C("sessions", "ip"),
   });
   // sessions time columns use now-based unique values (validity requires future expiries).
   canaryStrings.set("sessions.created_at", String(now - 5000));
@@ -362,26 +690,60 @@ async function seedCanaries(ctx: TestContext): Promise<{
   canaryStrings.set("sessions.idle_expires_at", String(now + 3_600_000));
   canaryStrings.set("sessions.expires_at", String(now + 86_400_000));
 
-  ins(ctx, "recovery_codes", { id: C("recovery_codes", "id"), account_id: C("accounts", "id"), code_hash: C("recovery_codes", "code_hash"), used_at: null });
-  ins(ctx, "mfa_challenges", { id_hash: C("mfa_challenges", "id_hash"), account_id: C("accounts", "id"), expires_at: N("mfa_challenges", "expires_at"), attempts: N("mfa_challenges", "attempts") });
+  ins(ctx, "recovery_codes", {
+    id: C("recovery_codes", "id"),
+    account_id: C("accounts", "id"),
+    code_hash: C("recovery_codes", "code_hash"),
+    used_at: null,
+  });
+  ins(ctx, "mfa_challenges", {
+    id_hash: C("mfa_challenges", "id_hash"),
+    account_id: C("accounts", "id"),
+    expires_at: N("mfa_challenges", "expires_at"),
+    attempts: N("mfa_challenges", "attempts"),
+  });
   ins(ctx, "api_keys", {
-    id: C("api_keys", "id"), account_id: C("accounts", "id"), name: C("api_keys", "name"),
-    prefix: C("api_keys", "prefix"), key_hash: C("api_keys", "key_hash"),
+    id: C("api_keys", "id"),
+    account_id: C("accounts", "id"),
+    name: C("api_keys", "name"),
+    prefix: C("api_keys", "prefix"),
+    key_hash: C("api_keys", "key_hash"),
     scopes: JSON.stringify([C("api_keys", "scopes"), "debug:read"]),
-    expires_at: N("api_keys", "expires_at"), last_used_at: N("api_keys", "last_used_at"),
-    last_used_ip: C("api_keys", "last_used_ip"), created_at: N("api_keys", "created_at"),
+    expires_at: N("api_keys", "expires_at"),
+    last_used_at: N("api_keys", "last_used_at"),
+    last_used_ip: C("api_keys", "last_used_ip"),
+    created_at: N("api_keys", "created_at"),
     revoked_at: N("api_keys", "revoked_at"),
   });
-  ins(ctx, "rate_limits", { key: C("rate_limits", "key"), window_start: N("rate_limits", "window_start"), count: N("rate_limits", "count") });
-  ins(ctx, "pending_setup", { id: C("pending_setup", "id"), password_hash: C("pending_setup", "password_hash"), totp_secret_ciphertext: C("pending_setup", "totp_secret_ciphertext"), expires_at: N("pending_setup", "expires_at"), created_at: N("pending_setup", "created_at") });
-  ins(ctx, "pending_totp", { account_id: C("pending_totp", "account_id"), secret_ciphertext: C("pending_totp", "secret_ciphertext"), expires_at: N("pending_totp", "expires_at"), created_at: N("pending_totp", "created_at") });
+  ins(ctx, "rate_limits", {
+    key: C("rate_limits", "key"),
+    window_start: N("rate_limits", "window_start"),
+    count: N("rate_limits", "count"),
+  });
+  ins(ctx, "pending_setup", {
+    id: C("pending_setup", "id"),
+    password_hash: C("pending_setup", "password_hash"),
+    totp_secret_ciphertext: C("pending_setup", "totp_secret_ciphertext"),
+    expires_at: N("pending_setup", "expires_at"),
+    created_at: N("pending_setup", "created_at"),
+  });
+  ins(ctx, "pending_totp", {
+    account_id: C("pending_totp", "account_id"),
+    secret_ciphertext: C("pending_totp", "secret_ciphertext"),
+    expires_at: N("pending_totp", "expires_at"),
+    created_at: N("pending_totp", "created_at"),
+  });
   ins(ctx, "agent_sessions", {
-    id: C("agent_sessions", "id"), project_id: C("agent_sessions", "project_id"),
-    continuation_key: C("agent_sessions", "continuation_key"), daemon_id: C("agent_sessions", "daemon_id"),
-    agent_id: C("agent_sessions", "agent_id"), workspace_id: C("agent_sessions", "workspace_id"),
+    id: C("agent_sessions", "id"),
+    project_id: C("agent_sessions", "project_id"),
+    continuation_key: C("agent_sessions", "continuation_key"),
+    daemon_id: C("agent_sessions", "daemon_id"),
+    agent_id: C("agent_sessions", "agent_id"),
+    workspace_id: C("agent_sessions", "workspace_id"),
     compatibility: C("agent_sessions", "compatibility"),
     capability_token_hash: C("agent_sessions", "capability_token_hash"),
-    created_at: N("agent_sessions", "created_at"), updated_at: N("agent_sessions", "updated_at"),
+    created_at: N("agent_sessions", "created_at"),
+    updated_at: N("agent_sessions", "updated_at"),
   });
   // Device authorization seeded for the panel lookup call in the sweep:
   // its user_code_hash is the real HMAC of the known code BCDF-GHJK so
@@ -412,112 +774,249 @@ async function seedCanaries(ctx: TestContext): Promise<{
   ins(ctx, "meta", { key: C("meta", "key"), value: "CANARY_meta_secretkeyvalue_x9f27" });
 
   ins(ctx, "receipts", {
-    id: C("receipts", "id"), delivery_id: C("receipts", "delivery_id"), signature_hash: C("receipts", "signature_hash"),
-    event_name: C("receipts", "event_name"), action: C("receipts", "action"),
-    installation_id: N("receipts", "installation_id"), repository_id: N("receipts", "repository_id"),
-    repository_full_name: C("receipts", "repository_full_name"), sender_login: C("receipts", "sender_login"),
-    payload: JSON.stringify({ note: C("receipts", "payload") }), status: "dropped",
-    drop_reason: C("receipts", "drop_reason"), received_at: N("receipts", "received_at"), processed_at: N("receipts", "processed_at"),
+    id: C("receipts", "id"),
+    delivery_id: C("receipts", "delivery_id"),
+    signature_hash: C("receipts", "signature_hash"),
+    event_name: C("receipts", "event_name"),
+    action: C("receipts", "action"),
+    installation_id: N("receipts", "installation_id"),
+    repository_id: N("receipts", "repository_id"),
+    repository_full_name: C("receipts", "repository_full_name"),
+    sender_login: C("receipts", "sender_login"),
+    payload: JSON.stringify({ note: C("receipts", "payload") }),
+    status: "dropped",
+    drop_reason: C("receipts", "drop_reason"),
+    received_at: N("receipts", "received_at"),
+    processed_at: N("receipts", "processed_at"),
   });
-  ins(ctx, "pending_work", { receipt_id: C("receipts", "id"), available_at: N("pending_work", "available_at"), attempts: N("pending_work", "attempts"), last_error: C("pending_work", "last_error") });
+  ins(ctx, "pending_work", {
+    receipt_id: C("receipts", "id"),
+    available_at: N("pending_work", "available_at"),
+    attempts: N("pending_work", "attempts"),
+    last_error: C("pending_work", "last_error"),
+  });
 
   const activeVersion = N("config_revisions", "version");
   const compiledResult = compileConfig(buildConfigYaml());
   const compiled = compiledResult.ok
-    ? JSON.stringify({ ...(compiledResult.config as unknown as Record<string, unknown>), repo: C("config_revisions", "compiled") })
+    ? JSON.stringify({
+        ...(compiledResult.config as unknown as Record<string, unknown>),
+        repo: C("config_revisions", "compiled"),
+      })
     : JSON.stringify({ repo: C("config_revisions", "compiled") });
-  ins(ctx, "projects", { id: C("projects", "id"), repo_full_name: C("projects", "repo_full_name"), active_version: activeVersion, created_at: N("projects", "created_at") });
-  ins(ctx, "config_revisions", {
-    project_id: C("projects", "id"), version: activeVersion, yaml: C("config_revisions", "yaml"),
-    compiled, author: C("config_revisions", "author"), note: C("config_revisions", "note"),
-    base_version: N("config_revisions", "base_version"), created_at: N("config_revisions", "created_at"),
+  ins(ctx, "projects", {
+    id: C("projects", "id"),
+    repo_full_name: C("projects", "repo_full_name"),
+    active_version: activeVersion,
+    created_at: N("projects", "created_at"),
   });
   ins(ctx, "config_revisions", {
-    project_id: C("projects", "id"), version: activeVersion + 1, yaml: `second ${C("config_revisions", "yaml")}`,
-    compiled, author: "second-author", note: "second", base_version: activeVersion, created_at: N("config_revisions", "created_at") + 1,
+    project_id: C("projects", "id"),
+    version: activeVersion,
+    yaml: C("config_revisions", "yaml"),
+    compiled,
+    author: C("config_revisions", "author"),
+    note: C("config_revisions", "note"),
+    base_version: N("config_revisions", "base_version"),
+    created_at: N("config_revisions", "created_at"),
+  });
+  ins(ctx, "config_revisions", {
+    project_id: C("projects", "id"),
+    version: activeVersion + 1,
+    yaml: `second ${C("config_revisions", "yaml")}`,
+    compiled,
+    author: "second-author",
+    note: "second",
+    base_version: activeVersion,
+    created_at: N("config_revisions", "created_at") + 1,
   });
 
   ins(ctx, "trigger_runs", {
-    id: C("trigger_runs", "id"), receipt_id: C("receipts", "id"), project_id: C("projects", "id"),
-    config_version: N("trigger_runs", "config_version"), trigger_name: C("trigger_runs", "trigger_name"),
-    status: "running", review_key: C("trigger_runs", "review_key"), repo_full_name: C("trigger_runs", "repo_full_name"),
-    installation_id: N("trigger_runs", "installation_id"), item_number: N("trigger_runs", "item_number"),
-    comment_id: N("trigger_runs", "comment_id"), inputs: JSON.stringify({ x: C("trigger_runs", "inputs") }),
-    prompt: C("trigger_runs", "prompt"), context: JSON.stringify({ x: C("trigger_runs", "context") }),
-    error: C("trigger_runs", "error"), queued_notice_sent: 1,
-    startup_deadline_at: N("trigger_runs", "startup_deadline_at"), deadline_at: N("trigger_runs", "deadline_at"),
-    created_at: N("trigger_runs", "created_at"), updated_at: N("trigger_runs", "updated_at"),
-    comment_kind: C("trigger_runs", "comment_kind"), reaction_id: N("trigger_runs", "reaction_id"),
+    id: C("trigger_runs", "id"),
+    receipt_id: C("receipts", "id"),
+    project_id: C("projects", "id"),
+    config_version: N("trigger_runs", "config_version"),
+    trigger_name: C("trigger_runs", "trigger_name"),
+    status: "running",
+    review_key: C("trigger_runs", "review_key"),
+    repo_full_name: C("trigger_runs", "repo_full_name"),
+    installation_id: N("trigger_runs", "installation_id"),
+    item_number: N("trigger_runs", "item_number"),
+    comment_id: N("trigger_runs", "comment_id"),
+    inputs: JSON.stringify({ x: C("trigger_runs", "inputs") }),
+    prompt: C("trigger_runs", "prompt"),
+    context: JSON.stringify({ x: C("trigger_runs", "context") }),
+    error: C("trigger_runs", "error"),
+    queued_notice_sent: 1,
+    startup_deadline_at: N("trigger_runs", "startup_deadline_at"),
+    deadline_at: N("trigger_runs", "deadline_at"),
+    created_at: N("trigger_runs", "created_at"),
+    updated_at: N("trigger_runs", "updated_at"),
+    comment_kind: C("trigger_runs", "comment_kind"),
+    reaction_id: N("trigger_runs", "reaction_id"),
     reaction_content: C("trigger_runs", "reaction_content"),
     reaction_attempts: N("trigger_runs", "reaction_attempts"),
     reaction_retry_at: N("trigger_runs", "reaction_retry_at"),
   });
   ins(ctx, "routing_decisions", {
-    run_id: C("trigger_runs", "id"), source: "ai", environment: C("routing_decisions", "environment"),
-    daemon_slug: C("daemons", "slug"), confidence: N("routing_decisions", "confidence") + 0.5,
-    reason: C("routing_decisions", "reason"), model: C("routing_decisions", "model"), created_at: N("routing_decisions", "created_at"),
+    run_id: C("trigger_runs", "id"),
+    source: "ai",
+    environment: C("routing_decisions", "environment"),
+    daemon_slug: C("daemons", "slug"),
+    confidence: N("routing_decisions", "confidence") + 0.5,
+    reason: C("routing_decisions", "reason"),
+    model: C("routing_decisions", "model"),
+    created_at: N("routing_decisions", "created_at"),
   });
-  canaryStrings.set("routing_decisions.confidence", String(canaryStrings.get("routing_decisions.confidence")) );
+  canaryStrings.set(
+    "routing_decisions.confidence",
+    String(canaryStrings.get("routing_decisions.confidence")),
+  );
 
   ins(ctx, "step_runs", {
-    id: C("step_runs", "id"), run_id: C("trigger_runs", "id"), ordinal: N("step_runs", "ordinal"),
-    step_id: C("step_runs", "step_id"), execution_id: C("executions", "id"), status: C("step_runs", "status"),
-    created_at: N("step_runs", "created_at"), updated_at: N("step_runs", "updated_at"),
+    id: C("step_runs", "id"),
+    run_id: C("trigger_runs", "id"),
+    ordinal: N("step_runs", "ordinal"),
+    step_id: C("step_runs", "step_id"),
+    execution_id: C("executions", "id"),
+    status: C("step_runs", "status"),
+    created_at: N("step_runs", "created_at"),
+    updated_at: N("step_runs", "updated_at"),
   });
-  ins(ctx, "wakeups", { run_id: C("trigger_runs", "id"), available_at: N("wakeups", "available_at"), waiting_for_daemon_id: C("daemons", "id") });
+  ins(ctx, "wakeups", {
+    run_id: C("trigger_runs", "id"),
+    available_at: N("wakeups", "available_at"),
+    waiting_for_daemon_id: C("daemons", "id"),
+  });
 
   const launchEnvCanary = "CANARY_executions_launch_intent_env_x9f27";
   ins(ctx, "executions", {
-    id: C("executions", "id"), run_id: C("trigger_runs", "id"), step_run_id: C("step_runs", "id"),
-    daemon_id: C("daemons", "id"), status: "running", agent_id: C("executions", "agent_id"),
+    id: C("executions", "id"),
+    run_id: C("trigger_runs", "id"),
+    step_run_id: C("step_runs", "id"),
+    daemon_id: C("daemons", "id"),
+    status: "running",
+    agent_id: C("executions", "agent_id"),
     workspace_id: C("executions", "workspace_id"),
     agent_session_id: C("executions", "agent_session_id"),
-    launch_intent: JSON.stringify({ agent: C("executions", "launch_intent"), env: { TOKEN: launchEnvCanary } }),
+    launch_intent: JSON.stringify({
+      agent: C("executions", "launch_intent"),
+      env: { TOKEN: launchEnvCanary },
+    }),
     completion_token_hash: C("executions", "completion_token_hash"),
-    startup_deadline_at: N("executions", "startup_deadline_at"), idle_deadline_at: N("executions", "idle_deadline_at"),
-    hard_deadline_at: N("executions", "hard_deadline_at"), summary: C("executions", "summary"),
-    error: C("executions", "error"), created_at: N("executions", "created_at"), updated_at: N("executions", "updated_at"),
+    startup_deadline_at: N("executions", "startup_deadline_at"),
+    idle_deadline_at: N("executions", "idle_deadline_at"),
+    hard_deadline_at: N("executions", "hard_deadline_at"),
+    summary: C("executions", "summary"),
+    error: C("executions", "error"),
+    created_at: N("executions", "created_at"),
+    updated_at: N("executions", "updated_at"),
     prompt_partials: JSON.stringify([
       { path: "partials/seeded.md", contentHash: C("executions", "prompt_partials"), version: 3 },
     ]),
   });
   ins(ctx, "pending_rpcs", {
-    request_id: C("pending_rpcs", "request_id"), daemon_id: C("daemons", "id"),
-    generation: N("pending_rpcs", "generation"), kind: C("pending_rpcs", "kind"),
-    execution_id: C("executions", "id"), payload: C("pending_rpcs", "payload"), status: "answered",
-    response: C("pending_rpcs", "response"), deadline_at: N("pending_rpcs", "deadline_at"), created_at: N("pending_rpcs", "created_at"),
+    request_id: C("pending_rpcs", "request_id"),
+    daemon_id: C("daemons", "id"),
+    generation: N("pending_rpcs", "generation"),
+    kind: C("pending_rpcs", "kind"),
+    execution_id: C("executions", "id"),
+    payload: C("pending_rpcs", "payload"),
+    status: "answered",
+    response: C("pending_rpcs", "response"),
+    deadline_at: N("pending_rpcs", "deadline_at"),
+    created_at: N("pending_rpcs", "created_at"),
   });
   ins(ctx, "daemons", {
-    id: C("daemons", "id"), slug: C("daemons", "slug"), machine_id: C("daemons", "machine_id"),
-    name: C("daemons", "name"), hostname: C("daemons", "hostname"), platform: C("daemons", "platform"),
-    version: C("daemons", "version"), permissions: JSON.stringify([C("daemons", "permissions")]),
-    credential_verifier: C("daemons", "credential_verifier"), status: "active",
-    generation: N("daemons", "generation"), max_concurrent: N("daemons", "max_concurrent"),
-    connected: 1, last_seen_at: N("daemons", "last_seen_at"), created_at: N("daemons", "created_at"),
+    id: C("daemons", "id"),
+    slug: C("daemons", "slug"),
+    machine_id: C("daemons", "machine_id"),
+    name: C("daemons", "name"),
+    hostname: C("daemons", "hostname"),
+    platform: C("daemons", "platform"),
+    version: C("daemons", "version"),
+    permissions: JSON.stringify([C("daemons", "permissions")]),
+    credential_verifier: C("daemons", "credential_verifier"),
+    status: "active",
+    generation: N("daemons", "generation"),
+    max_concurrent: N("daemons", "max_concurrent"),
+    connected: 1,
+    last_seen_at: N("daemons", "last_seen_at"),
+    created_at: N("daemons", "created_at"),
     idempotency_key: C("daemons", "idempotency_key"),
   });
-  ins(ctx, "enrollment_tokens", { id: C("enrollment_tokens", "id"), verifier: C("enrollment_tokens", "verifier"), expires_at: N("enrollment_tokens", "expires_at"), created_at: N("enrollment_tokens", "created_at"), permissions: JSON.stringify([C("enrollment_tokens", "permissions")]) });
-  ins(ctx, "pairing_keys", { id: C("pairing_keys", "id"), verifier: C("pairing_keys", "verifier"), permissions: JSON.stringify([C("pairing_keys", "permissions")]), expires_at: N("pairing_keys", "expires_at"), created_at: N("pairing_keys", "created_at") });
-  ins(ctx, "github_installations", { installation_id: N("github_installations", "installation_id"), account_login: C("github_installations", "account_login"), suspended: 1, updated_at: N("github_installations", "updated_at"), permissions: C("github_installations", "permissions") });
-  ins(ctx, "github_repositories", { installation_id: N("github_installations", "installation_id"), repository_id: N("github_repositories", "repository_id"), full_name: C("github_repositories", "full_name"), enabled: 1 });
-  ins(ctx, "token_leases", { execution_id: C("executions", "id"), installation_id: N("token_leases", "installation_id"), token_ciphertext: C("token_leases", "token_ciphertext"), expires_at: N("token_leases", "expires_at"), revoking: N("token_leases", "revoking"), attempts: N("token_leases", "attempts"), next_attempt_at: N("token_leases", "next_attempt_at") });
-  ins(ctx, "installation_token_cache", { installation_id: N("installation_token_cache", "installation_id"), token_ciphertext: C("installation_token_cache", "token_ciphertext"), expires_at: N("installation_token_cache", "expires_at") });
-  ins(ctx, "delivery_checks", { delivery_guid: C("delivery_checks", "delivery_guid"), checked_at: N("delivery_checks", "checked_at") });
-  ins(ctx, "audit_log", { at: N("audit_log", "at"), actor: C("audit_log", "actor"), action: C("audit_log", "action"), target: C("audit_log", "target"), detail: JSON.stringify({ x: C("audit_log", "detail") }) });
+  ins(ctx, "enrollment_tokens", {
+    id: C("enrollment_tokens", "id"),
+    verifier: C("enrollment_tokens", "verifier"),
+    expires_at: N("enrollment_tokens", "expires_at"),
+    created_at: N("enrollment_tokens", "created_at"),
+    permissions: JSON.stringify([C("enrollment_tokens", "permissions")]),
+  });
+  ins(ctx, "pairing_keys", {
+    id: C("pairing_keys", "id"),
+    verifier: C("pairing_keys", "verifier"),
+    permissions: JSON.stringify([C("pairing_keys", "permissions")]),
+    expires_at: N("pairing_keys", "expires_at"),
+    created_at: N("pairing_keys", "created_at"),
+  });
+  ins(ctx, "github_installations", {
+    installation_id: N("github_installations", "installation_id"),
+    account_login: C("github_installations", "account_login"),
+    suspended: 1,
+    updated_at: N("github_installations", "updated_at"),
+    permissions: C("github_installations", "permissions"),
+  });
+  ins(ctx, "github_repositories", {
+    installation_id: N("github_installations", "installation_id"),
+    repository_id: N("github_repositories", "repository_id"),
+    full_name: C("github_repositories", "full_name"),
+    enabled: 1,
+  });
+  ins(ctx, "token_leases", {
+    execution_id: C("executions", "id"),
+    installation_id: N("token_leases", "installation_id"),
+    token_ciphertext: C("token_leases", "token_ciphertext"),
+    expires_at: N("token_leases", "expires_at"),
+    revoking: N("token_leases", "revoking"),
+    attempts: N("token_leases", "attempts"),
+    next_attempt_at: N("token_leases", "next_attempt_at"),
+  });
+  ins(ctx, "installation_token_cache", {
+    installation_id: N("installation_token_cache", "installation_id"),
+    token_ciphertext: C("installation_token_cache", "token_ciphertext"),
+    expires_at: N("installation_token_cache", "expires_at"),
+  });
+  ins(ctx, "delivery_checks", {
+    delivery_guid: C("delivery_checks", "delivery_guid"),
+    checked_at: N("delivery_checks", "checked_at"),
+  });
+  ins(ctx, "audit_log", {
+    at: N("audit_log", "at"),
+    actor: C("audit_log", "actor"),
+    action: C("audit_log", "action"),
+    target: C("audit_log", "target"),
+    detail: JSON.stringify({ x: C("audit_log", "detail") }),
+  });
 
   // Prompt-partial canaries: the path canary is a single valid relative
   // segment so the panel detail endpoint (`/panel/api/partials/<path>`)
   // resolves it in the sweep below.
   ins(ctx, "prompt_partials", {
-    path: C("prompt_partials", "path"), content: C("prompt_partials", "content"),
-    content_hash: C("prompt_partials", "content_hash"), version: N("prompt_partials", "version"),
-    updated_at: N("prompt_partials", "updated_at"), updated_by: C("prompt_partials", "updated_by"),
+    path: C("prompt_partials", "path"),
+    content: C("prompt_partials", "content"),
+    content_hash: C("prompt_partials", "content_hash"),
+    version: N("prompt_partials", "version"),
+    updated_at: N("prompt_partials", "updated_at"),
+    updated_by: C("prompt_partials", "updated_by"),
   });
   canaryStrings.set("prompt_partial_revisions.deleted", "1");
   ins(ctx, "prompt_partial_revisions", {
-    path: C("prompt_partial_revisions", "path"), version: N("prompt_partial_revisions", "version"),
-    content: C("prompt_partial_revisions", "content"), content_hash: C("prompt_partial_revisions", "content_hash"),
-    created_at: N("prompt_partial_revisions", "created_at"), created_by: C("prompt_partial_revisions", "created_by"),
+    path: C("prompt_partial_revisions", "path"),
+    version: N("prompt_partial_revisions", "version"),
+    content: C("prompt_partial_revisions", "content"),
+    content_hash: C("prompt_partial_revisions", "content_hash"),
+    created_at: N("prompt_partial_revisions", "created_at"),
+    created_by: C("prompt_partial_revisions", "created_by"),
     deleted: 1,
   });
 
@@ -536,7 +1035,13 @@ async function seedCanaries(ctx: TestContext): Promise<{
 describe("L4 data exposure: behavioural sweep", () => {
   it("seeded canaries appear in panel API / debug export / logs iff classified", async () => {
     const ctx = makeTestContext();
-    const deps: PanelDeps = { ctx, services: makeStubServices(ctx), env: {}, setupToken: "", passwordIterations: 1000 };
+    const deps: PanelDeps = {
+      ctx,
+      services: makeStubServices(ctx),
+      env: {},
+      setupToken: "",
+      passwordIterations: 1000,
+    };
     const call = (path: string, cookie: string): Promise<Response> =>
       handlePanelApi(
         new Request(`${ctx.publicUrl}${path}`, { method: "GET", headers: { cookie } }),
@@ -617,8 +1122,12 @@ describe("L4 data exposure: behavioural sweep", () => {
       expect(body, `accounts.username leaked into debug:${table}`).not.toContain(usernameCanary);
     }
     // meta rows under non-allowlisted keys must never export.
-    expect(debugText, "meta secret-key value leaked into debug").not.toContain("CANARY_meta_secretkeyvalue_x9f27");
-    expect(panelText, "meta secret-key value leaked into panel API").not.toContain("CANARY_meta_secretkeyvalue_x9f27");
+    expect(debugText, "meta secret-key value leaked into debug").not.toContain(
+      "CANARY_meta_secretkeyvalue_x9f27",
+    );
+    expect(panelText, "meta secret-key value leaked into panel API").not.toContain(
+      "CANARY_meta_secretkeyvalue_x9f27",
+    );
     const logsText = JSON.stringify(ctx.fakes.logs);
 
     // launch_intent.env sanitization (column exported, env values stripped).
@@ -646,7 +1155,8 @@ describe("L4 data exposure: behavioural sweep", () => {
             if (panelText.includes(canary)) problems.push(`${key}: canary leaked into panel API`);
           }
           if (!inDebug && token?.debug === undefined && key !== "accounts.username") {
-            if (debugText.includes(canary)) problems.push(`${key}: canary leaked into debug export`);
+            if (debugText.includes(canary))
+              problems.push(`${key}: canary leaked into debug export`);
           }
           if (logsText.includes(canary)) problems.push(`${key}: canary leaked into ctx.log`);
         }
@@ -655,18 +1165,25 @@ describe("L4 data exposure: behavioural sweep", () => {
         if (inApi && !SKIP_PRESENCE.has(key)) {
           const needle = token?.panel ?? canary;
           if (needle !== null && needle !== undefined && !panelText.includes(needle)) {
-            problems.push(`${key}: classified api=true but canary/token ${JSON.stringify(needle)} absent from panel responses`);
+            problems.push(
+              `${key}: classified api=true but canary/token ${JSON.stringify(needle)} absent from panel responses`,
+            );
           }
         }
         if (inDebug && !SKIP_PRESENCE.has(key)) {
           const needle = token?.debug ?? canary;
           if (needle !== null && needle !== undefined && !debugText.includes(needle)) {
-            problems.push(`${key}: classified debug=true but canary/token ${JSON.stringify(needle)} absent from debug export`);
+            problems.push(
+              `${key}: classified debug=true but canary/token ${JSON.stringify(needle)} absent from debug export`,
+            );
           }
         }
       }
     }
-    if (problems.length > 0) console.log(`[L4 exposure] ${problems.length} problems:\n${problems.slice(0, 60).join("\n")}`);
+    if (problems.length > 0)
+      console.log(
+        `[L4 exposure] ${problems.length} problems:\n${problems.slice(0, 60).join("\n")}`,
+      );
     expect(problems).toEqual([]);
   }, 120_000);
 });

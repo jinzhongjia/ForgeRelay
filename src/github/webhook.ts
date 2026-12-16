@@ -53,7 +53,7 @@ export async function verifySignature(
   payload: string | Uint8Array,
   signature: string,
 ): Promise<boolean> {
-  const expected = "sha256=" + (await hmacSha256Hex(secret, payload));
+  const expected = `sha256=${await hmacSha256Hex(secret, payload)}`;
   return timingSafeEqual(expected, signature);
 }
 
