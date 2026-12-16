@@ -48,7 +48,7 @@ export const ARCHIVE_RETRY_DELAY_MS = 30_000;
 
 export type ArchiveState = "pending" | "sent" | "done" | "failed" | "skipped";
 
-const RUN_TERMINAL_SQL = "('succeeded', 'failed', 'timed_out', 'rejected')";
+const RUN_TERMINAL_SQL = "('succeeded', 'failed', 'timed_out', 'rejected', 'cancelled')";
 
 export interface ArchivePlanInput {
   id: string;

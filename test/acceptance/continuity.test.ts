@@ -209,7 +209,7 @@ describe("conversation continuity", () => {
     expect(h.runs().map((run) => run.status)).toEqual(["succeeded", "succeeded"]);
   });
 
-  it("steers an active agent without minting a new token, keeps the lease until the last turn finishes, then starts a fresh agent", async () => {
+  it("steers an active agent by superseding the older execution, keeps the lease until the last turn finishes, then starts a fresh agent", async () => {
     const h = await createHarness({
       connect: ["linux"],
       includeReview: false,
@@ -221,9 +221,11 @@ describe("conversation continuity", () => {
     const session = sessionInfoFromCreateFrame(h, "linux");
     await h.replyCreateAgent("linux", first.id, "agent-1");
     await h.replyPrompt("linux", first.id);
+    expect(h.executionForRun(first.run_id).status).toBe("running");
 
     // Second comment arrives while the first agent is still active: steer,
-    // no new create_agent, no new scoped token/lease.
+    // no new create_agent, no new scoped token/lease, and the older live
+    // execution/run is cancelled (not failed, no failure comment or 👎).
     await deliver(h, "d-2", "@forge follow-up while running");
     await h.tick();
     expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
@@ -234,6 +236,25 @@ describe("conversation continuity", () => {
     const second = h.executions()[1]!;
     expect(second.agent_id).toBe("agent-1");
     expect(second.id).not.toBe(first.id);
+    expect(h.runs()[0]).toMatchObject({
+      status: "cancelled",
+      error: "superseded_by_newer_message",
+    });
+    expect(h.executionForRun(first.run_id)).toMatchObject({
+      status: "cancelled",
+      error: "superseded_by_newer_message",
+    });
+    expect(
+      h.ctx.sql.one<{ status: string }>(
+        "SELECT status FROM step_runs WHERE id = ?",
+        first.step_run_id,
+      )?.status,
+    ).toBe("cancelled");
+    expect(h.commentBodies().filter((body) => body.includes("Execution failed"))).toEqual([]);
+    expect(h.githubCalls("addReaction").filter((args) => args[3] === "-1")).toEqual([]);
+    expect(h.githubCalls("deleteReaction")).toEqual([
+      [INSTALLATION_ID, REPO, { kind: "comment", id: 99 }, 1000],
+    ]);
     const firstRow = h.ctx.sql.one<{ hard_deadline_at: number }>(
       "SELECT hard_deadline_at FROM executions WHERE id = ?",
       first.id,
@@ -247,13 +268,14 @@ describe("conversation continuity", () => {
     await answerWatch(h, "linux", second.id, "agent-1");
     await h.replyPrompt("linux", second.id);
 
-    // Finish the first turn: the shared token stays valid while turn 2 runs.
+    // The superseded turn is terminal: its executionId cannot finish.
     expect(
       await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
         status: "succeeded",
         summary: "first done",
       }),
-    ).toEqual({ text: "Execution finished" });
+    ).toMatchObject({ isError: true, text: "Execution is not live in this agent session" });
+    // The shared token stays valid while turn 2 runs.
     expect(
       h.ctx.sql.one<{ revoking: number }>("SELECT revoking FROM token_leases LIMIT 1"),
     ).toEqual({ revoking: 0 });
@@ -264,6 +286,7 @@ describe("conversation continuity", () => {
         summary: "second done",
       }),
     ).toEqual({ text: "Execution finished" });
+    expect(h.runs()[1]?.status).toBe("succeeded");
     expect(
       h.ctx.sql.one<{ revoking: number }>("SELECT revoking FROM token_leases LIMIT 1"),
     ).toEqual({ revoking: 1 });
@@ -295,6 +318,59 @@ describe("conversation continuity", () => {
     );
     expect(oldToken.status).toBe(401);
     expect(third.id).not.toBe(first.id);
+  });
+
+  it("supersedes earlier waiters when steering arrives while the agent is still being created", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixContinuation: { mode: "conversation" },
+    });
+    await deliver(h, "d-1", "@forge first while creating");
+    await h.tick();
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+    expect(first.status).toBe("spawning");
+
+    // Second comment arrives before create_agent is answered: it waits for
+    // the same session agent instead of issuing a second create.
+    await deliver(h, "d-2", "@forge second while creating");
+    await h.tick();
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
+    const second = h.executions()[1]!;
+    expect(second.id).not.toBe(first.id);
+    expect(h.executionForRun(second.run_id).agent_id).toBeNull();
+
+    // The agent is created for the first execution; the newest waiter wins,
+    // the older execution/run is cancelled without a failure comment.
+    await h.replyCreateAgent("linux", first.id, "agent-late");
+    expect(h.executionForRun(first.run_id)).toMatchObject({
+      status: "cancelled",
+      error: "superseded_by_newer_message",
+    });
+    expect(h.runs()[0]).toMatchObject({
+      status: "cancelled",
+      error: "superseded_by_newer_message",
+    });
+    expect(h.executionForRun(second.run_id).agent_id).toBe("agent-late");
+    expect(h.runs()[1]?.status).toBe("running");
+    expect(h.githubCalls("addReaction").filter((args) => args[3] === "-1")).toEqual([]);
+    expect(h.commentBodies().filter((body) => body.includes("Execution failed"))).toEqual([]);
+
+    await answerWatch(h, "linux", second.id, "agent-late");
+    await h.replyPrompt("linux", second.id);
+    const prompts = h
+      .framesOfType("linux", "send_agent_message_request")
+      .map((frame) => String(frame["text"]));
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(`Hub execution: ${second.id}`);
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, second.id, "finish_execution", {
+        status: "succeeded",
+        summary: "second done",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(h.runs()[1]?.status).toBe("succeeded");
   });
 
   it("restores an archived continued workspace before delivering the next turn", async () => {

@@ -176,7 +176,8 @@ export function cancelQueuedRun(
     run.status === "succeeded" ||
     run.status === "failed" ||
     run.status === "timed_out" ||
-    run.status === "rejected"
+    run.status === "rejected" ||
+    run.status === "cancelled"
   ) {
     return false;
   }

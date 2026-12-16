@@ -28,6 +28,8 @@ describe("StatusPill mapping", () => {
     expect(statusLabelFor("timed_out")).toBe("已超时");
     expect(statusToneFor("timed_out")).toBe("danger");
     expect(statusLabelFor("rejected")).toBe("已拒绝");
+    expect(statusLabelFor("cancelled")).toBe("已取消");
+    expect(statusToneFor("cancelled")).toBe("neutral");
     expect(statusLabelFor("queued")).toBe("排队中");
     expect(statusToneFor("queued")).toBe("warning");
     expect(statusLabelFor("running")).toBe("运行中");

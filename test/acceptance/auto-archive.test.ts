@@ -266,7 +266,7 @@ describe("workspace auto-archive (issue #3)", () => {
     expect(archiveRequests(h)).toHaveLength(1);
   });
 
-  it("waits for the last active turn of a continuation session and then archives once", async () => {
+  it("supersedes the older live turn of a continuation session and archives once when the newest finishes", async () => {
     const h = await createHarness({
       connect: ["linux"],
       yaml: configWithAutoArchive({ continuation: { mode: "conversation" } }),
@@ -276,20 +276,24 @@ describe("workspace auto-archive (issue #3)", () => {
     await h.replyCreateAgent("linux", first.id, "agent-shared");
     await h.replyPrompt("linux", first.id);
 
-    // Second turn arrives while the first is still active: steers the same agent.
+    // Second turn arrives while the first is still active: steers the same
+    // agent and cancels the superseded first turn (no archive planned for it).
     await deliver(h, "d-2", "@forge follow-up");
     expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
     const second = h.executions()[1]!;
     expect(second.agent_id).toBe("agent-shared");
+    expect(h.runs()[0]?.status).toBe("cancelled");
+    expect(h.executionForRun(first.run_id)).toMatchObject({
+      status: "cancelled",
+      error: "superseded_by_newer_message",
+    });
     await answerWatch(h, second.id, "agent-shared");
     await h.replyPrompt("linux", second.id);
 
-    // First turn finishes while the second is still active: no archive yet.
-    await finishStartedExecution(h, first.id, "succeeded", "first done");
     await h.sendAgentUpdate("linux", "agent-shared", "idle");
     await h.tick();
     expect(archiveRequests(h)).toHaveLength(0);
-    expect(executionArchiveState(h, first.id)).toBe("pending");
+    expect(executionArchiveState(h, first.id)).toBeNull();
 
     // Last active turn finishes: one archive request for the shared workspace.
     await finishStartedExecution(h, second.id, "succeeded", "second done");

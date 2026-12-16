@@ -8,14 +8,15 @@ import {
 } from "../executions/completion";
 import {
   getAgentSessionById,
-  sessionActiveExecutionIds,
   updateAgentSessionAgent,
 } from "../executions/sessions";
 import {
+  clearSupersededRunReactions,
   failExecution,
   getExecution,
   handleAgentSnapshot,
   isTerminalExecutionStatus,
+  supersedeLiveExecutionsInTransaction,
   type ExecutionRecord,
 } from "../executions/lifecycle";
 import {
@@ -998,22 +999,43 @@ export async function resolveRpc(
         execution.agentSessionId,
         execution.id,
       );
-    }
-    if (!isTerminalExecutionStatus(execution.status)) {
+      // Steering while the agent was still being created: only the newest
+      // waiting execution owns the agent; cancel the earlier waiters so
+      // they do not hang until idle timeout.
+      const liveRows = ctx.sql.all<{ id: string }>(
+        "SELECT id FROM executions WHERE agent_session_id = ? AND status IN ('pending', 'spawning', 'running') " +
+          "ORDER BY created_at ASC, id ASC",
+        execution.agentSessionId,
+      );
+      if (liveRows.length > 1) {
+        const keep = liveRows[liveRows.length - 1]!.id;
+        const superseded = supersedeLiveExecutionsInTransaction(
+          ctx,
+          liveRows.filter((row) => row.id !== keep).map((row) => row.id),
+        );
+        await clearSupersededRunReactions(ctx, superseded);
+      }
+      const remainingLive = ctx.sql.all<{ id: string }>(
+        "SELECT id FROM executions WHERE agent_session_id = ? AND status IN ('pending', 'spawning', 'running') " +
+          "ORDER BY created_at ASC, id ASC",
+        execution.agentSessionId,
+      );
+      if (remainingLive.length > 0) {
+        const titleExecution = getExecution(ctx, remainingLive[0]!.id) ?? execution;
+        // F18: workspace title right after creation (failure ignored).
+        sendWorkspaceTitle(ctx, titleExecution);
+        // F4: watch/subscribe BEFORE the prompt; the prompt is sent only
+        // after the subscription RPCs are answered (completeWatchFetch).
+        for (const row of remainingLive) {
+          await continueWatch(ctx, row.id);
+        }
+      }
+    } else if (!isTerminalExecutionStatus(execution.status)) {
       // F18: workspace title right after creation (failure ignored).
       sendWorkspaceTitle(ctx, execution);
       // F4: watch/subscribe BEFORE the prompt; the prompt is sent only
       // after the subscription RPCs are answered (completeWatchFetch).
-      if (execution.agentSessionId !== null) {
-        for (const executionId of [
-          execution.id,
-          ...sessionActiveExecutionIds(ctx, execution.agentSessionId, execution.id),
-        ]) {
-          await continueWatch(ctx, executionId);
-        }
-      } else {
-        await continueWatch(ctx, execution.id);
-      }
+      await continueWatch(ctx, execution.id);
     }
     return true;
   }

@@ -13,7 +13,7 @@ const DELIVERY_CHECK_RETENTION_MS = 3 * DAY_MS;
 const RPC_RETENTION_MS = 7 * DAY_MS;
 const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
 
-const FINISHED_STATUSES = "('succeeded', 'failed', 'timed_out', 'rejected')";
+const FINISHED_STATUSES = "('succeeded', 'failed', 'timed_out', 'rejected', 'cancelled')";
 
 export async function runRetention(ctx: HubContext): Promise<void> {
   const now = ctx.now();
