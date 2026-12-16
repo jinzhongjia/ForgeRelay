@@ -256,7 +256,7 @@ describe("reaction lifecycle on run terminal states", () => {
     expect(execution?.error).toBe("step_hard_timeout");
   });
 
-  it("reaction API errors are swallowed and never change the run outcome", async () => {
+  it("reaction API errors never change the run outcome and stay retryable", async () => {
     const ctx = makeTestContext();
     const runId = seedRun(ctx);
     const executionId = seedExecution(ctx, runId);
@@ -269,25 +269,30 @@ describe("reaction lifecycle on run terminal states", () => {
 
     await succeedExecution(ctx, executionId, "still succeeded");
 
+    // Unlike the pre-#21 claim-first behaviour, +1 is not recorded before the
+    // GitHub API succeeds; the accepted-run 👀 remains while retry is pending.
     expect(reactionState(ctx, runId)).toEqual({
       status: "succeeded",
-      reaction_id: null,
-      reaction_content: "+1",
+      reaction_id: 900,
+      reaction_content: "eyes",
     });
+    expect(
+      ctx.sql.one<{ status: string; attempts: number }>(
+        "SELECT status, attempts FROM pending_notifications WHERE run_id = ? AND type = 'terminal_reaction'",
+        runId,
+      ),
+    ).toEqual({ status: "pending", attempts: 1 });
     const execution = ctx.sql.one<{ status: string }>(
       "SELECT status FROM executions WHERE id = ?",
       executionId,
     );
     expect(execution?.status).toBe("succeeded");
-    // Completion comment unaffected by the reaction failures.
+    // Completion comment unaffected by the reaction failure.
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(commentBodies(ctx)[0]).toContain("still succeeded");
     expect(
-      ctx.fakes.logs.some((entry) => entry.event === "reply_delete_reaction_failed"),
+      ctx.fakes.logs.some((entry) => entry.event === "notification_retry_scheduled"),
     ).toBe(true);
-    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_failed")).toBe(
-      true,
-    );
   });
 
   it("finish_execution supersedes other live turns in the same session without failure comments or 👎", async () => {
@@ -320,6 +325,7 @@ describe("reaction lifecycle on run terminal states", () => {
     expect(
       ctx.sql.one("SELECT status FROM step_runs WHERE id = 'step-2'"),
     ).toEqual({ status: "cancelled" });
+    expect(ctx.sql.one("SELECT id FROM pending_notifications WHERE run_id = ?", run2)).toBeUndefined();
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(commentBodies(ctx)[0]).toContain("first done");
     expect(githubCalls(ctx, "deleteReaction")).toEqual(

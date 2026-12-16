@@ -1,5 +1,5 @@
 import type { HubContext, HubSecrets, SocketTransport } from "../src/hub/context";
-import type { GitHubClient } from "../src/github/types";
+import type { GitHubClient, IssueCommentSummary } from "../src/github/types";
 import type { ClassifyInput, ClassifyResult, DeviceClassifier } from "../src/ai/types";
 import type { Dispatcher, DispatchOutcome } from "../src/daemons/types";
 import type { Sql } from "../src/db/sql";
@@ -42,6 +42,8 @@ export interface RecordedCall {
 
 export interface GitHubFakeResults {
   createComment: { id: number; url: string };
+  issueComments: IssueCommentSummary[];
+  appBotLogin: string;
   listPullRequestFiles: string[];
   mintScopedToken: { token: string; expiresAt: number };
   listInstallations: Array<{
@@ -142,6 +144,8 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
   };
   const results: GitHubFakeResults = {
     createComment: { id: 1, url: "https://github.test/comments/1" },
+    issueComments: [],
+    appBotLogin: "forge-relay[bot]",
     listPullRequestFiles: [],
     mintScopedToken: { token: "test-installation-token", expiresAt: now() + 3_600_000 },
     listInstallations: [],
@@ -164,7 +168,21 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     },
     async createComment(installationId, repo, issueNumber, body) {
       record("createComment", [installationId, repo, issueNumber, body]);
+      results.issueComments.push({
+        id: results.createComment.id,
+        body: String(body),
+        authorLogin: results.appBotLogin,
+        authorType: "Bot",
+      });
       return results.createComment;
+    },
+    async listIssueComments(installationId, repo, issueNumber, max = Number.POSITIVE_INFINITY) {
+      record("listIssueComments", [installationId, repo, issueNumber, max]);
+      return results.issueComments.slice(0, max);
+    },
+    async getAppBotLogin() {
+      record("getAppBotLogin", []);
+      return results.appBotLogin;
     },
     async listPullRequestFiles(installationId, repo, prNumber, max) {
       record("listPullRequestFiles", [installationId, repo, prNumber, max]);

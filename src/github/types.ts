@@ -15,10 +15,18 @@ export type ReactionTarget =
   | { kind: "comment"; id: number }
   | { kind: "review_comment"; id: number };
 
+export interface IssueCommentSummary {
+  id: number;
+  body: string;
+  authorLogin: string | null;
+  authorType: string | null;
+}
+
 export interface GitHubClient {
   /**
-   * Creates a reaction and returns its GitHub id, or null when the target
-   * is unavailable (404 — upstream settles that silently, no retry).
+   * Creates a reaction and returns its GitHub id. A missing id in a successful
+   * response maps to null; API errors (including an unavailable target) throw
+   * so callers can classify permanent versus retryable failures.
    */
   addReaction(
     installationId: number,
@@ -39,6 +47,19 @@ export interface GitHubClient {
     issueNumber: number,
     body: string,
   ): Promise<{ id: number; url: string }>;
+  /**
+   * Lists issue/PR conversation comments, oldest-first as returned by GitHub,
+   * following Link pagination until exhausted or `max` items. Omitting `max`
+   * scans all reachable pages (with a loop guard on repeated URLs).
+   */
+  listIssueComments(
+    installationId: number,
+    repo: string,
+    issueNumber: number,
+    max?: number,
+  ): Promise<IssueCommentSummary[]>;
+  /** Login of this GitHub App's bot user, e.g. `forge-relay[bot]`. */
+  getAppBotLogin(): Promise<string>;
   listPullRequestFiles(
     installationId: number,
     repo: string,

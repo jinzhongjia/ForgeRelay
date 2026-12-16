@@ -16,7 +16,7 @@ import {
 } from "./app-auth";
 import type { FetchLike, NowOption } from "./app-auth";
 
-export type { GitHubClient, ReactionTarget, RepoRef } from "./types";
+export type { GitHubClient, IssueCommentSummary, ReactionTarget, RepoRef } from "./types";
 export { GitHubApiError } from "./app-auth";
 
 export interface CreateGitHubClientOptions {
@@ -110,7 +110,7 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
   ): Promise<{ data: unknown; headers: unknown; status: number }> {
     const jwt = await createAppJwt(appId, privateKeyPem, nowMs());
     const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${apiBase}${urlOrPath}`;
-    return githubFetchJson({ fetchFn, url, method, token: jwt, body });
+    return githubFetchJson({ fetchFn, url, method, token: jwt, body, now: nowMs });
   }
 
   async function installationRequest(
@@ -121,7 +121,7 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
   ): Promise<{ data: unknown; headers: unknown; status: number }> {
     const token = await tokens.get(installationId);
     const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${apiBase}${urlOrPath}`;
-    return githubFetchJson({ fetchFn, url, method, token, body });
+    return githubFetchJson({ fetchFn, url, method, token, body, now: nowMs });
   }
 
   function nextLink(headers: unknown): string | undefined {
@@ -139,21 +139,36 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
     return `${root}/issues/comments/${target.id}/reactions`;
   }
 
+  // GET /app is static App metadata and uses the App JWT rather than an
+  // installation token. Cache only successful lookups; failures may be retried.
+  let appBotLoginPromise: Promise<string> | undefined;
+  async function loadAppBotLogin(): Promise<string> {
+    const result = await appRequest("GET", "/app");
+    const slug = recordOf(result.data)["slug"];
+    if (typeof slug !== "string" || slug.trim() === "") {
+      throw new Error("GitHub App metadata response missing slug");
+    }
+    return `${slug}[bot]`;
+  }
+
   return {
+    async getAppBotLogin(): Promise<string> {
+      if (appBotLoginPromise === undefined) {
+        appBotLoginPromise = loadAppBotLogin().catch((error: unknown) => {
+          appBotLoginPromise = undefined;
+          throw error;
+        });
+      }
+      return appBotLoginPromise;
+    },
+
     async addReaction(installationId, repo, target, content): Promise<number | null> {
       const path = reactionBasePath(repo, target);
-      try {
-        const result = await installationRequest(installationId, "POST", path, { content });
-        const data = recordOf(result.data);
-        const rawId = data["id"];
-        const id = typeof rawId === "number" ? rawId : Number(rawId ?? NaN);
-        return Number.isSafeInteger(id) && id > 0 ? id : null;
-      } catch (error) {
-        // Upstream provider.ts: a 404 means the reaction target is unavailable
-        // (e.g. this installation lost access) — settle it as a no-op.
-        if (isStatus(error, 404)) return null;
-        throw error;
-      }
+      const result = await installationRequest(installationId, "POST", path, { content });
+      const data = recordOf(result.data);
+      const rawId = data["id"];
+      const id = typeof rawId === "number" ? rawId : Number(rawId ?? NaN);
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
     },
 
     async deleteReaction(installationId, repo, target, reactionId): Promise<void> {
@@ -185,6 +200,44 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
             ? (data["url"] as string)
             : "";
       return { id: Number.isFinite(id) ? id : 0, url };
+    },
+
+    async listIssueComments(installationId, repo, issueNumber, max = Number.POSITIVE_INFINITY) {
+      if (!(max > 0)) return [];
+      const [owner, name] = splitRepo(repo);
+      const comments: Array<{
+        id: number;
+        body: string;
+        authorLogin: string | null;
+        authorType: string | null;
+      }> = [];
+      let url: string | undefined =
+        `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${issueNumber}/comments?per_page=100`;
+      const seen = new Set<string>();
+      while (url !== undefined && comments.length < max) {
+        // A malformed/looping Link header must not turn retry de-duplication
+        // into an endless pagination cycle.
+        if (seen.has(url)) break;
+        seen.add(url);
+        const result = await installationRequest(installationId, "GET", url);
+        for (const item of arrayOf(result.data)) {
+          if (comments.length >= max) break;
+          const record = recordOf(item);
+          const user = recordOf(record["user"]);
+          const rawId = record["id"];
+          const id = typeof rawId === "number" ? rawId : Number(rawId ?? 0);
+          comments.push({
+            id: Number.isFinite(id) ? id : 0,
+            body: typeof record["body"] === "string" ? (record["body"] as string) : "",
+            authorLogin: typeof user["login"] === "string" ? (user["login"] as string) : null,
+            authorType: typeof user["type"] === "string" ? (user["type"] as string) : null,
+          });
+        }
+        if (comments.length >= max) break;
+        const next = nextLink(result.headers);
+        url = next !== undefined ? resolveNextUrl(next, apiBase) : undefined;
+      }
+      return comments.slice(0, max);
     },
 
     async listPullRequestFiles(installationId, repo, prNumber, max) {

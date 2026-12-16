@@ -49,6 +49,13 @@ export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
     "received_at", "processed_at",
   ],
   pending_work: ["receipt_id", "available_at", "attempts", "last_error"],
+  // Terminal-notification state is operator-visible for diagnosis. Payloads
+  // are the comments already destined for the issue/PR or a reaction content
+  // string; delivery errors are sanitized before storage. No credentials.
+  pending_notifications: [
+    "id", "run_id", "type", "payload", "attempts", "next_attempt_at", "lease_expires_at",
+    "status", "last_error", "abandon_reason", "created_at", "updated_at", "delivered_at", "abandoned_at",
+  ],
   projects: ["id", "repo_full_name", "active_version", "created_at"],
   config_revisions: [
     "project_id", "version", "yaml", "compiled", "author", "note", "base_version", "created_at",

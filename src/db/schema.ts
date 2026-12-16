@@ -45,6 +45,9 @@ import type { Sql } from "./sql";
 // far). Persisted so DO eviction / daemon reconnect never archives twice.
 // Schema v11: widen the trigger_runs and executions status CHECKs with
 // 'cancelled' (steering a live continuation supersedes older executions).
+// Schema v12 (additive): pending_notifications — durable terminal comment /
+// reaction tasks with retry counts, next-attempt times, claim leases and
+// delivered/abandoned outcomes. Notification rows contain no credentials.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -257,7 +260,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -640,6 +643,38 @@ function migrateV11(sql: Sql): void {
   }
 }
 
+/**
+ * v12 migration (additive only, idempotent): durable terminal-notification
+ * tasks. One row per (run, type); `payload` is JSON TEXT (the formatted
+ * comment body or the terminal reaction content), `attempts` counts started
+ * delivery attempts, `next_attempt_at` is the earliest retry time and
+ * `lease_expires_at` makes an interrupted in-flight attempt recoverable.
+ * Terminal rows keep delivered_at/abandoned_at plus a non-secret reason.
+ */
+function migrateV12(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS pending_notifications (" +
+      "id TEXT PRIMARY KEY, " +
+      "run_id TEXT NOT NULL, " +
+      "type TEXT NOT NULL CHECK(type IN ('final_comment', 'terminal_reaction')), " +
+      "payload TEXT NOT NULL, " +
+      "attempts INTEGER NOT NULL DEFAULT 0, " +
+      "next_attempt_at INTEGER NOT NULL, " +
+      "lease_expires_at INTEGER, " +
+      "status TEXT NOT NULL CHECK(status IN ('pending', 'delivered', 'abandoned')), " +
+      "last_error TEXT, " +
+      "abandon_reason TEXT, " +
+      "created_at INTEGER NOT NULL, " +
+      "updated_at INTEGER NOT NULL, " +
+      "delivered_at INTEGER, " +
+      "abandoned_at INTEGER, " +
+      "UNIQUE(run_id, type)" +
+      ");" +
+      "CREATE INDEX IF NOT EXISTS idx_pending_notifications_due " +
+      "ON pending_notifications(status, next_attempt_at);",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -652,6 +687,7 @@ export function migrate(sql: Sql): void {
   migrateV9(sql);
   migrateV10(sql);
   migrateV11(sql);
+  migrateV12(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

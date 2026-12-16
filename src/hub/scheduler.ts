@@ -3,11 +3,16 @@ import { processReceipt } from "./process";
 import { reconcileDeliveries } from "./reconcile";
 import { runRetention } from "./retention";
 import { syncGitHub } from "./github-sync";
-import { queuedNotice, reactToRunOutcome, startupTimeoutNotice } from "./replies";
+import { queuedNotice, startupTimeoutMessage } from "./replies";
+import {
+  enqueueTerminalNotifications,
+  nextNotificationAlarmAt,
+  processDueNotifications,
+} from "./notifications";
 
 // Alarm driver (design §6, plan §7): the single HubDO alarm always targets
-// the earliest of pending work, wakeups, startup deadlines, reconciliation,
-// retention and dispatcher timers. runDue performs whatever is due now;
+// the earliest of pending work, wakeups, startup deadlines, durable terminal
+// notifications, reconciliation, retention and dispatcher timers. runDue performs whatever is due now;
 // nextAlarmAt computes when to arm the alarm next.
 
 const MAX_PENDING_PER_CALL = 20;
@@ -118,22 +123,31 @@ async function processWakeups(ctx: HubContext): Promise<void> {
     // Startup timeout wins over dispatch (design I7): the device never
     // started the run in time, so time it out and tell the issue.
     if (run.startup_deadline_at !== null && now >= run.startup_deadline_at) {
-      const updated = ctx.sql.run(
-        "UPDATE trigger_runs SET status = 'timed_out', error = 'startup_timeout', updated_at = ? " +
-          "WHERE id = ? AND status IN ('accepted', 'queued') AND startup_deadline_at IS NOT NULL AND startup_deadline_at <= ?",
-        now,
-        run.id,
-        now,
-      );
-      if (updated.changes === 0) continue;
-      ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", run.id);
-      await startupTimeoutNotice(ctx, {
+      const noticeInput = {
         ...runTarget(run),
         ...(run.daemon_slug !== null ? { daemonSlug: run.daemon_slug } : {}),
         reason: "startup_timeout",
+      };
+      ctx.sql.transaction(() => {
+        const updated = ctx.sql.run(
+          "UPDATE trigger_runs SET status = 'timed_out', error = 'startup_timeout', updated_at = ? " +
+            "WHERE id = ? AND status IN ('accepted', 'queued') AND startup_deadline_at IS NOT NULL AND startup_deadline_at <= ?",
+          now,
+          run.id,
+          now,
+        );
+        if (updated.changes === 0) return;
+        ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", run.id);
+        // Issue #21: the explanatory comment and terminal 👎 are durable in
+        // the same transaction as timed_out; the first API attempt happens
+        // after commit in this same alarm pass.
+        enqueueTerminalNotifications(ctx, run.id, {
+          comment: { body: startupTimeoutMessage(noticeInput), kind: "notice" },
+          reaction: "-1",
+        });
       });
-      // Terminal (timed_out): replace the stored 👀 with 👎.
-      await reactToRunOutcome(ctx, run.id, "-1");
+      // Whether this pass won the timeout claim or lost a race, the startup
+      // timeout path has decided the run: never dispatch it below.
       continue;
     }
 
@@ -200,6 +214,10 @@ export async function runDue(ctx: HubContext): Promise<void> {
   }
   await processDuePendingWork(ctx);
   await processWakeups(ctx);
+  // Durable terminal notifications sit on the critical path before the slow
+  // periodic GitHub passes. This is also the first attempt for startup
+  // timeouts enqueued by processWakeups above.
+  await processDueNotifications(ctx);
   if (isDue(ctx, "next_reconcile_at")) {
     try {
       await reconcileDeliveries(ctx);
@@ -249,6 +267,11 @@ export function nextAlarmAt(ctx: HubContext): number | null {
       "JOIN wakeups w ON w.run_id = tr.id WHERE tr.startup_deadline_at IS NOT NULL",
   );
   if (startup?.at !== null && startup?.at !== undefined) candidates.push(startup.at);
+
+  // Durable terminal notifications participate in the single alarm schedule;
+  // a claimed row is represented by its lease expiry until the attempt settles.
+  const notificationAt = nextNotificationAlarmAt(ctx);
+  if (notificationAt !== null) candidates.push(notificationAt);
 
   // Reconcile defaults to now when unset (bootstrap; the first runDue pass
   // then sets it 10 minutes out). Retention only contributes once its meta

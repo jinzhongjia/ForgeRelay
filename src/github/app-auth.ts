@@ -6,16 +6,35 @@
 import { base64urlDecode, base64urlEncode, decryptToken, encryptToken } from "../security/crypto";
 import type { Sql } from "../db/sql";
 
+export interface GitHubApiErrorOptions {
+  /** Milliseconds the upstream asked the client to wait, measured at response time. */
+  retryAfterMs?: number;
+  /** Absolute epoch milliseconds after which the upstream accepts a retry. */
+  retryAfterAt?: number;
+  /** Absolute epoch milliseconds from x-ratelimit-reset, when present. */
+  rateLimitResetAt?: number;
+  /** True for 429 and for GitHub's 403 primary/secondary rate-limit responses. */
+  rateLimited?: boolean;
+}
+
 export class GitHubApiError extends Error {
   readonly status: number;
   /** Alias for `status` (some callers use the statusCode name). */
   readonly statusCode: number;
+  readonly retryAfterMs: number | undefined;
+  readonly retryAfterAt: number | undefined;
+  readonly rateLimitResetAt: number | undefined;
+  readonly rateLimited: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, options: GitHubApiErrorOptions = {}) {
     super(message);
     this.name = "GitHubApiError";
     this.status = status;
     this.statusCode = status;
+    this.retryAfterMs = options.retryAfterMs;
+    this.retryAfterAt = options.retryAfterAt;
+    this.rateLimitResetAt = options.rateLimitResetAt;
+    this.rateLimited = options.rateLimited === true;
   }
 }
 
@@ -154,6 +173,8 @@ export interface GitHubFetchOptions {
   method?: string;
   token: string;
   body?: unknown;
+  /** Injected response-time clock used to interpret rate-limit reset headers. */
+  now: () => number;
 }
 
 export interface GitHubFetchResult {
@@ -205,6 +226,65 @@ function messageFromBody(data: unknown, status: number): string {
     if (typeof message === "string" && message.length > 0) return message.slice(0, 500);
   }
   return `GitHub API request failed with status ${status}`;
+}
+
+export interface GitHubRateLimitMetadata {
+  retryAfterMs: number | undefined;
+  retryAfterAt: number | undefined;
+  rateLimitResetAt: number | undefined;
+  rateLimited: boolean;
+}
+
+/**
+ * Extract Retry-After / x-ratelimit-reset metadata and recognise GitHub's
+ * rate-limited 403s (primary or secondary) in addition to HTTP 429.
+ * `nowMs` is injected by the client; no wall clock is read here.
+ */
+export function gitHubRateLimitMetadata(
+  status: number,
+  message: string,
+  headers: unknown,
+  nowMs: number,
+): GitHubRateLimitMetadata {
+  let retryAfterMs: number | undefined;
+  let retryAfterAt: number | undefined;
+  const retryAfter = getResponseHeader(headers, "retry-after");
+  if (retryAfter !== null && retryAfter.trim() !== "") {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      retryAfterMs = Math.ceil(seconds * 1000);
+      retryAfterAt = nowMs + retryAfterMs;
+    } else {
+      const dateAt = Date.parse(retryAfter);
+      if (!Number.isNaN(dateAt)) {
+        retryAfterMs = Math.max(0, dateAt - nowMs);
+        retryAfterAt = dateAt;
+      }
+    }
+  }
+
+  let rateLimitResetAt: number | undefined;
+  const reset = getResponseHeader(headers, "x-ratelimit-reset");
+  if (reset !== null && reset.trim() !== "") {
+    const epochSeconds = Number(reset);
+    if (Number.isFinite(epochSeconds) && epochSeconds > 0) {
+      rateLimitResetAt = Math.ceil(epochSeconds * 1000);
+      if (retryAfterMs === undefined) {
+        retryAfterMs = Math.max(0, rateLimitResetAt - nowMs);
+        retryAfterAt = rateLimitResetAt;
+      }
+    }
+  }
+
+  const remaining = getResponseHeader(headers, "x-ratelimit-remaining");
+  const rateLimited =
+    status === 429 ||
+    (status === 403 &&
+      (remaining === "0" ||
+        retryAfterMs !== undefined ||
+        /\b(?:secondary\s+rate|rate\s+limit|abuse\s+detection)\b/iu.test(message)));
+
+  return { retryAfterMs, retryAfterAt, rateLimitResetAt, rateLimited };
 }
 
 async function readResponseBody(response: Response): Promise<unknown> {
@@ -261,7 +341,13 @@ export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitH
   const data = await readResponseBody(response);
   const ok = status >= 200 && status < 300;
   if (!ok) {
-    throw new GitHubApiError(status, messageFromBody(data, status));
+    const message = messageFromBody(data, status);
+    const responseAt = options.now();
+    throw new GitHubApiError(
+      status,
+      message,
+      gitHubRateLimitMetadata(status, message, response.headers, responseAt),
+    );
   }
   return { data, status, headers: response.headers };
 }
@@ -465,6 +551,7 @@ export class InstallationTokens {
       url: `${this.apiBase}/installation/token`,
       method: "DELETE",
       token,
+      now: () => this.nowMs(),
     });
   }
 
@@ -534,6 +621,7 @@ export class InstallationTokens {
       method: "POST",
       token: jwt,
       body,
+      now: () => this.nowMs(),
     });
     const data = (result.data ?? {}) as { token?: unknown; expires_at?: unknown; expiresAt?: unknown };
     if (typeof data.token !== "string" || data.token.length === 0) {

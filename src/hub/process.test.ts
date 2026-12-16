@@ -682,6 +682,12 @@ describe("processReceipt: explicit reroute cancels a never-dispatched run (R1)",
       "SELECT reaction_content FROM trigger_runs WHERE comment_id = 99",
     );
     expect(superseded?.reaction_content).toBe("-1");
+    expect(
+      ctx.sql.one<{ status: string }>(
+        "SELECT status FROM pending_notifications WHERE run_id = ? AND type = 'terminal_reaction'",
+        oldAfter.id,
+      )?.status,
+    ).toBe("delivered");
   });
 
   it("a repeat explicit comment for the SAME device is a separate queued task, not a reroute", async () => {

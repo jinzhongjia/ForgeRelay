@@ -1,10 +1,7 @@
 import type { HubContext } from "../hub/context";
-import {
-  HUB_REPLY_MARKER,
-  formatHubComment,
-  type HubCommentKind,
-} from "../hub/comment-format";
-import { clearRunReaction, reactToRunOutcome } from "../hub/replies";
+import { HUB_REPLY_MARKER } from "../hub/comment-format";
+import { clearRunReaction } from "../hub/replies";
+import { enqueueTerminalNotifications, processDueNotifications } from "../hub/notifications";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
 import { sessionActiveExecutionIds, listSessionExecutions } from "./sessions";
@@ -473,49 +470,6 @@ interface RunRow {
   item_number: number | null;
 }
 
-async function postCommentForRun(
-  ctx: HubContext,
-  run: RunRow,
-  body: string,
-  kind: HubCommentKind,
-  executionId?: string,
-): Promise<void> {
-  if (run.item_number === null) return;
-  try {
-    await ctx.github.createComment(
-      run.installation_id,
-      run.repo_full_name,
-      run.item_number,
-      formatHubComment(body, {
-        kind,
-        runId: run.id,
-        ...(executionId !== undefined ? { executionId } : {}),
-        publicUrl: ctx.publicUrl,
-      }),
-    );
-  } catch (error) {
-    ctx.log("warn", "execution.comment_failed", {
-      ...(executionId !== undefined ? { executionId } : {}),
-      runId: run.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-async function postRunComment(
-  ctx: HubContext,
-  execution: ExecutionRecord,
-  body: string,
-  kind: HubCommentKind,
-): Promise<void> {
-  const run = ctx.sql.one<RunRow>(
-    "SELECT id, status, repo_full_name, installation_id, item_number FROM trigger_runs WHERE id = ?",
-    execution.runId,
-  );
-  if (run === undefined) return;
-  await postCommentForRun(ctx, run, body, kind, execution.id);
-}
-
 const RUN_TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "rejected", "cancelled"]);
 
 /** Delay before the scheduler retries a next-step dispatch (F3). */
@@ -542,6 +496,10 @@ async function finalizeExecution(
   const now = ctx.now();
   const summary = fields.summary ?? null;
   const error = fields.error ?? null;
+  const terminalCommentBody =
+    terminalStatus === "succeeded"
+      ? (summary !== null && summary.trim() !== "" ? summary : "Completed.")
+      : `Execution failed: ${summary !== null && summary.trim() !== "" ? summary : (error ?? "failed")}`;
 
   const outcome = ctx.sql.transaction((): {
     transitioned: boolean;
@@ -607,6 +565,13 @@ async function finalizeExecution(
           existing.runId,
         );
         ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
+        // Issue #21: the terminal comment/reaction tasks commit in this same
+        // transaction as the run's terminal state. Delivery below is only a
+        // best-effort first attempt; a DO eviction here cannot lose the task.
+        enqueueTerminalNotifications(ctx, existing.runId, {
+          comment: { body: terminalCommentBody, kind: "completed", executionId },
+          reaction: "+1",
+        });
       }
     } else {
       ctx.sql.run(
@@ -616,6 +581,10 @@ async function finalizeExecution(
         existing.runId,
       );
       ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
+      enqueueTerminalNotifications(ctx, existing.runId, {
+        comment: { body: terminalCommentBody, kind: "failed", executionId },
+        reaction: "-1",
+      });
     }
     return { transitioned: true, nextStepExists, runAlreadyTerminal, superseded };
   });
@@ -656,22 +625,10 @@ async function finalizeExecution(
   }
 
   if (runFinal && !outcome.runAlreadyTerminal) {
-    const body =
-      terminalStatus === "succeeded"
-        ? (summary !== null && summary.trim() !== "" ? summary : "Completed.")
-        : `Execution failed: ${summary !== null && summary.trim() !== "" ? summary : (error ?? "failed")}`;
-    await postRunComment(
-      ctx,
-      execution,
-      body,
-      terminalStatus === "succeeded" ? "completed" : "failed",
-    );
-    // Run-terminal reaction (upstream reacts per execution; we react once
-    // here, only when the run itself is final — see reactToRunOutcome):
-    // succeeded -> replace 👀 with 👍, failed -> 👎. When the run was
-    // already claimed terminal (run-deadline sweep), that path owns the
-    // reaction. The helper is idempotent and swallows API failures.
-    await reactToRunOutcome(ctx, execution.runId, terminalStatus === "succeeded" ? "+1" : "-1");
+    // First delivery is attempted immediately, after the terminal transaction
+    // has committed. Delivery failures are represented in pending_notifications
+    // and never alter the already-final execution/run outcome.
+    await processDueNotifications(ctx);
   }
 
   // Dispatch progression (plan §7: T5 owns everything after dispatch).
@@ -884,16 +841,26 @@ export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
     now,
   );
   for (const run of rows) {
-    const claimed = ctx.sql.run(
-      "UPDATE trigger_runs SET status = 'timed_out', error = ?, updated_at = ? WHERE id = ? " +
-        "AND status IN ('accepted', 'queued', 'running') AND deadline_at <= ?",
-      RUN_TIMEOUT_REASON,
-      now,
-      run.id,
-      now,
-    );
-    if (claimed.changes === 0) continue;
-    ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", run.id);
+    const claimed = ctx.sql.transaction((): boolean => {
+      const updated = ctx.sql.run(
+        "UPDATE trigger_runs SET status = 'timed_out', error = ?, updated_at = ? WHERE id = ? " +
+          "AND status IN ('accepted', 'queued', 'running') AND deadline_at <= ?",
+        RUN_TIMEOUT_REASON,
+        now,
+        run.id,
+        now,
+      );
+      if (updated.changes === 0) return false;
+      ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", run.id);
+      // Atomic with the terminal transition (issue #21): the timeout comment
+      // and 👎 survive DO eviction even if the first API call below fails.
+      enqueueTerminalNotifications(ctx, run.id, {
+        comment: { body: `Execution failed: ${RUN_TIMEOUT_REASON}`, kind: "failed" },
+        reaction: "-1",
+      });
+      return true;
+    });
+    if (!claimed) continue;
     const live = ctx.sql.all<{ id: string }>(
       "SELECT id FROM executions WHERE run_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY created_at ASC, id ASC",
       run.id,
@@ -901,12 +868,11 @@ export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
     for (const entry of live) {
       await failExecution(ctx, entry.id, RUN_TIMEOUT_REASON);
     }
-    await postCommentForRun(ctx, run, `Execution failed: ${RUN_TIMEOUT_REASON}`, "failed");
-    // Terminal (timed_out): replace the stored 👀 with 👎. The live
-    // executions failed above saw an already-terminal run, so this sweep
-    // (which claimed the run) owns the single reaction.
-    await reactToRunOutcome(ctx, run.id, "-1");
   }
+  // The live executions failed above saw an already-terminal run, so this
+  // sweep owns their single terminal comment/reaction. Deliver immediately;
+  // failures stay pending for the alarm-backed retry policy.
+  await processDueNotifications(ctx);
 }
 
 /** Earliest deadline_at among non-terminal runs (alarm scheduling, F3). */

@@ -19,6 +19,7 @@ const EXPECTED_TABLES = [
   "meta",
   "mfa_challenges",
   "pairing_keys",
+  "pending_notifications",
   "pending_rpcs",
   "pending_setup",
   "pending_totp",
@@ -47,7 +48,7 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 11 (v2..v11)", () => {
+  it("migrate() is idempotent and records schema_version = 12 (v2..v12)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
@@ -56,7 +57,7 @@ describe("schema", () => {
     const meta = sql.one<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'schema_version'",
     );
-    expect(meta?.value).toBe("11");
+    expect(meta?.value).toBe("12");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -143,6 +144,12 @@ describe("schema", () => {
     expect(columnsOf("executions")).toEqual(
       expect.arrayContaining(["archive_state", "archive_due_at", "archive_attempts"]),
     );
+    // v12: durable terminal-notification queue.
+    expect(columnsOf("pending_notifications")).toEqual([
+      "id", "run_id", "type", "payload", "attempts", "next_attempt_at",
+      "lease_expires_at", "status", "last_error", "abandon_reason",
+      "created_at", "updated_at", "delivered_at", "abandoned_at",
+    ]);
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
     const pairingCols = sql
@@ -236,6 +243,25 @@ describe("schema", () => {
     expect(sql.one("SELECT id FROM receipts WHERE id = 'receipt-after'")).toBeDefined();
   });
 
+  it("v12 enforces one pending notification row per run and type", () => {
+    const sql = nodeSql();
+    migrate(sql);
+    const insert = (id: string): void => {
+      sql.run(
+        "INSERT INTO pending_notifications (id, run_id, type, payload, attempts, next_attempt_at, " +
+          "status, created_at, updated_at) VALUES (?, 'run-1', 'final_comment', '{}', 0, 1000, 'pending', 1000, 1000)",
+        id,
+      );
+    };
+    insert("notification-1");
+    expect(() => insert("notification-2")).toThrow(/UNIQUE/);
+    expect(
+      sql.all<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'pending_notifications'",
+      ).map((row) => row.name),
+    ).toContain("idx_pending_notifications_due");
+  });
+
   it("v11 accepts cancelled executions/runs and preserves rows across the v10→v11 table rebuild", () => {
     const sql = nodeSql();
     // Simulate a pre-v10 database whose CHECK constraints lack 'cancelled'.
@@ -287,6 +313,17 @@ describe("schema", () => {
     expect(sql.one("SELECT status FROM executions WHERE id = 'old-exec'")).toEqual({
       status: "cancelled",
     });
+
+    // v12 is additive on top of that migrated data: rows survive a repeated
+    // migration and the new durable-notification table is usable immediately.
+    sql.run(
+      "INSERT INTO pending_notifications (id, run_id, type, payload, attempts, next_attempt_at, " +
+        "status, created_at, updated_at) VALUES ('old-notification', 'old-run', 'terminal_reaction', " +
+        "'{\"content\":\"+1\"}', 0, 1000, 'pending', 1000, 1000)",
+    );
+    migrate(sql);
+    expect(sql.one("SELECT id FROM trigger_runs WHERE id = 'old-run'")).toBeDefined();
+    expect(sql.one("SELECT id FROM pending_notifications WHERE id = 'old-notification'")).toBeDefined();
   });
 
 });

@@ -145,8 +145,11 @@ a fully compromised owner device *outside* its daemon protocol role
   arrive through the Cloudflare edge (auth-plan §4).
 - **T3 GitHub** correctly HMAC-signs webhooks with the configured secret,
   RS256-verifies App JWTs, honors installation-token scope/revocation,
-  and redelivers only via the reconciliation API. Secret confidentiality
-  is the operator's (TB9).
+  and redelivers only via the reconciliation API. For terminal-notification
+  recovery it also correctly reports comment author login/type, makes a
+  successfully created comment visible to a later list call, and implements
+  the documented same-user/target/content reaction idempotency. Secret
+  confidentiality is the operator's (TB9).
 - **T4 Honest daemon implementation** (unmodified Paseo daemon) dedupes
   `create_agent` by `idempotencyKey` and prompt delivery by `messageId`.
   A *malicious* daemon (C6) voids agent-effect uniqueness on that device;
@@ -190,6 +193,7 @@ a fully compromised owner device *outside* its daemon protocol role
 | S26 | **Daemon enrollment & credential authentication.** Enrollment consumes a single-use, 10-min, verifier-only token bound to the panel-approved permission set; the issued credential is 32 random bytes stored only as HMAC(pepper); thereafter WS/PATCH/DELETE authenticate by verifier comparison, and permission changes by the daemon itself cannot grant `hub.execute`. | L3 primary; L5; L4 (enrollment endpoint checks) |
 | S27 | **Config integrity and version pinning.** A run forever uses the config revision and routing decision captured at acceptance (later edits, rollbacks, or simulator runs do not affect it); saves carry `base_version` (stale writers rejected), compile rejects empty allowlists, non-candidate routing, and permissions beyond the App installation. | L4 (compile/store checks); L5; L2 assumes fixed declared allowlist |
 | S28 | **Bounded abuse surface.** Webhook bodies, enroll/login/MFA/setup/debug rates, RPC/process retry counts (process drops after capped backoff attempts), and dispatch concurrency are all bounded so C1/C6 floods cannot starve the single DO or grow state without limit. | L4 (limits exist on every public route); L5 (retry caps); L2 (finite retry/send bounds) |
+| S29 | **Daemon provider snapshots and validation replies are untrusted input.** Replies are accepted only for the same request id, daemon, connection generation, and response type; output is allowlisted with count/length bounds; daemon-reported errors can point only at fields of that step's agent; only an explicit `valid: false` blocks saving, while offline/timeout/error produces warnings; daemon-returned errors, descriptions, and validation messages are redacted for common credential formats before display. | L4 `provider-catalog.test.ts`; L5 |
 
 ## 7. Safety / liveness properties (L)
 
@@ -208,27 +212,27 @@ termination without them.
 | L5 | **No accepted event is lost.** Receipt + pending-work commit in one transaction before the Worker returns 200; a crash before commit ⇒ GitHub records a failed delivery and reconciliation redelivers; a crash after commit ⇒ Alarm/Cron re-drive. At-least-once delivery outside, at-most-once inside (S2/S3). | L2 (ingest/process abstraction); L5 |
 | L6 | **Offline queueing progresses or times out.** A run for an offline/overloaded daemon waits on a wakeup (`waiting_for_daemon_id`), is dispatched on reconnect/space, and is `timed_out` with a notice at its startup deadline — never stuck silently. | L2 (wakeup + `ExpireRunStartup`); L5 |
 | L7 | **RPC timeouts resend and resume.** `create_agent` (same idempotency key), watch steps, and prompt sends time out and are resent/resumed from persisted state while deadlines allow, across eviction and reconnect; after the relevant deadline the execution fails instead of retrying forever. | L2 (timeout/resend actions + L2); L5 |
-| L8 | **The alarm eventually fires for the earliest due work.** `nextAlarmAt` is the minimum of pending work, wakeups, startup/RPC/execution/run deadlines, and lease retries; the 10-min Cron re-arms it if a bug ever leaves it unset. (Weak fairness on due alarm actions in L2.) | L2 Spec fairness; L5 |
+| L8 | **The alarm eventually fires for the earliest due work.** `nextAlarmAt` is the minimum of pending work, wakeups, startup/RPC/execution/run deadlines, durable terminal-notification retry/lease times, and token-lease retries; the 10-min Cron re-arms it if a bug ever leaves it unset. (Weak fairness on due alarm actions in L2.) | L2 Spec fairness; L5 |
 | L9 | **Per-daemon concurrency bound with FIFO progress.** At most `max_concurrent` live executions per daemon; queued wakeups dispatch oldest-first when a slot frees (subject to L1 deadlines). | L5 primary; L2 single-execution abstraction |
 | L10 | **Accepted work is pinned.** Decisions (S5) and config versions (S27) captured at acceptance govern all retries/resends of that run, so progress never restarts from changed inputs. | L2 `RoutingImmutable`; L5 |
 | L11 | **Auth artifacts expire.** Pending setups, MFA challenges, and sessions (idle and absolute) eventually cease to be usable; lockouts lift after their bounded duration. | L2 `PendingSetupEventuallyEnds`, `ChallengeEventuallyEnds`, `SessionS1/S2EventuallyExpires`, `LockoutEventuallyLifts` |
 | L12 | **Setup/login progress is possible.** With a configured `SETUP_TOKEN` and no account, setup can complete; with correct password + fresh second factor, login can complete and failures reset — safety properties above are not vacuously true because these paths are dead. (Non-vacuity is also enforced mechanically by the broken-variant runs in L2/L3.) | L2 (reachable-state counts > 0, broken variants); L5 |
+| L13 | **Terminal notifications are durable, bounded, and convergent.** Each terminal run has at most one `pending_notifications` row per terminal-notification type, inserted atomically with the terminal transition; delivery attempts never affect run outcome, never exceed eight, honor `Retry-After`/rate-limit reset, and end in `delivered` or reasoned `abandoned`. A final comment is deduplicated by its per-notification hidden marker only when authored by this App's bot; the terminal reaction is recorded locally only after the remote terminal reaction add and 👀 delete succeed. Under fairness of the alarm and eventual non-permanent GitHub success before the attempt cap, the intended final comment/reaction is delivered; permanent failure abandons immediately instead of retrying forever. | L5 `terminal-notifications-model.test.ts` primary; focused implementation/migration tests; L4 exposure classification |
 
 ## 8. Residual risks and explicit gaps
 
 - **L2 abstractions (read before citing):** one receipt/run/execution/
-  daemon and one step; thresholds scaled (lockout threshold 3≙10, MFA
-  attempts 2≙5, TTLs in ticks); crypto reduced to abstract
-  correct/wrong presentations; GitHub/AI/daemon peers reduced to the
-  nondeterministic choices noted in each model header. Multi-step runs,
-  multi-daemon scheduling, and `max_concurrent > 1` fairness are L5's job
-  (L9), not L2's.
-- **Exactly-once *effects* vs state:** hub state transitions are
-  at-most-once (S2/S3/S6/S11). External side effects (GitHub comments/
-  reactions) are guarded by first-insert claims (`queued_notice_sent`,
-  transitioned-only posting); a crash between a GitHub POST succeeding
-  and its local claim is the standard at-least-once window and is bounded
-  by those claims, covered by L5, not by L2.
+  daemon and one step; threshold/time bounds scaled as in the cfgs; a bounded
+  fault budget. Non-terminal GitHub side effects (routing/queued/progress
+  notices and the initial 👀) remain ordinary best-effort side effects.
+  Terminal final comments and terminal reactions are outside that residual
+  window: their intent is committed before the first API call, final-comment
+  retries scan for the app-authored per-notification marker before reposting,
+  and terminal reactions rely on GitHub's same-app/target/content idempotency
+  plus add-before-delete ordering (L13). The remaining assumptions are DO
+  input serialization/alarm fairness (T2), GitHub author attribution and
+  reaction idempotency (T3), and a permanent permission/target failure being
+  a correct reason to abandon rather than retry forever.
 - **Malicious daemon (C6)** can lie about agent state for *its own*
   executions and can run arbitrary local agents; S7/S8/S11 bound the
   damage to hub integrity and to tokens scoped per S13. Device-local
