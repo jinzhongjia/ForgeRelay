@@ -45,7 +45,11 @@ export function isRetryableGitHubError(error: unknown): boolean {
   if (error.status === 429 || error.status >= 500) return true;
   if (error.status === 403) {
     const { retryAfter, remaining } = error.rateLimit;
-    return (retryAfter ?? null) !== null || remaining === "0";
+    return (
+      (retryAfter ?? null) !== null ||
+      remaining === "0" ||
+      /secondary rate limit/i.test(error.message)
+    );
   }
   return false;
 }

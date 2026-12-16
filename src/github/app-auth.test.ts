@@ -337,6 +337,11 @@ describe("GitHub retry classification", () => {
     expect(isRetryableGitHubError(new GitHubApiError(502, "x"))).toBe(true);
     expect(isRetryableGitHubError(new GitHubApiError(403, "x", { remaining: "0" }))).toBe(true);
     expect(isRetryableGitHubError(new GitHubApiError(403, "x", { retryAfter: "60" }))).toBe(true);
+    expect(
+      isRetryableGitHubError(
+        new GitHubApiError(403, "You have exceeded a secondary rate limit. Please wait."),
+      ),
+    ).toBe(true);
     expect(isRetryableGitHubError(new GitHubApiError(403, "forbidden"))).toBe(false);
     expect(isRetryableGitHubError(new GitHubApiError(404, "x"))).toBe(false);
     expect(isRetryableGitHubError(new GitHubApiError(422, "x"))).toBe(false);

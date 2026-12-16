@@ -221,6 +221,45 @@ describe("scheduler: wakeup dispatch outcomes", () => {
     expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([run!.id]);
     expect(ctx.sql.one("SELECT receipt_id FROM pending_work")).toBeUndefined();
   });
+
+  it("processes due terminal reaction retries on runDue", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    const now = ctx.now();
+
+    ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", runId);
+    setMeta(ctx, "next_reconcile_at", now + DAY_MS);
+    setMeta(ctx, "next_retention_at", now + DAY_MS);
+    setMeta(ctx, "next_github_sync_at", now + DAY_MS);
+    ctx.sql.run(
+      "UPDATE trigger_runs SET reaction_content = '+1', reaction_attempts = 1, " +
+        "reaction_retry_at = ?, updated_at = ? WHERE id = ?",
+      now,
+      now,
+      runId,
+    );
+
+    await runDue(ctx);
+
+    const reactions = ctx.fakes.github.calls.filter(
+      (call) => call.method === "addReaction" || call.method === "deleteReaction",
+    );
+    expect(reactions).toEqual([
+      { method: "addReaction", args: [42, "owner/repo", { kind: "comment", id: 99 }, "eyes"] },
+      {
+        method: "deleteReaction",
+        args: [42, "owner/repo", { kind: "comment", id: 99 }, 1000],
+      },
+      { method: "addReaction", args: [42, "owner/repo", { kind: "comment", id: 99 }, "+1"] },
+    ]);
+    const run = ctx.sql.one<{ reaction_id: number | null; reaction_retry_at: number | null }>(
+      "SELECT reaction_id, reaction_retry_at FROM trigger_runs WHERE id = ?",
+      runId,
+    );
+    expect(run).toEqual({ reaction_id: 1001, reaction_retry_at: null });
+  });
 });
 
 describe("nextAlarmAt", () => {
@@ -258,6 +297,28 @@ describe("nextAlarmAt", () => {
 
     // GitHub sync participates in the minimum too.
     setMeta(ctx, "next_github_sync_at", now + 2_000);
+    expect(nextAlarmAt(ctx)).toBe(now + 2_000);
+  });
+
+  it("includes terminal reaction retries in the minimum", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    const now = ctx.now();
+
+    ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", runId);
+    setMeta(ctx, "next_reconcile_at", now + 50 * 60_000);
+    setMeta(ctx, "next_retention_at", now + 60 * 60_000);
+    setMeta(ctx, "next_github_sync_at", now + 70 * 60_000);
+    ctx.sql.run(
+      "UPDATE trigger_runs SET reaction_content = '+1', reaction_attempts = 1, " +
+        "reaction_retry_at = ?, updated_at = ? WHERE id = ?",
+      now + 2_000,
+      now,
+      runId,
+    );
+
     expect(nextAlarmAt(ctx)).toBe(now + 2_000);
   });
 });
