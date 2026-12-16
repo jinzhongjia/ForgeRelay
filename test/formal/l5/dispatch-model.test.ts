@@ -30,7 +30,7 @@ import { revokeDaemon } from "../../../src/daemons/admin";
 const DISPATCH_SEED = 202_612_16;
 const DISPATCH_NUM_RUNS = 1000;
 const MAX_COMMANDS = 16;
-const TERMINAL_RUN = new Set(["succeeded", "failed", "timed_out", "rejected"]);
+const TERMINAL_RUN = new Set(["succeeded", "failed", "timed_out", "rejected", "cancelled"]);
 
 type Cmd =
   | { kind: "deliver"; idx: 0 | 1 | 2 }

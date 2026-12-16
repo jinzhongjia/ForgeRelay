@@ -128,4 +128,5 @@ export const RUN_STATUSES = [
   "failed",
   "timed_out",
   "rejected",
+  "cancelled",
 ] as const;

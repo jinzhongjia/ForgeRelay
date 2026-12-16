@@ -252,6 +252,22 @@ describe("compileConfig: valid documents", () => {
     expect(result2.config.triggers[0]!.steps[0]!.background).toBe(true);
   });
 
+  it("defaults step auto_archive to false (backward compatible) and compiles true when authored", () => {
+    const doc = validDoc();
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.steps[0]!.autoArchive).toBe(false);
+
+    const doc2 = validDoc();
+    stepsOf(doc2)[0]!["auto_archive"] = true;
+    const result2 = expectOk(compileDoc(doc2));
+    expect(result2.config.triggers[0]!.steps[0]!.autoArchive).toBe(true);
+
+    const doc3 = validDoc();
+    stepsOf(doc3)[0]!["auto_archive"] = false;
+    const result3 = expectOk(compileDoc(doc3));
+    expect(result3.config.triggers[0]!.steps[0]!.autoArchive).toBe(false);
+  });
+
   it("produces plain JSON-serializable config", () => {
     const result = expectOk(compileConfig(FULL_EXAMPLE_YAML));
     expect(JSON.parse(JSON.stringify(result.config))).toEqual(result.config);
