@@ -345,6 +345,7 @@ export interface ExecutionRow {
   startup_deadline_at: number | null;
   idle_deadline_at: number | null;
   hard_deadline_at: number;
+  last_activity_at: number | null;
   summary: string | null;
   error: string | null;
   created_at: number;
@@ -381,7 +382,7 @@ export function listStepRuns(sql: Sql, runId: string): StepRunRow[] {
 export function listExecutions(sql: Sql, runId: string): ExecutionRow[] {
   return sql.all<ExecutionRow>(
     "SELECT id, status, daemon_id, agent_id, workspace_id, startup_deadline_at, idle_deadline_at, " +
-      "hard_deadline_at, summary, error, created_at, updated_at FROM executions WHERE run_id = ? ORDER BY created_at ASC",
+      "hard_deadline_at, last_activity_at, summary, error, created_at, updated_at FROM executions WHERE run_id = ? ORDER BY created_at ASC",
     runId,
   );
 }

@@ -23,7 +23,6 @@ import {
   deleteAgentSession,
   deriveSessionCapability,
   deriveSessionId,
-  earliestActiveSessionDeadline,
   getAgentSessionById,
   getAgentSessionByKey,
   resolveContinuationKey,
@@ -540,7 +539,10 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     newSessionId === null ? null : (await deriveSessionCapability(ctx, newSessionId)).hash;
 
   const now = ctx.now();
-  const hardDeadlineAt = Math.min(now + step.maxRuntimeMs, run.deadline_at);
+  // Issue #29: a step gets its FULL maxRuntimeMs from dispatch — the
+  // hard deadline is only the first check (extended while the agent is
+  // active); the run deadline is raised to at least this below.
+  const hardDeadlineAt = now + step.maxRuntimeMs;
   const startupDeadlineAt = Math.min(
     now + (step.startupTimeoutMs ?? DEFAULT_STEP_STARTUP_TIMEOUT_MS),
     hardDeadlineAt,
@@ -599,8 +601,6 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     agentId: null,
     needsCreate: true,
   };
-  let effectiveHardDeadlineAt = hardDeadlineAt;
-  let effectiveStartupDeadlineAt = startupDeadlineAt;
   let supersededExecutions: SupersededExecution[] = [];
 
   // F7: atomic claim — re-validate daemon state, count live executions,
@@ -672,7 +672,7 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
             reused = true;
             // Steering a live continuation: only the newest message owns
             // the agent. Older live executions are cancelled atomically
-            // below once deadlines are inherited. If the agent is still
+            // below. If the agent is still
             // being created (agentId null), the create_agent response
             // handler supersedes older waiters after the agent exists.
             if (currentSession.agentId !== null) supersedeIds = activeIds;
@@ -720,18 +720,11 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
         return "queued";
       }
 
-      if (reused && sessionId !== null) {
-        const earliest = earliestActiveSessionDeadline(ctx, sessionId);
-        if (earliest !== null) {
-          effectiveHardDeadlineAt = Math.min(effectiveHardDeadlineAt, earliest);
-          effectiveStartupDeadlineAt = Math.min(
-            effectiveStartupDeadlineAt,
-            effectiveHardDeadlineAt,
-          );
-        }
-        if (supersedeIds.length > 0) {
-          supersededExecutions = supersedeLiveExecutionsInTransaction(ctx, supersedeIds);
-        }
+      if (reused && supersedeIds.length > 0) {
+        // Issue #29: a steered execution keeps its own full
+        // maxRuntimeMs — it no longer inherits the older executions'
+        // earliest deadline (earliestActiveSessionDeadline removed).
+        supersededExecutions = supersedeLiveExecutionsInTransaction(ctx, supersedeIds);
       }
 
       if (stepNow.execution_id === "") {
@@ -749,8 +742,8 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
           stepRunId: stepRun.id,
           daemonId: fresh.id,
           intent,
-          startupDeadlineAt: effectiveStartupDeadlineAt,
-          hardDeadlineAt: effectiveHardDeadlineAt,
+          startupDeadlineAt,
+          hardDeadlineAt,
           agentSessionId: sessionId,
           agentId: reused ? sessionAgentId : null,
           workspaceId: reused ? sessionWorkspaceId : null,
@@ -758,6 +751,17 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
         },
         completionHash,
         ctx.now(),
+      );
+      // Issue #29: raise the run deadline to at least this step's hard
+      // deadline, atomically with the claim. Runs still waiting for an
+      // offline device (not yet dispatched) are untouched and keep
+      // expiring at their original run.deadline_at.
+      ctx.sql.run(
+        "UPDATE trigger_runs SET deadline_at = MAX(deadline_at, ?), updated_at = ? WHERE id = ? " +
+          "AND status IN ('accepted', 'queued', 'running')",
+        hardDeadlineAt,
+        ctx.now(),
+        run.id,
       );
       sessionClaim = {
         sessionId,

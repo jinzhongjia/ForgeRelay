@@ -170,7 +170,7 @@ triggers:
 | 自动指派 | 回帖设备与原因，附改派方式 |
 | 参数被拒（`device=foo`、缺必填参数、重复参数） | 回帖 `formatInvocationRejection` 的原因和合法取值 |
 | 目标设备离线 | 回帖"已排队，设备上线后执行"（同一 run 只回一次） |
-| 超过 `startup_timeout` 或 `max_runtime` | 回帖失败原因 |
+| 超过 `startup_timeout` 或 `max_runtime`（首次检查；agent 近 30 分钟内有活动时硬截止每次延长 30 分钟、无总上限，见 §9 I7） | 回帖失败原因 |
 | 完成 | 回帖结果与 PR 链接 |
 
 ### 3.6 一个事件命中多个触发器
@@ -369,7 +369,7 @@ Workers AI 的 Neurons 换算因模型而异，上表是按小模型粗估的。
 - **I4 运行至多一次**：`trigger_runs` 唯一键 + steps / wakeups 的唯一键，三层 `INSERT … ON CONFLICT DO NOTHING`，重复处理结果相同。
 - **I5 路由稳定**：路由决策按 run 只写一次；之后的任何重试都读已存决策。AI 的不确定性只影响第一次决策，不影响幂等。
 - **I6 agent 至多创建一次**：`executionId` 是 intent 的确定性函数并先落库；`create_agent` 以它作为 `idempotencyKey`，daemon 侧按 key 去重。
-- **I7 有界终止**：每个 run 有 `startup_timeout` 和 `max_runtime`，存为绝对时间并进入 Alarm 时间表；设备永远不上线时，run 在截止时刻被置为 `timed_out` 并回帖，不会无限挂起。
+- **I7 有界终止**：每个 run 有 `startup_timeout` 和 `max_runtime`，存为绝对时间并进入 Alarm 时间表；设备永远不上线时，run 在截止时刻被置为 `timed_out` 并回帖，不会无限挂起。注（issue #29）：`max_runtime` 是首次截止检查的时刻——agent 近 30 分钟内有活动（`agent_update` running/initializing、任意 `agent_stream`、已鉴权的 Hub MCP 调用）时，硬截止每次延长 30 分钟、无总上限，run 截止在同一事务内同步延长；无活动时仍按原逻辑以 `step_hard_timeout` 失败，启动/空闲超时不变。
 - **I8 跨休眠的 RPC 对账**：发 RPC 前先在 SQLite 写 pending 行；socket 附带代际号；回复只在"代际一致、pending 行存在且状态为已发送"时生效，否则丢弃。
 - **I9 白名单默认拒绝**：未声明发送者范围的触发器在编译期被拒；即使绕过，运行期 `admitsActor` 依然拒绝。
 - **I10 最小 token**：token 作用域不超过触发器声明的仓库与权限，有效期 ≤1 小时，执行终态后撤销；撤销持续失败时到期自然失效。

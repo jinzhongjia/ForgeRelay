@@ -849,9 +849,12 @@ describe("dispatcher", () => {
     seedRun(ctx, project, { waitingForDaemonId: daemonId });
     expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
 
+    // Issue #29: seed INACTIVE (activity outside the 30 min window) —
+    // a recently-created execution would otherwise be extended.
     ctx.sql.run(
-      "UPDATE executions SET hard_deadline_at = ? WHERE id = 'exec-1'",
+      "UPDATE executions SET hard_deadline_at = ?, last_activity_at = ? WHERE id = 'exec-1'",
       ctx.now() + 1_000,
+      ctx.now() - 31 * 60_000,
     );
     ctx.clock.advance(1_001);
     await dispatcher.runTimers(ctx);
@@ -869,6 +872,82 @@ describe("dispatcher", () => {
     expect(ctx.fakes.github.calls.filter((c) => c.method === "revokeToken")).toEqual([
       { method: "revokeToken", args: ["test-installation-token"] },
     ]);
+  });
+
+  it("issue #29: active agent (agent_update running) is extended at the hard deadline, run deadline raised too", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1");
+    await respondPromptOk(ctx, daemonId, generation, "exec-1");
+    await agentUpdate(ctx, daemonId, generation, "agent-1", "running");
+    const stamped = ctx.sql.one<{ last_activity_at: number | null }>(
+      "SELECT last_activity_at FROM executions WHERE id = 'exec-1'",
+    );
+    expect(stamped?.last_activity_at).toBe(ctx.now());
+
+    // Hard deadline passes while the agent was just active (and the
+    // daemon socket state is irrelevant to the decision).
+    ctx.sql.run(
+      "UPDATE executions SET hard_deadline_at = ? WHERE id = 'exec-1'",
+      ctx.now() + 1_000,
+    );
+    ctx.clock.advance(1_001);
+    await dispatcher.runTimers(ctx);
+
+    const exec = ctx.sql.one<{ status: string; hard_deadline_at: number }>(
+      "SELECT status, hard_deadline_at FROM executions WHERE id = 'exec-1'",
+    );
+    expect(exec?.status).toBe("running");
+    expect(exec?.hard_deadline_at).toBe(ctx.now() + 30 * 60_000);
+    const run = ctx.sql.one<{ status: string; deadline_at: number }>(
+      "SELECT status, deadline_at FROM trigger_runs WHERE id = 'run-1'",
+    );
+    expect(run?.status).toBe("running");
+    expect(run?.deadline_at).toBeGreaterThanOrEqual(ctx.now() + 30 * 60_000);
+    expect(ctx.fakes.logs.filter((l) => l.event === "execution.deadline_extended")).toHaveLength(1);
+  });
+
+  it("issue #29: second step gets its full max_runtime from its own dispatch, raising the run deadline", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx, true);
+    seedRun(ctx, project, {
+      waitingForDaemonId: daemonId,
+      steps: [
+        { stepId: "fix", executionId: "exec-1" },
+        { stepId: "verify", executionId: "exec-2" },
+      ],
+    });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    // Simulate the run deadline being sooner than step 2's full runtime.
+    ctx.sql.run(
+      "UPDATE trigger_runs SET deadline_at = ? WHERE id = 'run-1'",
+      ctx.now() + 10 * 60_000,
+    );
+    ctx.clock.advance(20 * 60_000);
+    const dispatchedAt = ctx.now();
+    const finish = await mcpFinish(ctx, "exec-1", "step one done");
+    expect(finish.status).toBe(200);
+    expect(executionRow(ctx, "exec-1").status).toBe("succeeded");
+
+    // Step 2 (max_runtime 30m) gets its FULL time from now, not capped
+    // by the old run deadline, and the run deadline is raised to match.
+    const step2 = ctx.sql.one<{ hard_deadline_at: number }>(
+      "SELECT hard_deadline_at FROM executions WHERE id = 'exec-2'",
+    );
+    expect(step2?.hard_deadline_at).toBe(dispatchedAt + 30 * 60_000);
+    const run = ctx.sql.one<{ deadline_at: number }>(
+      "SELECT deadline_at FROM trigger_runs WHERE id = 'run-1'",
+    );
+    expect(run?.deadline_at).toBe(dispatchedAt + 30 * 60_000);
   });
 
   it("progression: finishing step 1 via MCP dispatches step 2 on the same run", async () => {
@@ -1203,9 +1282,12 @@ describe("dispatcher", () => {
 
     // Run deadline passes while the execution hard deadline is still ahead.
     ctx.sql.run("UPDATE trigger_runs SET deadline_at = ? WHERE id = 'run-1'", ctx.now() - 1);
+    // Issue #29: keep the execution INACTIVE so the run sweep still
+    // times it out (an active one would be extended instead).
     ctx.sql.run(
-      "UPDATE executions SET hard_deadline_at = ? WHERE id = 'exec-1'",
+      "UPDATE executions SET hard_deadline_at = ?, last_activity_at = ? WHERE id = 'exec-1'",
       ctx.now() + 3_600_000,
+      ctx.now() - 31 * 60_000,
     );
     await dispatcher.runTimers(ctx);
 

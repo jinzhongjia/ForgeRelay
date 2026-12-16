@@ -52,6 +52,12 @@ import type { Sql } from "./sql";
 // Idempotency-Key ledger: (endpoint, key) -> pre-assigned run id + the
 // receipt that carries the body through the normal pending_work pipeline).
 // The plaintext secret is never stored; it is shown once on create/rotate.
+// Schema v13 (additive): executions.last_activity_at (nullable INTEGER
+// epoch ms) — last time the agent showed activity (agent_update
+// running/initializing, any agent_stream event, authenticated Hub MCP
+// call), throttled to one write per minute. NULL baseline for deadline
+// extension is COALESCE(last_activity_at, created_at). See
+// src/executions/lifecycle.ts (issue #29).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -264,7 +270,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -681,6 +687,19 @@ function migrateV12(sql: Sql): void {
   );
 }
 
+/**
+ * v13 migration (additive only, idempotent): executions.last_activity_at
+ * for automatic deadline extension (issue #29). Added via ALTER (never in
+ * the SCHEMA_V1 CREATE) so a fresh DB and a migrated v12 DB end up with
+ * identical column order, exactly like v6/v9/v10. Existing rows keep NULL;
+ * readers use COALESCE(last_activity_at, created_at) as the baseline.
+ */
+function migrateV13(sql: Sql): void {
+  if (!columnNames(sql, "executions").has("last_activity_at")) {
+    sql.run("ALTER TABLE executions ADD COLUMN last_activity_at INTEGER");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -694,6 +713,7 @@ export function migrate(sql: Sql): void {
   migrateV10(sql);
   migrateV11(sql);
   migrateV12(sql);
+  migrateV13(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

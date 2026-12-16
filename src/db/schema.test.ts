@@ -49,14 +49,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 12 (v2..v12)", () => {
+  it("migrate() is idempotent and records schema_version = 13 (v2..v13)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("12");
+    expect(meta?.value).toBe("13");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -193,6 +193,8 @@ describe("schema", () => {
     expect(columnsOf("executions")).toEqual(
       expect.arrayContaining(["archive_state", "archive_due_at", "archive_attempts"]),
     );
+    // v13: deadline-extension activity stamp (nullable).
+    expect(columnsOf("executions")).toContain("last_activity_at");
 
     // v3 (Fix 1/Fix 9): pairing_keys table + github_installations.permissions.
     const pairingCols = sql
@@ -337,5 +339,69 @@ describe("schema", () => {
     expect(sql.one("SELECT status FROM executions WHERE id = 'old-exec'")).toEqual({
       status: "cancelled",
     });
+  });
+
+  it("v13 migration keeps v12 rows and yields a schema identical to a fresh DB", () => {
+    // A v12-shaped executions table (v1 columns + v6/v9/v10 ALTERs).
+    const migrated = nodeSql();
+    migrated.script(`
+      CREATE TABLE executions (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL, step_run_id TEXT NOT NULL,
+        daemon_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed','cancelled')),
+        agent_id TEXT, workspace_id TEXT, launch_intent TEXT NOT NULL,
+        completion_token_hash TEXT NOT NULL, startup_deadline_at INTEGER,
+        idle_deadline_at INTEGER, hard_deadline_at INTEGER NOT NULL,
+        summary TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        agent_session_id TEXT, prompt_partials TEXT,
+        archive_state TEXT, archive_due_at INTEGER,
+        archive_attempts INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent,
+        completion_token_hash, hard_deadline_at, created_at, updated_at)
+      VALUES ('surviving-exec', 'old-run', 'old-step', 'd1', 'running', '{}', 'hash',
+        9999999999999, 1000, 1000);
+    `);
+    migrate(migrated);
+
+    const fresh = nodeSql();
+    migrate(fresh);
+    const columns = (sql: ReturnType<typeof nodeSql>): string[] =>
+      sql.all<{ name: string }>("PRAGMA table_info(executions)").map((row) => row.name);
+    expect(columns(migrated)).toEqual(columns(fresh));
+    expect(columns(migrated)).toContain("last_activity_at");
+    // Every table's full column definition and the object-name set match.
+    const schemaShape = (sql: ReturnType<typeof nodeSql>): Record<string, unknown> => {
+      const tables = sql
+        .all<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map((row) => row.name);
+      const shape: Record<string, unknown> = {};
+      for (const table of tables) {
+        shape[table] = sql.all(`PRAGMA table_info(${table})`);
+      }
+      return shape;
+    };
+    expect(schemaShape(migrated)).toEqual(schemaShape(fresh));
+    const objectNames = (sql: ReturnType<typeof nodeSql>): string[] =>
+      sql
+        .all<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map((row) => row.name);
+    expect(objectNames(migrated)).toEqual(objectNames(fresh));
+    // Existing rows survive with a NULL stamp (baseline = created_at).
+    expect(
+      migrated.one<{ status: string; last_activity_at: number | null; created_at: number }>(
+        "SELECT status, last_activity_at, created_at FROM executions WHERE id = 'surviving-exec'",
+      ),
+    ).toEqual({ status: "running", last_activity_at: null, created_at: 1000 });
+    expect(
+      migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
+    ).toEqual({ value: "13" });
+    // Idempotent on the migrated DB too.
+    migrate(migrated);
+    expect(columns(migrated)).toEqual(columns(fresh));
   });
 });

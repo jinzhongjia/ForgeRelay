@@ -253,6 +253,7 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       startupDeadlineAt: execution.startup_deadline_at,
       idleDeadlineAt: execution.idle_deadline_at,
       hardDeadlineAt: execution.hard_deadline_at,
+      lastActivityAt: execution.last_activity_at,
       summary: execution.summary,
       error: execution.error,
       createdAt: execution.created_at,

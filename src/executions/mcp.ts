@@ -8,8 +8,13 @@ import {
   type FailureKind,
 } from "../failures";
 import { verifyCompletionToken } from "./completion";
-import { getAgentSessionById } from "./sessions";
-import { finishExecution, getExecution, isTerminalExecutionStatus } from "./lifecycle";
+import { getAgentSessionById, sessionActiveExecutionIds } from "./sessions";
+import {
+  finishExecution,
+  getExecution,
+  isTerminalExecutionStatus,
+  recordExecutionActivity,
+} from "./lifecycle";
 
 // Execution completion MCP endpoint (plan §5): JSON-RPC 2.0 over HTTP POST
 // at /agent-executions/{executionId}/mcp, Bearer = completion token.
@@ -171,6 +176,9 @@ export async function handleMcp(
   ) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  // Issue #29: an authenticated Hub MCP call is activity (throttled;
+  // a no-op once the execution is terminal).
+  recordExecutionActivity(ctx, executionId);
 
   let body: JsonRpcRequest;
   try {
@@ -243,6 +251,15 @@ export async function handleSessionMcp(
   const id = body.id ?? null;
   const params = isRecord(body.params) ? body.params : {};
 
+  // Issue #29: an authenticated session MCP call is activity. Session-
+  // level calls touch every live execution in the session; tools/call
+  // touches only the execution it targets (below).
+  if (method !== "tools/call") {
+    for (const liveId of sessionActiveExecutionIds(ctx, sessionId)) {
+      recordExecutionActivity(ctx, liveId);
+    }
+  }
+
   if (method.startsWith("notifications/")) {
     return new Response(null, { status: 202 });
   }
@@ -277,6 +294,7 @@ export async function handleSessionMcp(
       ) {
         return jsonRpcResult(id, toolFailure("Execution is not live in this agent session"));
       }
+      recordExecutionActivity(ctx, executionId);
       const { executionId: _executionId, ...rest } = args;
       return jsonRpcResult(id, await callTool(ctx, executionId, { name, arguments: rest }));
     }

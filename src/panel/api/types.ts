@@ -973,6 +973,7 @@ export interface ExecutionSummary {
   startupDeadlineAt: number | null;
   idleDeadlineAt: number | null;
   hardDeadlineAt: number;
+  lastActivityAt: number | null;
   summary: string | null;
   error: string | null;
   createdAt: number;

@@ -188,16 +188,6 @@ export function sessionHasTemporaryCredentials(ctx: HubContext, sessionId: strin
   });
 }
 
-/** Earliest hard deadline among the session's currently active executions. */
-export function earliestActiveSessionDeadline(ctx: HubContext, sessionId: string): number | null {
-  const row = ctx.sql.one<{ deadline: number | null }>(
-    "SELECT MIN(hard_deadline_at) AS deadline FROM executions WHERE agent_session_id = ? " +
-      "AND status IN ('pending', 'spawning', 'running')",
-    sessionId,
-  );
-  return row?.deadline ?? null;
-}
-
 export function stableJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => {
     if (typeof item === "object" && item !== null && !Array.isArray(item)) {

@@ -110,6 +110,10 @@ pnpm exec wrangler login
              - text: "${{ paseo.context }}"
    ```
 
+`max_runtime` is the time of the first deadline check: while the agent had activity in the last
+30 minutes, the deadline is extended by 30 minutes at a time (no overall cap) and the run deadline
+moves with it. A run still waiting for an offline device expires at its run deadline as before.
+
 The panel's System page lists any remaining setup problems. For edge protection, add Cloudflare WAF rate-limit
 rules for `/api/daemons/*` and `/panel/api/auth/*`. Roll back the Worker with `pnpm exec wrangler rollback`.
 Roll back a config by activating an older revision in the panel.

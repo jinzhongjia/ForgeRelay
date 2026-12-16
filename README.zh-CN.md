@@ -100,6 +100,8 @@ pnpm exec wrangler login
              - text: "${{ paseo.context }}"
    ```
 
+`max_runtime` 是首次截止检查的时刻：agent 近 30 分钟内有活动时，截止时间每次延长 30 分钟（无总上限），run 的截止时间同步延长。仍在等待离线设备的 run 仍按原 run 截止时间超时。
+
 面板「系统」页会列出还没处理好的部署问题。建议在 Cloudflare WAF 给 `/api/daemons/*` 和 `/panel/api/auth/*`
 加限流规则，作为边缘防护。Worker 回滚用 `pnpm exec wrangler rollback`；配置回滚就是在面板里把旧修订设为生效。
 

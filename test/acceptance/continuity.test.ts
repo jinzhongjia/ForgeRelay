@@ -222,6 +222,8 @@ describe("conversation continuity", () => {
     // Second comment arrives while the first agent is still active: steer,
     // no new create_agent, no new scoped token/lease, and the older live
     // execution/run is cancelled (not failed, no failure comment or 👎).
+    // Issue #29: time passes before the steering dispatch.
+    h.advance(5 * 60_000);
     await deliver(h, "d-2", "@forge follow-up while running");
     await h.tick();
     expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
@@ -259,7 +261,10 @@ describe("conversation continuity", () => {
       "SELECT hard_deadline_at FROM executions WHERE id = ?",
       second.id,
     );
-    expect(secondRow?.hard_deadline_at).toBe(firstRow?.hard_deadline_at);
+    // Issue #29: the steered execution gets its FULL step max_runtime
+    // from its own dispatch (5 min later here) — it no longer inherits
+    // the older execution's earliest deadline.
+    expect(secondRow?.hard_deadline_at).toBe((firstRow?.hard_deadline_at ?? 0) + 5 * 60_000);
 
     await answerWatch(h, "linux", second.id, "agent-1");
     await h.replyPrompt("linux", second.id);
