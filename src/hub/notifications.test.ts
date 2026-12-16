@@ -12,7 +12,7 @@ import {
 } from "./notifications";
 import { hubNotificationMarker } from "./comment-format";
 import type { SqlValue } from "../db/sql";
-import { expireRunDeadlines, succeedExecution } from "../executions/lifecycle";
+import { ACTIVITY_WINDOW_MS, expireRunDeadlines, succeedExecution } from "../executions/lifecycle";
 
 // Durable terminal-notification delivery (issue #21). These tests use the
 // recording GitHub fake as the remote issue state: createComment appends to
@@ -665,7 +665,12 @@ describe("durable terminal notifications", () => {
   it("run-timeout notification is atomic and retried through the durable queue", async () => {
     const ctx = makeTestContext();
     const runId = seedRun(ctx);
-    seedExecution(ctx, runId);
+    const executionId = seedExecution(ctx, runId);
+    ctx.sql.run(
+      "UPDATE executions SET last_activity_at = ? WHERE id = ?",
+      ctx.now() - ACTIVITY_WINDOW_MS - 1,
+      executionId,
+    );
     ctx.sql.run("UPDATE trigger_runs SET deadline_at = ? WHERE id = ?", ctx.now() - 1, runId);
     const restore = failCreateCommentOnce(ctx, new TypeError("GitHub unavailable"));
 
