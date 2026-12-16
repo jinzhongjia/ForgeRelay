@@ -11,6 +11,7 @@ import {
   processDueNotifications,
 } from "./notifications";
 import { hubNotificationMarker } from "./comment-format";
+import type { SqlValue } from "../db/sql";
 import { expireRunDeadlines, succeedExecution } from "../executions/lifecycle";
 
 // Durable terminal-notification delivery (issue #21). These tests use the
@@ -255,6 +256,77 @@ describe("durable terminal notifications", () => {
     expect(githubCalls(ctx, "listIssueComments").length).toBeGreaterThan(0);
   });
 
+  it("does not commit a mutation that finishes after its lease, then dedupes the retry", async () => {
+    const ctx = makeTestContext();
+    const runId = seedRun(ctx);
+    const executionId = seedExecution(ctx, runId);
+    const original = ctx.github.createComment;
+    ctx.github.createComment = async (installationId, repo, issueNumber, body) => {
+      const lease = notification(ctx, runId, "final_comment").lease_expires_at;
+      expect(lease).not.toBeNull();
+      // The client timeout policy should prevent this in production; if it
+      // ever happens anyway, the post-mutation commit must not be accepted.
+      ctx.clock.set((lease ?? ctx.now()) + 1);
+      return original(installationId, repo, issueNumber, body);
+    };
+
+    await succeedExecution(ctx, executionId, "fixed");
+
+    const pending = notification(ctx, runId, "final_comment");
+    expect(pending).toMatchObject({ status: "pending", attempts: 1, lease_expires_at: null });
+    expect(githubCalls(ctx, "createComment")).toHaveLength(1);
+    expect(ctx.fakes.github.results.issueComments).toHaveLength(1);
+
+    ctx.github.createComment = original;
+    await advanceToNextAttempt(ctx, pending);
+
+    expect(notification(ctx, runId, "final_comment").status).toBe("delivered");
+    expect(githubCalls(ctx, "createComment")).toHaveLength(1);
+    expect(ctx.fakes.github.results.issueComments).toHaveLength(1);
+  });
+
+  it("a read-only scanner that loses the lease never mutates or clobbers the winner", async () => {
+    const ctx = makeTestContext();
+    const runId = seedRun(ctx);
+    const executionId = seedExecution(ctx, runId);
+    const restore = failCreateCommentOnce(ctx, new TypeError("network down"));
+    await succeedExecution(ctx, executionId, "fixed");
+    restore();
+
+    const pending = notification(ctx, runId, "final_comment");
+    if (pending.next_attempt_at > ctx.now()) ctx.clock.set(pending.next_attempt_at);
+    const originalList = ctx.github.listIssueComments;
+    let competitorLease: number | null = null;
+    ctx.github.listIssueComments = async (installationId, repo, issueNumber, max) => {
+      if (competitorLease === null) {
+        const current = notification(ctx, runId, "final_comment");
+        expect(current.lease_expires_at).not.toBeNull();
+        ctx.clock.set((current.lease_expires_at ?? ctx.now()) + 1);
+        competitorLease = ctx.now() + NOTIFICATION_CLAIM_LEASE_MS;
+        // A competing claimant can take the expired lease while this scan is
+        // still read-only. The scan result is allowed to race; mutation is not.
+        ctx.sql.run(
+          "UPDATE pending_notifications SET attempts = attempts + 1, lease_expires_at = ?, updated_at = ? WHERE id = ?",
+          competitorLease,
+          ctx.now(),
+          current.id,
+        );
+      }
+      return originalList(installationId, repo, issueNumber, max);
+    };
+
+    await processDueNotifications(ctx);
+
+    const row = notification(ctx, runId, "final_comment");
+    expect(githubCalls(ctx, "createComment")).toHaveLength(1);
+    expect(ctx.fakes.github.results.issueComments).toHaveLength(0);
+    expect(row).toMatchObject({
+      status: "pending",
+      attempts: 3,
+      lease_expires_at: competitorLease,
+    });
+  });
+
   it("ignores a copied notification marker unless this GitHub App authored the comment", async () => {
     const ctx = makeTestContext();
     const runId = seedRun(ctx);
@@ -483,6 +555,36 @@ describe("durable terminal notifications", () => {
     // is idempotent, so this does not create a duplicate remote reaction.
     expect(githubCalls(ctx, "addReaction").filter((args) => args[3] === "+1")).toHaveLength(2);
     expect(githubCalls(ctx, "deleteReaction")).toHaveLength(2);
+  });
+
+  it("keeps a notification pending when the first-delivery scan itself fails", async () => {
+    const ctx = makeTestContext();
+    const runId = seedRun(ctx);
+    const executionId = seedExecution(ctx, runId);
+    const originalAll = ctx.sql.all;
+    let failScan = true;
+    ctx.sql.all = ((sql: string, ...params: SqlValue[]) => {
+      if (failScan && sql.includes("FROM pending_notifications")) {
+        throw new Error("sqlite scan failed");
+      }
+      return originalAll(sql, ...params);
+    }) as typeof ctx.sql.all;
+
+    await succeedExecution(ctx, executionId, "fixed");
+
+    expect(ctx.fakes.logs.some((entry) => entry.event === "notification_scan_failed")).toBe(true);
+    expect(notification(ctx, runId, "final_comment")).toMatchObject({
+      status: "pending",
+      attempts: 0,
+    });
+    expect(
+      ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId),
+    ).toEqual({ status: "succeeded" });
+
+    failScan = false;
+    ctx.sql.all = originalAll;
+    await processDueNotifications(ctx);
+    expect(notification(ctx, runId, "final_comment").status).toBe("delivered");
   });
 
   it("delivers a never-attempted notification after a post-commit DO restart", async () => {

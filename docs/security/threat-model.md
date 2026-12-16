@@ -137,12 +137,13 @@ a fully compromised owner device *outside* its daemon protocol role
 - **T1 WebCrypto primitives** (PBKDF2, HMAC, SHA-256, AES-GCM, RS256
   signing for the GitHub App JWT) are correct and constant-time compare
   helpers are used for every secret comparison.
-- **T2 Cloudflare platform semantics:** DO input-gate serialization and
-  `transactionSync` atomicity; Alarm durability (a set alarm eventually
-  fires — L2's weak-fairness assumption; the 10-min Cron reconcile is the
-  backstop, L8); hibernatable WebSocket delivery tagged by daemon;
-  `cf-connecting-ip` integrity for rate-limit keys *only* because requests
-  arrive through the Cloudflare edge (auth-plan §4).
+- **T2 Cloudflare platform semantics:** single-threaded DO execution,
+  input/output-gate semantics, and atomic synchronous SQLite
+  transactions/compare-and-swap updates; Alarm durability (a set alarm
+  eventually fires — L2's weak-fairness assumption; the 10-min Cron
+  reconcile is the backstop, L8); hibernatable WebSocket delivery tagged
+  by daemon; `cf-connecting-ip` integrity for rate-limit keys *only*
+  because requests arrive through the Cloudflare edge (auth-plan §4).
 - **T3 GitHub** correctly HMAC-signs webhooks with the configured secret,
   RS256-verifies App JWTs, honors installation-token scope/revocation,
   and redelivers only via the reconciliation API. For terminal-notification
@@ -217,7 +218,7 @@ termination without them.
 | L10 | **Accepted work is pinned.** Decisions (S5) and config versions (S27) captured at acceptance govern all retries/resends of that run, so progress never restarts from changed inputs. | L2 `RoutingImmutable`; L5 |
 | L11 | **Auth artifacts expire.** Pending setups, MFA challenges, and sessions (idle and absolute) eventually cease to be usable; lockouts lift after their bounded duration. | L2 `PendingSetupEventuallyEnds`, `ChallengeEventuallyEnds`, `SessionS1/S2EventuallyExpires`, `LockoutEventuallyLifts` |
 | L12 | **Setup/login progress is possible.** With a configured `SETUP_TOKEN` and no account, setup can complete; with correct password + fresh second factor, login can complete and failures reset — safety properties above are not vacuously true because these paths are dead. (Non-vacuity is also enforced mechanically by the broken-variant runs in L2/L3.) | L2 (reachable-state counts > 0, broken variants); L5 |
-| L13 | **Terminal notifications are durable, bounded, and convergent.** Each terminal run has at most one `pending_notifications` row per terminal-notification type, inserted atomically with the terminal transition; delivery attempts never affect run outcome, never exceed eight, honor `Retry-After`/rate-limit reset, and end in `delivered` or reasoned `abandoned`. A final comment is deduplicated by its per-notification hidden marker only when authored by this App's bot; the terminal reaction is recorded locally only after the remote terminal reaction add and 👀 delete succeed. Under fairness of the alarm and eventual non-permanent GitHub success before the attempt cap, the intended final comment/reaction is delivered; permanent failure abandons immediately instead of retrying forever. | L5 `terminal-notifications-model.test.ts` primary; focused implementation/migration tests; L4 exposure classification |
+| L13 | **Terminal notifications are durable, bounded, and convergent.** Each terminal run has at most one `pending_notifications` row per terminal-notification type, inserted atomically with the terminal transition; delivery attempts never affect run outcome, never exceed eight, honor `Retry-After`/rate-limit reset, and end in `delivered` or reasoned `abandoned`. A final comment is deduplicated by its per-notification hidden marker only when authored by this App's bot; mutating calls must first win an atomic lease compare-and-swap refresh, and a delivery commit is rejected if that lease expired or was lost. The terminal reaction is recorded locally only after the remote terminal reaction add and 👀 delete succeed. Under fairness of the alarm, the bounded GitHub-client timeout, and eventual non-permanent GitHub success before the attempt cap, the intended final comment/reaction is delivered; permanent failure abandons immediately instead of retrying forever. | L5 `terminal-notifications-model.test.ts` primary; focused implementation/migration tests; L4 exposure classification |
 
 ## 8. Residual risks and explicit gaps
 
@@ -230,9 +231,11 @@ termination without them.
   retries scan for the app-authored per-notification marker before reposting,
   and terminal reactions rely on GitHub's same-app/target/content idempotency
   plus add-before-delete ordering (L13). The remaining assumptions are DO
-  input serialization/alarm fairness (T2), GitHub author attribution and
-  reaction idempotency (T3), and a permanent permission/target failure being
-  a correct reason to abandon rather than retry forever.
+  SQLite compare-and-swap atomicity/alarm fairness (T2), the bounded
+  GitHub-client timeout underlying the mutation lease, GitHub author
+  attribution and reaction idempotency (T3), and a permanent
+  permission/target failure being a correct reason to abandon rather than
+  retry forever.
 - **Malicious daemon (C6)** can lie about agent state for *its own*
   executions and can run arbitrary local agents; S7/S8/S11 bound the
   damage to hub integrity and to tokens scoped per S13. Device-local

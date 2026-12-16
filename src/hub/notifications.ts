@@ -7,8 +7,9 @@ import { formatHubComment, hubNotificationMarker, type HubCommentKind } from "./
 // are written in one SQL transaction. Delivery is at-least-once: comments are
 // de-duplicated by a per-notification hidden marker, while GitHub reaction
 // creation is idempotent for the same user/content/target (HTTP 200 means the
-// reaction already existed). A claim lease makes a DO eviction in the middle
-// of an API call recoverable without allowing concurrent duplicate senders.
+// reaction already existed). A compare-and-swap claim lease makes a DO
+// eviction in the middle of an API call recoverable: read-only scans may
+// overlap, but every mutating call must first revalidate/extend the lease.
 
 export const NOTIFICATION_MAX_ATTEMPTS = 8;
 export const NOTIFICATION_BASE_DELAY_MS = 15_000;
@@ -179,6 +180,17 @@ class PermanentNotificationError extends Error {
   }
 }
 
+class NotificationLeaseLostError extends Error {
+  constructor() {
+    super("notification claim lease was lost before a mutating GitHub call");
+    this.name = "NotificationLeaseLostError";
+  }
+}
+
+interface NotificationLease {
+  current: number;
+}
+
 function objectProperty(error: unknown, property: string): unknown {
   if (error === null || typeof error !== "object") return undefined;
   return Reflect.get(error, property);
@@ -261,6 +273,9 @@ export function classifyNotificationError(
     stringProperty(error, "code") ??
     stringProperty(objectProperty(error, "cause"), "code") ??
     stringProperty(objectProperty(objectProperty(error, "cause"), "cause"), "code");
+  if (name === "NotificationLeaseLostError") {
+    return { retryable: true, kind: "lease_lost", retryAfterMs: 0 };
+  }
   if (
     name === "AbortError" ||
     name === "TimeoutError" ||
@@ -359,11 +374,40 @@ type DeliveryMutation = () => void;
 
 const NO_MUTATION: DeliveryMutation = () => {};
 
+/**
+ * Compare-and-swap revalidation immediately before a mutating GitHub call.
+ * Read-only work (for example comment scanning) may outlive the original
+ * lease and may overlap with another scanner. A writer must win this atomic
+ * refresh first; the loser stops before mutating. Each refresh is 30s, while
+ * every low-level GitHub fetch has a 10s abort timeout (token mint plus one
+ * API call therefore fits with margin), so a mutating call that respects the
+ * client timeout cannot still be in flight after its winner's lease expires.
+ */
+function refreshNotificationLease(
+  ctx: HubContext,
+  row: PendingNotificationRow,
+  lease: NotificationLease,
+): void {
+  const now = ctx.now();
+  const nextLease = now + NOTIFICATION_CLAIM_LEASE_MS;
+  const refreshed = ctx.sql.run(
+    "UPDATE pending_notifications SET lease_expires_at = ?, updated_at = ? " +
+      "WHERE id = ? AND status = 'pending' AND lease_expires_at = ?",
+    nextLease,
+    now,
+    row.id,
+    lease.current,
+  );
+  if (refreshed.changes === 0) throw new NotificationLeaseLostError();
+  lease.current = nextLease;
+}
+
 async function deliverFinalComment(
   ctx: HubContext,
   row: PendingNotificationRow,
   payload: FinalCommentPayload,
   attempts: number,
+  lease: NotificationLease,
 ): Promise<DeliveryMutation> {
   const run = loadRunTarget(ctx, row.run_id);
   if (run === undefined) {
@@ -392,9 +436,15 @@ async function deliverFinalComment(
         comment.authorType === "Bot" &&
         comment.body.includes(marker),
     );
-    if (alreadyDelivered) return NO_MUTATION;
+    if (alreadyDelivered) {
+      // The scan itself is read-only and may have outlived the first lease;
+      // revalidate before committing the deduplicated delivery decision.
+      refreshNotificationLease(ctx, row, lease);
+      return NO_MUTATION;
+    }
   }
 
+  refreshNotificationLease(ctx, row, lease);
   await ctx.github.createComment(
     run.installation_id,
     run.repo_full_name,
@@ -412,6 +462,7 @@ async function deliverTerminalReaction(
   ctx: HubContext,
   row: PendingNotificationRow,
   payload: TerminalReactionPayload,
+  lease: NotificationLease,
 ): Promise<DeliveryMutation> {
   const run = loadRunTarget(ctx, row.run_id);
   if (run === undefined) {
@@ -440,6 +491,7 @@ async function deliverTerminalReaction(
   // after a successful add cannot duplicate it. Then delete the accepted-run
   // 👀; a 404 there is success inside the client because the desired state is
   // already reached.
+  refreshNotificationLease(ctx, row, lease);
   const newReactionId = reactionIdOrNull(
     await ctx.github.addReaction(run.installation_id, run.repo_full_name, target, payload.content),
   );
@@ -453,6 +505,7 @@ async function deliverTerminalReaction(
     // the id mismatch is the only local evidence, so delete it rather than
     // trusting the legacy content marker. When the ids match, the stored id
     // is the terminal reaction itself and must not be deleted.
+    refreshNotificationLease(ctx, row, lease);
     await ctx.github.deleteReaction(
       run.installation_id,
       run.repo_full_name,
@@ -478,16 +531,20 @@ function commitDelivery(
   ctx: HubContext,
   row: PendingNotificationRow,
   mutate: DeliveryMutation,
+  lease: NotificationLease,
 ): void {
   const now = ctx.now();
   ctx.sql.transaction(() => {
     mutate();
     const updated = ctx.sql.run(
       "UPDATE pending_notifications SET status = 'delivered', lease_expires_at = NULL, " +
-        "last_error = NULL, delivered_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+        "last_error = NULL, delivered_at = ?, updated_at = ? WHERE id = ? AND status = 'pending' " +
+        "AND lease_expires_at = ? AND lease_expires_at > ?",
       now,
       now,
       row.id,
+      lease.current,
+      now,
     );
     if (updated.changes === 0) {
       throw new Error("notification is no longer pending");
@@ -516,18 +573,33 @@ function abandonNotification(
   reason: string,
   error: unknown | null,
   attempts: number,
-): void {
+  lease?: NotificationLease,
+): boolean {
   const now = ctx.now();
-  ctx.sql.run(
+  const baseSql =
     "UPDATE pending_notifications SET status = 'abandoned', lease_expires_at = NULL, " +
-      "abandon_reason = ?, last_error = ?, abandoned_at = ?, updated_at = ? " +
-      "WHERE id = ? AND status = 'pending'",
-    reason,
-    error === null ? null : sanitizeErrorMessage(error),
-    now,
-    now,
-    row.id,
-  );
+    "abandon_reason = ?, last_error = ?, abandoned_at = ?, updated_at = ? " +
+    "WHERE id = ? AND status = 'pending'";
+  const updated =
+    lease === undefined
+      ? ctx.sql.run(
+          baseSql,
+          reason,
+          error === null ? null : sanitizeErrorMessage(error),
+          now,
+          now,
+          row.id,
+        )
+      : ctx.sql.run(
+          `${baseSql} AND lease_expires_at = ?`,
+          reason,
+          error === null ? null : sanitizeErrorMessage(error),
+          now,
+          now,
+          row.id,
+          lease.current,
+        );
+  if (updated.changes === 0) return false;
   ctx.log(reason === "max_attempts" ? "error" : "warn", "notification_abandoned", {
     notificationId: row.id,
     runId: row.run_id,
@@ -536,6 +608,7 @@ function abandonNotification(
     reason,
     ...(error === null ? {} : { error: sanitizeErrorMessage(error) }),
   });
+  return true;
 }
 
 function randomUnit(ctx: HubContext): number {
@@ -553,22 +626,25 @@ function settleFailedAttempt(
   row: PendingNotificationRow,
   error: unknown,
   attempts: number,
+  lease: NotificationLease,
 ): void {
   const now = ctx.now();
   const decision = nextNotificationRetryAt(error, attempts, now, randomUnit(ctx));
   if (decision.abandon) {
-    abandonNotification(ctx, row, decision.reason, error, attempts);
+    abandonNotification(ctx, row, decision.reason, error, attempts, lease);
     return;
   }
   const assessment = classifyNotificationError(error, now);
-  ctx.sql.run(
+  const settled = ctx.sql.run(
     "UPDATE pending_notifications SET next_attempt_at = ?, lease_expires_at = NULL, " +
-      "last_error = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+      "last_error = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND lease_expires_at = ?",
     decision.retryAt,
     sanitizeErrorMessage(error),
     now,
     row.id,
+    lease.current,
   );
+  if (settled.changes === 0) return;
   ctx.log("warn", "notification_retry_scheduled", {
     notificationId: row.id,
     runId: row.run_id,
@@ -604,33 +680,43 @@ async function processNotification(ctx: HubContext, row: PendingNotificationRow)
   );
   if (claimed.changes === 0) return;
   const attempts = row.attempts + 1;
+  const lease: NotificationLease = { current: leaseExpiresAt };
 
   try {
     const parsed = parsePayload(row);
     const mutate =
       parsed.type === "final_comment"
-        ? await deliverFinalComment(ctx, row, parsed.value, attempts)
-        : await deliverTerminalReaction(ctx, row, parsed.value);
-    commitDelivery(ctx, row, mutate);
+        ? await deliverFinalComment(ctx, row, parsed.value, attempts, lease)
+        : await deliverTerminalReaction(ctx, row, parsed.value, lease);
+    commitDelivery(ctx, row, mutate, lease);
   } catch (error) {
-    settleFailedAttempt(ctx, row, error, attempts);
+    settleFailedAttempt(ctx, row, error, attempts, lease);
   }
 }
 
 /** Process due terminal notifications. Individual failures are settled in SQL and never thrown. */
 export async function processDueNotifications(ctx: HubContext): Promise<void> {
   const now = ctx.now();
-  const rows = ctx.sql.all<PendingNotificationRow>(
-    "SELECT id, run_id, type, payload, attempts, next_attempt_at, lease_expires_at, status, " +
-      "last_error, abandon_reason, created_at, updated_at, delivered_at, abandoned_at " +
-      "FROM pending_notifications WHERE status = 'pending' AND next_attempt_at <= ? " +
-      "AND (lease_expires_at IS NULL OR lease_expires_at <= ?) " +
-      "ORDER BY next_attempt_at ASC, " +
-      "CASE type WHEN 'final_comment' THEN 0 ELSE 1 END, created_at ASC, id ASC LIMIT ?",
-    now,
-    now,
-    MAX_NOTIFICATIONS_PER_CALL,
-  );
+  let rows: PendingNotificationRow[];
+  try {
+    rows = ctx.sql.all<PendingNotificationRow>(
+      "SELECT id, run_id, type, payload, attempts, next_attempt_at, lease_expires_at, status, " +
+        "last_error, abandon_reason, created_at, updated_at, delivered_at, abandoned_at " +
+        "FROM pending_notifications WHERE status = 'pending' AND next_attempt_at <= ? " +
+        "AND (lease_expires_at IS NULL OR lease_expires_at <= ?) " +
+        "ORDER BY next_attempt_at ASC, " +
+        "CASE type WHEN 'final_comment' THEN 0 ELSE 1 END, created_at ASC, id ASC LIMIT ?",
+      now,
+      now,
+      MAX_NOTIFICATIONS_PER_CALL,
+    );
+  } catch (error) {
+    // First delivery is explicitly best-effort at every call site: even a
+    // bookkeeping/query failure must not change an already-terminal run.
+    // Durable rows remain pending and the next alarm/cron pass retries.
+    ctx.log("error", "notification_scan_failed", { error: sanitizeErrorMessage(error) });
+    return;
+  }
   for (const row of rows) {
     try {
       await processNotification(ctx, row);
