@@ -95,7 +95,9 @@ describe("validatePartialContent", () => {
     expect(validatePartialContent("${{ event.bogus }}")).toEqual([
       "unknown template variable: event.bogus",
     ]);
-    expect(validatePartialContent("${{ event.number")).toEqual(["unterminated template expression"]);
+    expect(validatePartialContent("${{ event.number")).toEqual([
+      "unterminated template expression",
+    ]);
     expect(validatePartialContent("${{ }}")).toEqual(["empty template expression"]);
   });
 });

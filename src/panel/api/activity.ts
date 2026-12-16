@@ -48,7 +48,10 @@ export function handleListRuns(ac: PanelApiContext): Response {
   );
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
-  const nextCursor = rows.length > limit && last !== undefined ? encodeCursor({ at: last.created_at, id: last.id }) : null;
+  const nextCursor =
+    rows.length > limit && last !== undefined
+      ? encodeCursor({ at: last.created_at, id: last.id })
+      : null;
   const body: RunsResponse = { runs: page.map(toRunSummary), nextCursor };
   return jsonResponse(body);
 }
@@ -84,12 +87,16 @@ function runTimelineAnchors(
   runStatus: string,
   runUpdatedAt: number,
   stepRuns: ReadonlyArray<{ execution_id: string; status: string; updated_at: number }>,
-  executions: ReadonlyArray<{ id: string; status: string; agent_id: string | null; created_at: number; updated_at: number }>,
+  executions: ReadonlyArray<{
+    id: string;
+    status: string;
+    agent_id: string | null;
+    created_at: number;
+    updated_at: number;
+  }>,
 ): { dispatchedAt: number | null; startedAt: number | null; finishedAt: number | null } {
   const dispatchedAt =
-    executions.length > 0
-      ? Math.min(...executions.map((execution) => execution.created_at))
-      : null;
+    executions.length > 0 ? Math.min(...executions.map((execution) => execution.created_at)) : null;
   const stepByExecutionId = new Map(stepRuns.map((step) => [step.execution_id, step]));
   const startedCandidates = executions
     .filter(
@@ -100,7 +107,9 @@ function runTimelineAnchors(
     )
     .map((execution) => {
       const step = stepByExecutionId.get(execution.id);
-      return step !== undefined && step.status === "running" ? step.updated_at : execution.updated_at;
+      return step !== undefined && step.status === "running"
+        ? step.updated_at
+        : execution.updated_at;
     });
   const startedAt = startedCandidates.length > 0 ? Math.min(...startedCandidates) : null;
   const finishedAt = TERMINAL_RUN_STATUSES.has(runStatus) ? runUpdatedAt : null;
@@ -178,7 +187,9 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
   // A minimal fail-before-send intent has no agent, so the execution then
   // honestly reports null instead of displaying the never-dispatched config.
   const revision = getRevision(ac.ctx.sql, run.project_id, run.config_version);
-  const triggerDef = revision?.config.triggers.find((candidate) => candidate.name === run.trigger_name);
+  const triggerDef = revision?.config.triggers.find(
+    (candidate) => candidate.name === run.trigger_name,
+  );
   const stepAgentById = new Map<string, AgentSelection>();
   for (const step of triggerDef?.steps ?? []) {
     const agent = parseAgentSelection(step.agent);

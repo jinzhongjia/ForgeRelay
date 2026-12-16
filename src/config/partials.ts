@@ -1,9 +1,5 @@
 import { sha256Hex } from "../security/crypto";
-import {
-  STATIC_TEMPLATE_VARIABLES,
-  extractVariables,
-  validateTemplate,
-} from "./template";
+import { STATIC_TEMPLATE_VARIABLES, extractVariables, validateTemplate } from "./template";
 
 // Prompt partials (upstream `.reference/hub/src/config/prompt-partials.ts`
 // + `prompt-partial-limits.ts`, ported). Deviations from upstream, per the

@@ -195,7 +195,9 @@ export function PartialsPage() {
   const [currentVersion, setCurrentVersion] = createSignal<number | null>(null);
   const [currentContent, setCurrentContent] = createSignal("");
   const [selectedVersion, setSelectedVersion] = createSignal<number | null>(null);
-  const [selectedRevision, setSelectedRevision] = createSignal<PartialRevisionResponse | null>(null);
+  const [selectedRevision, setSelectedRevision] = createSignal<PartialRevisionResponse | null>(
+    null,
+  );
   const [selectionError, setSelectionError] = createSignal<string | null>(null);
 
   const selectedDiff = createMemo(() =>
@@ -309,7 +311,14 @@ export function PartialsPage() {
           <Table
             loading
             caption="提示词片段"
-            columns={[{ label: "路径" }, { label: "版本" }, { label: "大小" }, { label: "更新时间" }, { label: "更新者" }, { label: "操作" }]}
+            columns={[
+              { label: "路径" },
+              { label: "版本" },
+              { label: "大小" },
+              { label: "更新时间" },
+              { label: "更新者" },
+              { label: "操作" },
+            ]}
           />
         </Match>
         <Match when={partialsRes.error !== undefined}>
@@ -322,89 +331,30 @@ export function PartialsPage() {
           <Show when={partialsRes()}>
             {(data) => (
               <>
-              <Table
-                caption="提示词片段"
-                empty={data().partials.length === 0}
-                emptyTitle="暂无片段"
-                emptyDescription="点击「新建片段」创建第一篇全局片段，然后在配置的 prompt 里用 include 引用它。"
-                columns={[
-                  { label: "路径" },
-                  { label: "版本" },
-                  { label: "大小" },
-                  { label: "更新时间" },
-                  { label: "更新者" },
-                  { label: "操作" },
-                ]}
-              >
-                <For each={data().partials}>
-                  {(partial) => (
-                    <tr>
-                      <td>{partial.path}</td>
-                      <td>v{partial.version}</td>
-                      <td>{partial.bytes.toLocaleString()} B</td>
-                      <td>
-                        <RelativeTime time={partial.updatedAt} />
-                      </td>
-                      <td>{partial.updatedBy}</td>
-                      <td>
-                        <span class="cell-actions">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void loadHistory(partial.path)}
-                          >
-                            <History size={14} />
-                            历史
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void openEdit(partial)}
-                          >
-                            <Pencil size={14} />
-                            编辑
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTarget(partial);
-                            }}
-                          >
-                            <Trash2 size={14} />
-                            删除
-                          </Button>
-                        </span>
-                      </td>
-                    </tr>
-                  )}
-                </For>
-              </Table>
-              <Show when={(data().deleted ?? []).length > 0}>
-                <h2>已删除片段</h2>
-                <p class="muted">
-                  以下片段当前已删除；打开历史后选择任一未删除版本即可恢复（恢复会生成新版本）。
-                </p>
                 <Table
-                  caption="已删除片段"
+                  caption="提示词片段"
+                  empty={data().partials.length === 0}
+                  emptyTitle="暂无片段"
+                  emptyDescription="点击「新建片段」创建第一篇全局片段，然后在配置的 prompt 里用 include 引用它。"
                   columns={[
                     { label: "路径" },
-                    { label: "删除版本" },
-                    { label: "删除时间" },
-                    { label: "删除者" },
+                    { label: "版本" },
+                    { label: "大小" },
+                    { label: "更新时间" },
+                    { label: "更新者" },
                     { label: "操作" },
                   ]}
                 >
-                  <For each={data().deleted ?? []}>
+                  <For each={data().partials}>
                     {(partial) => (
                       <tr>
                         <td>{partial.path}</td>
-                        <td>v{partial.version}（已删除）</td>
+                        <td>v{partial.version}</td>
+                        <td>{partial.bytes.toLocaleString()} B</td>
                         <td>
                           <RelativeTime time={partial.updatedAt} />
                         </td>
-                        <td>{partial.updatedBy ?? "—"}</td>
+                        <td>{partial.updatedBy}</td>
                         <td>
                           <span class="cell-actions">
                             <Button
@@ -415,13 +365,72 @@ export function PartialsPage() {
                               <History size={14} />
                               历史
                             </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void openEdit(partial)}
+                            >
+                              <Pencil size={14} />
+                              编辑
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(partial);
+                              }}
+                            >
+                              <Trash2 size={14} />
+                              删除
+                            </Button>
                           </span>
                         </td>
                       </tr>
                     )}
                   </For>
                 </Table>
-              </Show>
+                <Show when={(data().deleted ?? []).length > 0}>
+                  <h2>已删除片段</h2>
+                  <p class="muted">
+                    以下片段当前已删除；打开历史后选择任一未删除版本即可恢复（恢复会生成新版本）。
+                  </p>
+                  <Table
+                    caption="已删除片段"
+                    columns={[
+                      { label: "路径" },
+                      { label: "删除版本" },
+                      { label: "删除时间" },
+                      { label: "删除者" },
+                      { label: "操作" },
+                    ]}
+                  >
+                    <For each={data().deleted ?? []}>
+                      {(partial) => (
+                        <tr>
+                          <td>{partial.path}</td>
+                          <td>v{partial.version}（已删除）</td>
+                          <td>
+                            <RelativeTime time={partial.updatedAt} />
+                          </td>
+                          <td>{partial.updatedBy ?? "—"}</td>
+                          <td>
+                            <span class="cell-actions">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => void loadHistory(partial.path)}
+                              >
+                                <History size={14} />
+                                历史
+                              </Button>
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+                    </For>
+                  </Table>
+                </Show>
               </>
             )}
           </Show>
@@ -503,7 +512,12 @@ export function PartialsPage() {
             <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
               取消
             </Button>
-            <Button variant="danger" loading={deleting()} disabled={deleting()} onClick={() => void doDelete()}>
+            <Button
+              variant="danger"
+              loading={deleting()}
+              disabled={deleting()}
+              onClick={() => void doDelete()}
+            >
               确认删除
             </Button>
           </>
@@ -533,10 +547,7 @@ export function PartialsPage() {
             {historyError()}
           </p>
         </Show>
-        <Show
-          when={!historyLoading()}
-          fallback={<p class="muted">正在加载历史版本…</p>}
-        >
+        <Show when={!historyLoading()} fallback={<p class="muted">正在加载历史版本…</p>}>
           <div class="stack">
             <ul>
               <For each={historyRevisions()}>
@@ -581,7 +592,7 @@ export function PartialsPage() {
                       ? "当前片段已删除，以下差异即该版本相对空内容的全部新增行。"
                       : `相对当前版本 v${currentVersion()}：「+」为该版本新增、「-」为当前版本独有。`}
                   </p>
-                  <div class="diff-box" aria-label="与当前内容的差异">
+                  <section class="diff-box" aria-label="与当前内容的差异">
                     <For each={selectedDiff()}>
                       {(line) => (
                         <div
@@ -591,7 +602,7 @@ export function PartialsPage() {
                         </div>
                       )}
                     </For>
-                  </div>
+                  </section>
                   <Show
                     when={!revision().deleted && selectedVersion() !== currentVersion()}
                     fallback={
@@ -635,7 +646,12 @@ export function PartialsPage() {
             <Button variant="ghost" onClick={() => setRestoreTarget(null)}>
               取消
             </Button>
-            <Button variant="primary" loading={restoring()} disabled={restoring()} onClick={() => void doRestore()}>
+            <Button
+              variant="primary"
+              loading={restoring()}
+              disabled={restoring()}
+              onClick={() => void doRestore()}
+            >
               确认恢复
             </Button>
           </>

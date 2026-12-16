@@ -132,8 +132,7 @@ export function createAppJwt(
   if (typeof appIdOrOptions === "object") {
     const options = appIdOrOptions;
     const pem = options.privateKeyPem ?? options.privateKey ?? "";
-    const at =
-      options.nowMs ?? (options.now !== undefined ? resolveNow(options.now) : Date.now());
+    const at = options.nowMs ?? (options.now !== undefined ? resolveNow(options.now) : Date.now());
     return createAppJwtInternal(options.appId, pem, at);
   }
   return createAppJwtInternal(appIdOrOptions, privateKeyPem ?? "", nowMs ?? Date.now());
@@ -189,8 +188,7 @@ export function parseLinkHeader(header: string | null | undefined): Record<strin
   const links: Record<string, string> = {};
   if (header === null || header === undefined || header === "") return links;
   const pattern = /<([^>]+)>\s*;\s*rel="([^"]+)"/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(header)) !== null) {
+  for (const match of header.matchAll(pattern)) {
     links[match[2] as string] = match[1] as string;
   }
   return links;
@@ -256,8 +254,7 @@ export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitH
     init.body = JSON.stringify(options.body);
   }
   const response = (await options.fetchFn(options.url, init)) as Response;
-  const status =
-    typeof response.status === "number" ? response.status : response.ok ? 200 : 500;
+  const status = typeof response.status === "number" ? response.status : response.ok ? 200 : 500;
   const data = await readResponseBody(response);
   const ok = status >= 200 && status < 300;
   if (!ok) {
@@ -393,10 +390,7 @@ export class InstallationTokens {
     if (existing !== undefined) {
       const entry = await existing;
       const rechecked = this.cache.get(installationId);
-      if (
-        rechecked !== undefined &&
-        rechecked.expiresAt - REFRESH_WINDOW_MS > this.nowMs()
-      ) {
+      if (rechecked !== undefined && rechecked.expiresAt - REFRESH_WINDOW_MS > this.nowMs()) {
         return rechecked.token;
       }
       return entry.token;
@@ -535,14 +529,16 @@ export class InstallationTokens {
       token: jwt,
       body,
     });
-    const data = (result.data ?? {}) as { token?: unknown; expires_at?: unknown; expiresAt?: unknown };
+    const data = (result.data ?? {}) as {
+      token?: unknown;
+      expires_at?: unknown;
+      expiresAt?: unknown;
+    };
     if (typeof data.token !== "string" || data.token.length === 0) {
       throw new GitHubApiError(result.status, "GitHub installation token response missing token");
     }
     const parsedExpiry = parseGitHubTime(data.expires_at ?? data.expiresAt);
-    const expiresAt = Number.isFinite(parsedExpiry)
-      ? parsedExpiry
-      : this.nowMs() + 60 * 60 * 1000;
+    const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : this.nowMs() + 60 * 60 * 1000;
     return { token: data.token, expiresAt };
   }
 }

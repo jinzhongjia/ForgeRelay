@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, it } from "vitest";
 import fc from "fast-check";
 import { makeTestContext, type TestContext } from "../../helpers";
 import {
@@ -58,28 +58,63 @@ type Cmd =
 
 const commandArb: fc.Arbitrary<Cmd> = fc.oneof(
   fc.record({ kind: fc.constant<"setupStart">("setupStart"), tokenOk: fc.boolean() }),
-  fc.record({ kind: fc.constant<"setupFinish">("setupFinish"), codeKind: fc.constantFrom("right" as const, "wrong" as const) }),
+  fc.record({
+    kind: fc.constant<"setupFinish">("setupFinish"),
+    codeKind: fc.constantFrom("right" as const, "wrong" as const),
+  }),
   fc.record({ kind: fc.constant<"login">("login"), passwordOk: fc.boolean() }),
   fc.record({ kind: fc.constant<"login">("login"), passwordOk: fc.boolean() }),
   fc.record({
     kind: fc.constant<"mfa">("mfa"),
-    codeKind: fc.constantFrom("right" as const, "wrong" as const, "replay" as const, "recoveryFresh" as const, "recoveryUsed" as const),
+    codeKind: fc.constantFrom(
+      "right" as const,
+      "wrong" as const,
+      "replay" as const,
+      "recoveryFresh" as const,
+      "recoveryUsed" as const,
+    ),
   }),
   fc.record({
     kind: fc.constant<"mfa">("mfa"),
-    codeKind: fc.constantFrom("right" as const, "wrong" as const, "replay" as const, "recoveryFresh" as const, "recoveryUsed" as const),
+    codeKind: fc.constantFrom(
+      "right" as const,
+      "wrong" as const,
+      "replay" as const,
+      "recoveryFresh" as const,
+      "recoveryUsed" as const,
+    ),
   }),
   fc.record({
     kind: fc.constant<"advance">("advance"),
-    ms: fc.constantFrom(31_000, 61_000, 301_000, 3_600_000, 13 * 3_600_000, 2 * 86_400_000, 8 * 86_400_000),
+    ms: fc.constantFrom(
+      31_000,
+      61_000,
+      301_000,
+      3_600_000,
+      13 * 3_600_000,
+      2 * 86_400_000,
+      8 * 86_400_000,
+    ),
   }),
   fc.constant({ kind: "logout" } as Cmd),
-  fc.record({ kind: fc.constant<"revokeSession">("revokeSession"), target: fc.constantFrom("current" as const, "other" as const, "stale" as const) }),
-  fc.record({ kind: fc.constant<"changePassword">("changePassword"), variant: fc.constantFrom("ok" as const, "wrongCurrent" as const, "wrongCode" as const) }),
+  fc.record({
+    kind: fc.constant<"revokeSession">("revokeSession"),
+    target: fc.constantFrom("current" as const, "other" as const, "stale" as const),
+  }),
+  fc.record({
+    kind: fc.constant<"changePassword">("changePassword"),
+    variant: fc.constantFrom("ok" as const, "wrongCurrent" as const, "wrongCode" as const),
+  }),
   fc.record({ kind: fc.constant<"createApiKey">("createApiKey"), codeOk: fc.boolean() }),
   fc.constant({ kind: "revokeApiKey" } as Cmd),
-  fc.record({ kind: fc.constant<"useApiKey">("useApiKey"), target: fc.constantFrom("debug" as const, "nonDebug" as const, "mutation" as const) }),
-  fc.record({ kind: fc.constant<"useStaleCookie">("useStaleCookie"), staleKind: fc.constantFrom("session" as const, "mfa" as const, "garbage" as const) }),
+  fc.record({
+    kind: fc.constant<"useApiKey">("useApiKey"),
+    target: fc.constantFrom("debug" as const, "nonDebug" as const, "mutation" as const),
+  }),
+  fc.record({
+    kind: fc.constant<"useStaleCookie">("useStaleCookie"),
+    staleKind: fc.constantFrom("session" as const, "mfa" as const, "garbage" as const),
+  }),
 );
 
 interface SessionModel {
@@ -160,9 +195,14 @@ async function runSequence(commands: Cmd[]): Promise<void> {
     ipSeq: 0,
   };
   const now = (): number => ctx.now();
-  const nextIp = (): string => `203.0.113.${(model.ipSeq = (model.ipSeq % 250) + 1)}`;
+  const nextIp = (): string => {
+    model.ipSeq = (model.ipSeq % 250) + 1;
+    return `203.0.113.${model.ipSeq}`;
+  };
   const accountRow = (): AccountRow | undefined =>
-    ctx.sql.one<AccountRow>("SELECT id, username, totp_last_counter, failed_logins, locked_until FROM accounts LIMIT 1");
+    ctx.sql.one<AccountRow>(
+      "SELECT id, username, totp_last_counter, failed_logins, locked_until FROM accounts LIMIT 1",
+    );
   const isLocked = (): boolean => {
     const a = accountRow();
     return a !== undefined && a.locked_until !== null && now() < a.locked_until;
@@ -171,7 +211,12 @@ async function runSequence(commands: Cmd[]): Promise<void> {
     ctx.sql.one<SessionRow>("SELECT * FROM sessions WHERE id_hash = ?", idHash);
   const sessionValidNow = (s: SessionModel): boolean => {
     const row = sessionRow(s.idHash);
-    return row !== undefined && row.revoked_at === null && now() < row.expires_at && now() < row.idle_expires_at;
+    return (
+      row !== undefined &&
+      row.revoked_at === null &&
+      now() < row.expires_at &&
+      now() < row.idle_expires_at
+    );
   };
   const currentSession = (): SessionModel | undefined =>
     model.currentSession >= 0 ? model.sessions[model.currentSession] : undefined;
@@ -185,11 +230,17 @@ async function runSequence(commands: Cmd[]): Promise<void> {
     body: unknown,
     opts: { cookie?: string; authorization?: string } = {},
   ): Promise<Response> =>
-    client.request(method, path, body, { ip: nextIp(), cookie: opts.cookie ?? null, authorization: opts.authorization ?? null });
+    client.request(method, path, body, {
+      ip: nextIp(),
+      cookie: opts.cookie ?? null,
+      authorization: opts.authorization ?? null,
+    });
 
   const expectStatus = (cmd: Cmd, res: Response, expected: number): void => {
     if (res.status !== expected) {
-      throw new Error(`cmd ${JSON.stringify(cmd)} at t=${now()}: expected HTTP ${expected}, got ${res.status}`);
+      throw new Error(
+        `cmd ${JSON.stringify(cmd)} at t=${now()}: expected HTTP ${expected}, got ${res.status}`,
+      );
     }
   };
   const pushSession = async (res: Response, via: SessionModel["via"]): Promise<void> => {
@@ -206,7 +257,8 @@ async function runSequence(commands: Cmd[]): Promise<void> {
     });
     model.currentSession = model.sessions.length - 1;
   };
-  const latestChallenge = (): ChallengeModel | undefined => model.challenges[model.challenges.length - 1];
+  const latestChallenge = (): ChallengeModel | undefined =>
+    model.challenges[model.challenges.length - 1];
   const challengePending = (c: ChallengeModel): boolean =>
     !c.consumed && now() < c.expiresAt && c.attempts < 5;
   const failMfaAttempt = (c: ChallengeModel): void => {
@@ -220,66 +272,89 @@ async function runSequence(commands: Cmd[]): Promise<void> {
     };
     // Setup at most once; account count agrees with the model.
     const accounts = ctx.sql.all("SELECT id FROM accounts");
-    if (accounts.length !== (model.accountExists ? 1 : 0)) fail(`accounts=${accounts.length} model=${model.accountExists}`);
+    if (accounts.length !== (model.accountExists ? 1 : 0))
+      fail(`accounts=${accounts.length} model=${model.accountExists}`);
     if (model.setupsCompleted > 1) fail(`setupsCompleted=${model.setupsCompleted}`);
     const acct = accountRow();
     if (acct !== undefined) {
       if (acct.username !== FORMAL_USERNAME) fail("username mismatch");
       if (acct.totp_last_counter !== model.lastCounter) {
-        fail(`totp_last_counter=${acct.totp_last_counter} model=${model.lastCounter} (counter accepted twice or lost)`);
+        fail(
+          `totp_last_counter=${acct.totp_last_counter} model=${model.lastCounter} (counter accepted twice or lost)`,
+        );
       }
       if (acct.locked_until !== null && acct.locked_until > now() + LOCKOUT_MAX_MS) {
         fail(`locked_until=${acct.locked_until} exceeds now+MAX (lockout bound)`);
       }
-      if (acct.locked_until !== null && now() < acct.locked_until && acct.failed_logins < LOCKOUT_THRESHOLD) {
+      if (
+        acct.locked_until !== null &&
+        now() < acct.locked_until &&
+        acct.failed_logins < LOCKOUT_THRESHOLD
+      ) {
         fail(`locked with failed_logins=${acct.failed_logins} < ${LOCKOUT_THRESHOLD}`);
       }
       // Recovery codes: 10 rows, used count agrees, plaintext never stored.
-      const recRows = ctx.sql.all<{ code_hash: string; used_at: number | null }>("SELECT code_hash, used_at FROM recovery_codes");
+      const recRows = ctx.sql.all<{ code_hash: string; used_at: number | null }>(
+        "SELECT code_hash, used_at FROM recovery_codes",
+      );
       if (recRows.length !== 10) fail(`recovery_codes=${recRows.length}`);
       const usedCount = recRows.filter((r) => r.used_at !== null).length;
-      if (usedCount !== model.usedRecovery.size) fail(`recovery used=${usedCount} model=${model.usedRecovery.size}`);
+      if (usedCount !== model.usedRecovery.size)
+        fail(`recovery used=${usedCount} model=${model.usedRecovery.size}`);
       const recDump = JSON.stringify(recRows);
-      for (const code of model.recoveryCodes) if (recDump.includes(code)) fail("plaintext recovery code stored");
+      for (const code of model.recoveryCodes)
+        if (recDump.includes(code)) fail("plaintext recovery code stored");
     }
     // Sessions: DB rows correspond 1:1 to both-factor issuances; flags agree.
     const sessRows = ctx.sql.all<SessionRow>("SELECT * FROM sessions");
     if (sessRows.length !== model.sessions.length) {
-      fail(`sessions db=${sessRows.length} model=${model.sessions.length} (phantom or lost session)`);
+      fail(
+        `sessions db=${sessRows.length} model=${model.sessions.length} (phantom or lost session)`,
+      );
     }
     const byHash = new Map(model.sessions.map((s) => [s.idHash, s]));
     for (const row of sessRows) {
       const m = byHash.get(row.id_hash);
       if (m === undefined) fail(`unknown session row ${row.id_hash.slice(0, 12)}`);
-      if ((row.revoked_at !== null) !== (m as SessionModel).revoked) fail(`session revoked flag diverged for ${row.id_hash.slice(0, 12)}`);
-      if (row.expires_at !== (m as SessionModel).createdAt + SESSION_ABSOLUTE_MS) fail("absolute expiry mismatch");
+      if ((row.revoked_at !== null) !== (m as SessionModel).revoked)
+        fail(`session revoked flag diverged for ${row.id_hash.slice(0, 12)}`);
+      if (row.expires_at !== (m as SessionModel).createdAt + SESSION_ABSOLUTE_MS)
+        fail("absolute expiry mismatch");
       if (row.idle_expires_at > row.expires_at) fail("idle expiry beyond absolute");
       if ((m as SessionModel).via === undefined) fail("session without factor provenance");
     }
     // MFA challenges: pending model challenges are present in DB with the
     // modelled attempt count; consumed ones are absent.
-    const chalRows = ctx.sql.all<{ id_hash: string; attempts: number; expires_at: number }>("SELECT id_hash, attempts, expires_at FROM mfa_challenges");
+    const chalRows = ctx.sql.all<{ id_hash: string; attempts: number; expires_at: number }>(
+      "SELECT id_hash, attempts, expires_at FROM mfa_challenges",
+    );
     const chalByHash = new Map(model.challenges.map((c) => [c.idHash, c]));
     for (const row of chalRows) {
-      if (!chalByHash.has(row.id_hash)) fail(`unknown mfa challenge row ${row.id_hash.slice(0, 12)}`);
+      if (!chalByHash.has(row.id_hash))
+        fail(`unknown mfa challenge row ${row.id_hash.slice(0, 12)}`);
     }
     for (const c of model.challenges) {
       const row = chalRows.find((r) => r.id_hash === c.idHash);
       if (challengePending(c)) {
         if (row === undefined) fail("pending challenge missing from DB");
-        else if (row.attempts !== c.attempts) fail(`challenge attempts db=${row.attempts} model=${c.attempts}`);
+        else if (row.attempts !== c.attempts)
+          fail(`challenge attempts db=${row.attempts} model=${c.attempts}`);
       } else if (c.consumed && row !== undefined) {
         fail("consumed challenge still present in DB");
       }
     }
     // API keys: rows, revocation flags, and no plaintext keys stored.
-    const keyRows = ctx.sql.all<{ id: string; key_hash: string; revoked_at: number | null }>("SELECT id, key_hash, revoked_at FROM api_keys");
-    if (keyRows.length !== model.keys.length) fail(`api_keys db=${keyRows.length} model=${model.keys.length}`);
+    const keyRows = ctx.sql.all<{ id: string; key_hash: string; revoked_at: number | null }>(
+      "SELECT id, key_hash, revoked_at FROM api_keys",
+    );
+    if (keyRows.length !== model.keys.length)
+      fail(`api_keys db=${keyRows.length} model=${model.keys.length}`);
     const keyById = new Map(model.keys.map((k) => [k.id, k]));
     for (const row of keyRows) {
       const m = keyById.get(row.id);
       if (m === undefined) fail("unknown api key row");
-      if (((row.revoked_at !== null) as boolean) !== (m as KeyModel).revoked) fail("api key revoked flag diverged");
+      if (((row.revoked_at !== null) as boolean) !== (m as KeyModel).revoked)
+        fail("api key revoked flag diverged");
       if (row.key_hash === (m as KeyModel).key) fail("plaintext api key stored");
     }
   };
@@ -297,7 +372,10 @@ async function runSequence(commands: Cmd[]): Promise<void> {
           expectStatus(cmd, res, 401);
         } else {
           expectStatus(cmd, res, 200);
-          const body = (await res.clone().json().catch(() => ({}))) as { secret?: string };
+          const body = (await res
+            .clone()
+            .json()
+            .catch(() => ({}))) as { secret?: string };
           // res body was not consumed above (we cloned before reading in expect path) —
           // read the real body now:
           const text = await res.text().catch(() => "");
@@ -310,7 +388,8 @@ async function runSequence(commands: Cmd[]): Promise<void> {
         break;
       }
       case "setupFinish": {
-        const pendingOk = model.pendingSecret !== null && now() < model.pendingExpiresAt && !model.accountExists;
+        const pendingOk =
+          model.pendingSecret !== null && now() < model.pendingExpiresAt && !model.accountExists;
         const code =
           model.pendingSecret !== null
             ? cmd.codeKind === "right"
@@ -386,7 +465,9 @@ async function runSequence(commands: Cmd[]): Promise<void> {
               return { code: model.lastCode ?? "000000" };
             case "recoveryFresh": {
               const fresh = model.recoveryCodes.find((c) => !model.usedRecovery.has(c));
-              return fresh !== undefined ? { recoveryCode: fresh } : { recoveryCode: "AAAAA-AAAAA" };
+              return fresh !== undefined
+                ? { recoveryCode: fresh }
+                : { recoveryCode: "AAAAA-AAAAA" };
             }
             case "recoveryUsed": {
               const used = [...model.usedRecovery][0];
@@ -405,9 +486,12 @@ async function runSequence(commands: Cmd[]): Promise<void> {
         } else if (lockedBefore) {
           expectStatus(cmd, res, 429);
           await res.text();
-        } else if (cmd.codeKind === "recoveryFresh" && model.recoveryCodes.some((c) => !model.usedRecovery.has(c))) {
+        } else if (
+          cmd.codeKind === "recoveryFresh" &&
+          model.recoveryCodes.some((c) => !model.usedRecovery.has(c))
+        ) {
           expectStatus(cmd, res, 200);
-          const body = await (async (): Promise<Record<string,string>> => {
+          const body = await (async (): Promise<Record<string, string>> => {
             const b = await bodyFor();
             return b;
           })();
@@ -422,7 +506,10 @@ async function runSequence(commands: Cmd[]): Promise<void> {
           failMfaAttempt(presented);
         } else if (cmd.codeKind === "right") {
           const counter = counterForTime(now());
-          if (model.totpSecret !== null && (model.lastCounter === null || counter > model.lastCounter)) {
+          if (
+            model.totpSecret !== null &&
+            (model.lastCounter === null || counter > model.lastCounter)
+          ) {
             expectStatus(cmd, res, 200);
             presented.consumed = true;
             model.lastCounter = counter;
@@ -473,7 +560,8 @@ async function runSequence(commands: Cmd[]): Promise<void> {
           target = model.sessions.find((s) => s.revoked || !sessionValidNow(s)) ?? currentSession();
         }
         if (target !== undefined) targetId = target.idHash;
-        const targetRowRevokedAt = target !== undefined ? sessionRow(target.idHash)?.revoked_at : undefined;
+        const targetRowRevokedAt =
+          target !== undefined ? sessionRow(target.idHash)?.revoked_at : undefined;
         const res = await request(
           "POST",
           `/panel/api/account/sessions/${encodeURIComponent(targetId)}/revoke`,
@@ -503,7 +591,8 @@ async function runSequence(commands: Cmd[]): Promise<void> {
             : cmd.variant === "wrongCode"
               ? await wrongTotpFor(secret, now())
               : await totpFor(secret, now());
-        const currentPassword = cmd.variant === "wrongCurrent" ? "wrong-current-pw-42" : model.password;
+        const currentPassword =
+          cmd.variant === "wrongCurrent" ? "wrong-current-pw-42" : model.password;
         const res = await request(
           "POST",
           "/panel/api/account/password",
@@ -538,7 +627,11 @@ async function runSequence(commands: Cmd[]): Promise<void> {
         const actor = actorCookie();
         const secret = model.totpSecret ?? "";
         const code =
-          secret === "" ? "000000" : cmd.codeOk ? await totpFor(secret, now()) : await wrongTotpFor(secret, now());
+          secret === ""
+            ? "000000"
+            : cmd.codeOk
+              ? await totpFor(secret, now())
+              : await wrongTotpFor(secret, now());
         const res = await request(
           "POST",
           "/panel/api/account/api-keys",
@@ -558,7 +651,12 @@ async function runSequence(commands: Cmd[]): Promise<void> {
             const body = (await res.json()) as { apiKey: string; id: string; expiresAt: number };
             model.lastCounter = counter;
             model.lastCode = code;
-            model.keys.push({ id: body.id, key: body.apiKey, revoked: false, expiresAt: body.expiresAt });
+            model.keys.push({
+              id: body.id,
+              key: body.apiKey,
+              revoked: false,
+              expiresAt: body.expiresAt,
+            });
           } else {
             expectStatus(cmd, res, 401);
             await res.text();
@@ -602,7 +700,12 @@ async function runSequence(commands: Cmd[]): Promise<void> {
           res = await request("GET", "/panel/api/overview", undefined, { authorization });
           expected = 401;
         } else {
-          res = await request("POST", "/panel/api/devices/pairing-keys", { execute: true }, { authorization });
+          res = await request(
+            "POST",
+            "/panel/api/devices/pairing-keys",
+            { execute: true },
+            { authorization },
+          );
           expected = 401;
         }
         expectStatus(cmd, res, expected);
@@ -635,7 +738,11 @@ async function runSequence(commands: Cmd[]): Promise<void> {
   for (const s of model.sessions) {
     const res = await request("GET", "/panel/api/auth/me", undefined, { cookie: s.cookie });
     const row = sessionRow(s.idHash);
-    const valid = row !== undefined && row.revoked_at === null && now() < row.expires_at && now() < row.idle_expires_at;
+    const valid =
+      row !== undefined &&
+      row.revoked_at === null &&
+      now() < row.expires_at &&
+      now() < row.idle_expires_at;
     expectStatus({ kind: "useStaleCookie", staleKind: "session" }, res, valid ? 200 : 401);
     await res.text();
   }

@@ -39,10 +39,7 @@ function makeFakeState(control: FakeControl): unknown {
   let depth = 0;
 
   const exec = (query: string, ...bindings: unknown[]): unknown => {
-    if (
-      control.failMigrate &&
-      /(CREATE TABLE|CREATE INDEX|ALTER TABLE)/u.test(query)
-    ) {
+    if (control.failMigrate && /(CREATE TABLE|CREATE INDEX|ALTER TABLE)/u.test(query)) {
       throw new Error("transient migrate failure");
     }
     const args = bindings.map((binding) =>
@@ -50,7 +47,10 @@ function makeFakeState(control: FakeControl): unknown {
     );
     // node:sqlite prepare() silently takes the first statement of a
     // multi-statement script; route scripts (the migration) to exec().
-    const statements = query.split(";").map((part) => part.trim()).filter(Boolean);
+    const statements = query
+      .split(";")
+      .map((part) => part.trim())
+      .filter(Boolean);
     if (args.length === 0 && statements.length > 1) {
       db.exec(query);
       return { toArray: () => [], rowsWritten: 0 };
@@ -65,14 +65,10 @@ function makeFakeState(control: FakeControl): unknown {
     }
     const head = query.trim().toUpperCase();
     if (head.startsWith("SELECT") || head.startsWith("WITH") || head.startsWith("PRAGMA")) {
-      const rows = (
-        statement.all as (...a: unknown[]) => Record<string, unknown>[]
-      )(...args);
+      const rows = (statement.all as (...a: unknown[]) => Record<string, unknown>[])(...args);
       return { toArray: () => rows.map(normalizeRow), rowsWritten: 0 };
     }
-    const result = (
-      statement.run as (...a: unknown[]) => { changes: number | bigint }
-    )(...args);
+    const result = (statement.run as (...a: unknown[]) => { changes: number | bigint })(...args);
     return { toArray: () => [], rowsWritten: Number(result.changes) };
   };
 

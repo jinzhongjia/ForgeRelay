@@ -266,10 +266,12 @@ function columnNames(sql: Sql, table: string): Set<string> {
 }
 
 function tableSql(sql: Sql, table: string): string {
-  return sql.one<{ sql: string | null }>(
-    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-    table,
-  )?.sql ?? "";
+  return (
+    sql.one<{ sql: string | null }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+      table,
+    )?.sql ?? ""
+  );
 }
 
 /**
@@ -428,9 +430,7 @@ function migrateV6(sql: Sql): void {
       "UNIQUE(project_id, continuation_key)" +
       ");",
   );
-  sql.script(
-    "CREATE INDEX IF NOT EXISTS idx_agent_sessions_daemon ON agent_sessions(daemon_id);",
-  );
+  sql.script("CREATE INDEX IF NOT EXISTS idx_agent_sessions_daemon ON agent_sessions(daemon_id);");
   if (!columnNames(sql, "executions").has("agent_session_id")) {
     sql.run("ALTER TABLE executions ADD COLUMN agent_session_id TEXT");
   }

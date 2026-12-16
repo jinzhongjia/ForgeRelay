@@ -72,6 +72,7 @@ export function Dialog(props: DialogProps) {
 
   return (
     <Show when={props.open}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: backdrop click is a mouse shortcut; Escape closes for keyboard users */}
       <div
         class="dialog-backdrop"
         onMouseDown={(event) => {

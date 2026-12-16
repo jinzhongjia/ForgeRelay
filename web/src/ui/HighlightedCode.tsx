@@ -66,7 +66,7 @@ export function HighlightedCode(props: HighlightedCodeProps) {
   });
 
   return (
-    <Show when={tokens()} fallback={<>{props.code}</>}>
+    <Show when={tokens()} fallback={props.code}>
       {(ready) => <TokenLines tokens={ready()} />}
     </Show>
   );

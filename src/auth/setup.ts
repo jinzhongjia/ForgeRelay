@@ -72,7 +72,10 @@ export function putPendingSetup(
 
 /** The pending row when present and unexpired (expired rows are deleted). */
 export function getPendingSetup(sql: Sql, nowMs: number): PendingSetupRow | undefined {
-  const row = sql.one<PendingSetupRow>("SELECT * FROM pending_setup WHERE id = ?", PENDING_SETUP_ID);
+  const row = sql.one<PendingSetupRow>(
+    "SELECT * FROM pending_setup WHERE id = ?",
+    PENDING_SETUP_ID,
+  );
   if (row === undefined) return undefined;
   if (nowMs >= row.expires_at) {
     sql.run("DELETE FROM pending_setup WHERE id = ?", PENDING_SETUP_ID);
@@ -113,11 +116,16 @@ export interface RecordFailureResult {
  * and engage/extend the lockout per the doubling schedule. Callers audit
  * when `justLocked` is true.
  */
-export function recordAuthFailure(sql: Sql, account: AccountRow, nowMs: number): RecordFailureResult {
+export function recordAuthFailure(
+  sql: Sql,
+  account: AccountRow,
+  nowMs: number,
+): RecordFailureResult {
   const failedLogins = account.failed_logins + 1;
   const duration = lockDurationMs(failedLogins);
   const lockedUntil = duration > 0 ? nowMs + duration : account.locked_until;
-  const justLocked = duration > 0 && (account.locked_until === null || nowMs >= account.locked_until);
+  const justLocked =
+    duration > 0 && (account.locked_until === null || nowMs >= account.locked_until);
   sql.run(
     "UPDATE accounts SET failed_logins = ?, locked_until = ? WHERE id = ?",
     failedLogins,
@@ -129,10 +137,7 @@ export function recordAuthFailure(sql: Sql, account: AccountRow, nowMs: number):
 
 /** Reset the failure counter + lock (on any successful authentication step). */
 export function resetAuthFailures(sql: Sql, accountId: string): void {
-  sql.run(
-    "UPDATE accounts SET failed_logins = 0, locked_until = NULL WHERE id = ?",
-    accountId,
-  );
+  sql.run("UPDATE accounts SET failed_logins = 0, locked_until = NULL WHERE id = ?", accountId);
 }
 
 /** Break-glass support: wipe the account and every credential tied to it. */

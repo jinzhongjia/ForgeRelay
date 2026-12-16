@@ -26,14 +26,19 @@ async function seedSession(
     ctx.now(),
     ctx.now(),
   );
-  const accepted = acceptSession(ctx, daemonId, { sessionProtocol: options.protocol ?? "session-v1" });
+  const accepted = acceptSession(ctx, daemonId, {
+    sessionProtocol: options.protocol ?? "session-v1",
+  });
   if (options.connected !== false) {
     ctx.fakes.sockets.setConnected(daemonId, accepted.generation);
   }
   return { daemonId, generation: accepted.generation };
 }
 
-function sentProjectRequest(ctx: TestContext, daemonId: string): {
+function sentProjectRequest(
+  ctx: TestContext,
+  daemonId: string,
+): {
   requestId: string;
   message: Record<string, unknown>;
 } {

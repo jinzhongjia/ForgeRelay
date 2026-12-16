@@ -15,15 +15,13 @@ describe("PageHeader refresh button", () => {
   });
 
   it("renders 刷新 first in the actions, with the reload tooltip", () => {
-    render(
-      () => (
-        <PageHeader
-          title="设备"
-          onRefresh={() => undefined}
-          actions={<button type="button">配对新设备</button>}
-        />
-      ),
-    );
+    render(() => (
+      <PageHeader
+        title="设备"
+        onRefresh={() => undefined}
+        actions={<button type="button">配对新设备</button>}
+      />
+    ));
     const refresh = screen.getByRole("button", { name: /刷新/ }) as HTMLButtonElement;
     expect(refresh.title).toBe("重新加载本页数据");
     expect(refresh.disabled).toBe(false);

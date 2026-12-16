@@ -4,9 +4,7 @@ import { parse, stringify } from "yaml";
  * serialized YAML with the strict authored-config schema on save. */
 export type JsonRecord = Record<string, unknown>;
 
-export type ParseGuiConfigResult =
-  | { ok: true; doc: JsonRecord }
-  | { ok: false; error: string };
+export type ParseGuiConfigResult = { ok: true; doc: JsonRecord } | { ok: false; error: string };
 
 export function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);

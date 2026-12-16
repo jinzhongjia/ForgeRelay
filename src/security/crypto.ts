@@ -20,8 +20,7 @@ function toBytes(input: string | Uint8Array | ArrayBuffer): Uint8Array {
 // base64url (RFC 4648 §5, unpadded)
 // ---------------------------------------------------------------------------
 
-const B64URL_ALPHABET =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const B64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 const B64URL_VALUES: ReadonlyMap<string, number> = new Map(
   Array.from(B64URL_ALPHABET, (ch, i) => [ch, i] as const),
@@ -102,9 +101,7 @@ export function hexDecode(text: string): Uint8Array {
 // Digests / HMAC
 // ---------------------------------------------------------------------------
 
-export async function sha256Bytes(
-  input: string | Uint8Array | ArrayBuffer,
-): Promise<Uint8Array> {
+export async function sha256Bytes(input: string | Uint8Array | ArrayBuffer): Promise<Uint8Array> {
   const digest = await crypto.subtle.digest("SHA-256", toBytes(input));
   return new Uint8Array(digest);
 }
@@ -188,13 +185,9 @@ export function randomToken(bytes = 32): string {
 export const TOKEN_ENCRYPTION_INFO = "forge-token-v1";
 
 async function deriveTokenKey(pepper: string): Promise<CryptoKey> {
-  const keyMaterial = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(pepper),
-    "HKDF",
-    false,
-    ["deriveKey"],
-  );
+  const keyMaterial = await crypto.subtle.importKey("raw", encoder.encode(pepper), "HKDF", false, [
+    "deriveKey",
+  ]);
   return crypto.subtle.deriveKey(
     {
       name: "HKDF",
@@ -221,10 +214,7 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
-export async function encryptTokenBytes(
-  pepper: string,
-  plaintext: Uint8Array,
-): Promise<string> {
+export async function encryptTokenBytes(pepper: string, plaintext: Uint8Array): Promise<string> {
   const key = await deriveTokenKey(pepper);
   const iv = randomBytes(12);
   const ciphertext = new Uint8Array(
@@ -233,10 +223,7 @@ export async function encryptTokenBytes(
   return base64urlEncode(concatBytes([iv, ciphertext]));
 }
 
-export async function decryptTokenBytes(
-  pepper: string,
-  ciphertext: string,
-): Promise<Uint8Array> {
+export async function decryptTokenBytes(pepper: string, ciphertext: string): Promise<Uint8Array> {
   const combined = base64urlDecode(ciphertext);
   if (combined.length <= 12) {
     throw new Error("token ciphertext too short");

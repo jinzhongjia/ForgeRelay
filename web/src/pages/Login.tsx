@@ -154,7 +154,12 @@ export function LoginPage(props: { client?: ApiClient }) {
                     </Field>
                   }
                 >
-                  <Field label="验证码" id="login-totp-code" required help="验证码每 30 秒刷新一次。">
+                  <Field
+                    label="验证码"
+                    id="login-totp-code"
+                    required
+                    help="验证码每 30 秒刷新一次。"
+                  >
                     <Input
                       ref={codeInputRef}
                       id="login-totp-code"

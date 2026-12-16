@@ -5,7 +5,10 @@ describe("redactSecrets", () => {
   it.each([
     ["Invalid API key: sk-ant-api03-AbCdEfGh1234567890", "Invalid API key: ***"],
     ["OPENAI key sk-proj-abcDEF1234567890xyz rejected", "OPENAI key *** rejected"],
-    ["request to https://user:hunter2@proxy.example.com failed", "request to https://***@proxy.example.com failed"],
+    [
+      "request to https://user:hunter2@proxy.example.com failed",
+      "request to https://***@proxy.example.com failed",
+    ],
     ["Authorization: Bearer abc.def-ghi_jkl123", "Authorization: Bearer ***"],
     ["token ghp_0123456789abcdefABCDEF0123 expired", "token *** expired"],
     ["github_pat_11ABCDEFG0123456789_abcdefghijk is invalid", "*** is invalid"],
@@ -20,10 +23,7 @@ describe("redactSecrets", () => {
     ['{"password": "s3cr3t!"}', '{"password": "***"}'],
     ["client_secret: zzz-top", "client_secret: ***"],
     ["hex 0123456789abcdef0123456789abcdef01 leaked", "hex *** leaked"],
-    [
-      "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY----- tail",
-      "*** tail",
-    ],
+    ["-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY----- tail", "*** tail"],
   ])("masks %j", (input, expected) => {
     expect(redactSecrets(input)).toBe(expected);
   });

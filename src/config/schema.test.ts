@@ -28,9 +28,7 @@ describe("parseDurationMs", () => {
 describe("HubConfigSchema", () => {
   const valid = {
     repo: "owner/repo",
-    environments: [
-      { name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" },
-    ],
+    environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
     triggers: [
       {
         name: "fix",
@@ -88,18 +86,14 @@ describe("HubConfigSchema", () => {
   });
 
   it("requires repo in owner/name form", () => {
-    expect(
-      HubConfigSchema.safeParse({ ...valid, repo: "noslash" }).success,
-    ).toBe(false);
-    expect(
-      HubConfigSchema.safeParse({ ...valid, repo: "a/b/c" }).success,
-    ).toBe(false);
+    expect(HubConfigSchema.safeParse({ ...valid, repo: "noslash" }).success).toBe(false);
+    expect(HubConfigSchema.safeParse({ ...valid, repo: "a/b/c" }).success).toBe(false);
   });
 
   it("accepts checkout-pr prNumber as a positive integer or the event.number template string", () => {
-    expect(
-      WorktreeTargetSchema.safeParse({ mode: "checkout-pr", prNumber: 42 }).success,
-    ).toBe(true);
+    expect(WorktreeTargetSchema.safeParse({ mode: "checkout-pr", prNumber: 42 }).success).toBe(
+      true,
+    );
     const templated = WorktreeTargetSchema.safeParse({
       mode: "checkout-pr",
       prNumber: "${{ event.number }}",
@@ -134,9 +128,7 @@ describe("HubConfigSchema", () => {
   });
 
   it("requires at least one environment and one step", () => {
-    expect(
-      HubConfigSchema.safeParse({ ...valid, environments: [] }).success,
-    ).toBe(false);
+    expect(HubConfigSchema.safeParse({ ...valid, environments: [] }).success).toBe(false);
     const noSteps = structuredClone(valid);
     noSteps.triggers[0]!.steps = [];
     expect(HubConfigSchema.safeParse(noSteps).success).toBe(false);

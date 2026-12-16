@@ -33,10 +33,7 @@ export async function handlePanel(request: Request, deps: PanelDeps): Promise<Re
   }
   const path = url.pathname;
 
-  const owns =
-    path === "/" ||
-    path === "/panel" ||
-    path.startsWith("/panel/");
+  const owns = path === "/" || path === "/panel" || path.startsWith("/panel/");
   if (!owns) return null;
 
   const method = request.method.toUpperCase();

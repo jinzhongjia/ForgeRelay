@@ -19,7 +19,11 @@ export interface ButtonProps {
   children?: JSX.Element;
 }
 
-export function buttonClass(props: { variant?: ButtonVariant; size?: ButtonSize; class?: string }): string {
+export function buttonClass(props: {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  class?: string;
+}): string {
   const variant = props.variant ?? "primary";
   const size = props.size ?? "md";
   const parts = ["btn"];

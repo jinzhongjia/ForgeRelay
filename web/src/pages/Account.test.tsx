@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountPage, CreateApiKeyDialog } from "./Account";
 
 const API_KEY = "frk_test_secret_key_0123456789abcdef";
-const LONG_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36";
+const LONG_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36";
 const now = Date.now();
 
 function fakeResponse(status: number, body: unknown): Response {
@@ -53,9 +54,7 @@ describe("CreateApiKeyDialog", () => {
 
     const onClose = vi.fn();
     const onCreated = vi.fn();
-    render(() => (
-      <CreateApiKeyDialog open={true} onClose={onClose} onCreated={onCreated} />
-    ));
+    render(() => <CreateApiKeyDialog open={true} onClose={onClose} onCreated={onCreated} />);
 
     fireEvent.input(inputById("api-key-name"), { target: { value: "本机调试" } });
     fireEvent.input(inputById("api-key-code"), { target: { value: "123456" } });
@@ -283,7 +282,9 @@ describe("AccountPage TOTP reset (two-step)", () => {
     expect(document.body.textContent).toContain("确认前旧验证器仍有效");
 
     const fillStartForm = () => {
-      fireEvent.input(inputById("account-reset-password"), { target: { value: "pw-for-test-1234" } });
+      fireEvent.input(inputById("account-reset-password"), {
+        target: { value: "pw-for-test-1234" },
+      });
       fireEvent.input(inputById("account-reset-code"), { target: { value: "111111" } });
     };
     const startCalls = () => calls.filter((c) => c.url === "/panel/api/account/totp/reset/start");

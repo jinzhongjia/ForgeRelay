@@ -46,7 +46,10 @@ const PATTERNS: readonly [RegExp, Replacement][] = [
 export function redactSecrets(text: string): string {
   let out = text;
   for (const [pattern, replacement] of PATTERNS) {
-    out = typeof replacement === "string" ? out.replace(pattern, replacement) : out.replace(pattern, (match) => replacement(match));
+    out =
+      typeof replacement === "string"
+        ? out.replace(pattern, replacement)
+        : out.replace(pattern, (match) => replacement(match));
   }
   return out;
 }

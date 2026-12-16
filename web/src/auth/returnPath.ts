@@ -18,6 +18,7 @@ export function validateReturnPath(input: unknown): string | null {
   if (input.length === 0 || input.length > MAX_RETURN_PATH_LENGTH) return null;
   // Whitespace, control characters and backslashes never belong in an SPA
   // path and are classic parser-confusion vectors (`/\evil.com`, tabs).
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
   if (/[\s\\\u0000-\u001f\u007f]/.test(input)) return null;
   // Must be an absolute panel path: `/panel`, `/panel/...`, `/panel?...`.
   // This alone rejects `//evil.com`, `https://evil.com/x` and `/other`.
@@ -41,6 +42,7 @@ export function validateReturnPath(input: unknown): string | null {
     }
     if (decoded === ".." || decoded === ".") return null;
     if (decoded.includes("/") || decoded.includes("\\")) return null;
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
     if (/[\u0000-\u001f\u007f]/.test(decoded)) return null;
   }
 
@@ -81,7 +83,9 @@ export function nextToInternalPath(raw: unknown): string {
 /** Full panel path for an internal route ("/" -> "/panel"). */
 export function panelPathForInternal(internalPath: string): string {
   if (internalPath === "" || internalPath === "/") return PANEL_PREFIX;
-  return internalPath.startsWith("/") ? `${PANEL_PREFIX}${internalPath}` : `${PANEL_PREFIX}/${internalPath}`;
+  return internalPath.startsWith("/")
+    ? `${PANEL_PREFIX}${internalPath}`
+    : `${PANEL_PREFIX}/${internalPath}`;
 }
 
 /**

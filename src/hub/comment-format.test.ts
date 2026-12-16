@@ -36,9 +36,7 @@ describe("formatHubComment", () => {
   it("removes a trailing marker before appending the canonical footer once", () => {
     const body = `old text\n\n${HUB_REPLY_MARKER}`;
     const formatted = formatHubComment(body, { kind: "notice" });
-    expect(formatted).toBe(
-      `old text\n\n---\n\n🤖 ForgeRelay · ⚙️ 系统通知\n\n${HUB_REPLY_MARKER}`,
-    );
+    expect(formatted).toBe(`old text\n\n---\n\n🤖 ForgeRelay · ⚙️ 系统通知\n\n${HUB_REPLY_MARKER}`);
     expect(formatted.split(HUB_REPLY_MARKER)).toHaveLength(2);
   });
 

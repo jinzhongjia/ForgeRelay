@@ -71,9 +71,9 @@ function detailWith(overrides: {
 describe("activity detail enrichment", () => {
   it("formats the agent provider/model/mode and thinking selection", () => {
     expect(agentLabel(null)).toBe("—");
-    expect(agentLabel({ provider: "claude", model: null, mode: null, thinkingOptionId: null })).toBe(
-      "claude · 默认模型",
-    );
+    expect(
+      agentLabel({ provider: "claude", model: null, mode: null, thinkingOptionId: null }),
+    ).toBe("claude · 默认模型");
     expect(
       agentLabel({
         provider: "claude",
@@ -87,15 +87,28 @@ describe("activity detail enrichment", () => {
   it("deduplicates agent labels in input order", () => {
     const agent = { provider: "claude", model: "sonnet", mode: null, thinkingOptionId: null };
     expect(
-      uniqueAgentLabels([{ agent }, { agent: null }, { agent }, { agent: { ...agent, model: "opus" } }]),
+      uniqueAgentLabels([
+        { agent },
+        { agent: null },
+        { agent },
+        { agent: { ...agent, model: "opus" } },
+      ]),
     ).toEqual(["claude · sonnet", "claude · opus"]);
   });
 
   it("labels the triggering item as an issue or PR with repo#number", () => {
-    const base = detailWith({ status: "running", dispatchedAt: null, startedAt: null, finishedAt: null });
+    const base = detailWith({
+      status: "running",
+      dispatchedAt: null,
+      startedAt: null,
+      finishedAt: null,
+    });
     expect(triggerItemText(base.trigger, "owner/repo")).toBe("Issue · owner/repo#7");
     expect(
-      triggerItemText({ ...base.trigger, itemType: "pull_request", isPullRequest: true }, "owner/repo"),
+      triggerItemText(
+        { ...base.trigger, itemType: "pull_request", isPullRequest: true },
+        "owner/repo",
+      ),
     ).toBe("PR · owner/repo#7");
   });
 });
@@ -128,7 +141,12 @@ describe("buildTimeline (S2)", () => {
 
   it("running run: 运行中 is current once startedAt exists", () => {
     const steps = buildTimeline(
-      detailWith({ status: "running", dispatchedAt: 1_700_000_001_000, startedAt: 1_700_000_002_000, finishedAt: null }),
+      detailWith({
+        status: "running",
+        dispatchedAt: 1_700_000_001_000,
+        startedAt: 1_700_000_002_000,
+        finishedAt: null,
+      }),
     );
     expect(steps[2]?.state).toBe("done");
     expect(steps[3]?.state).toBe("current");

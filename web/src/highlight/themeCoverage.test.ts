@@ -3,10 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import githubLight from "@shikijs/themes/github-light";
-import {
-  SHIKI_DEFAULT_FOREGROUND_HEX,
-  SHIKI_KNOWN_COLOR_HEXES,
-} from "./themeColors";
+import { SHIKI_DEFAULT_FOREGROUND_HEX, SHIKI_KNOWN_COLOR_HEXES } from "./themeColors";
 
 /** Raw normalization (no known-color filtering) mirroring the generator. */
 function normalize(raw: unknown): string | null {
@@ -77,17 +74,13 @@ describe("github-light color coverage", () => {
     for (const hex of SHIKI_KNOWN_COLOR_HEXES) {
       expect(css).toContain(`.shk-c-${hex} {`);
     }
-    const inCss = new Set(
-      [...css.matchAll(/\.shk-c-([0-9a-f]{6}) \{/g)].map((m) => m[1]!),
-    );
+    const inCss = new Set([...css.matchAll(/\.shk-c-([0-9a-f]{6}) \{/g)].map((m) => m[1]!));
     expect(inCss).toEqual(new Set(SHIKI_KNOWN_COLOR_HEXES));
   });
 
   it("defaults to the theme editor foreground", () => {
     const theme = githubLight as unknown as { colors?: Record<string, string> };
-    expect(SHIKI_DEFAULT_FOREGROUND_HEX).toBe(
-      normalize(theme.colors?.["editor.foreground"]),
-    );
+    expect(SHIKI_DEFAULT_FOREGROUND_HEX).toBe(normalize(theme.colors?.["editor.foreground"]));
     expect(SHIKI_KNOWN_COLOR_HEXES).toContain(SHIKI_DEFAULT_FOREGROUND_HEX);
   });
 

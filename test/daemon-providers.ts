@@ -34,7 +34,9 @@ export async function seedProviderDaemon(
     ctx.now(),
     ctx.now(),
   );
-  const accepted = acceptSession(ctx, daemonId, { sessionProtocol: options.protocol ?? "session-v1" });
+  const accepted = acceptSession(ctx, daemonId, {
+    sessionProtocol: options.protocol ?? "session-v1",
+  });
   if (options.providersSnapshot !== false) {
     recordDaemonFeatures(ctx, daemonId, {
       hubAgentRpc: true,
@@ -78,5 +80,10 @@ export async function reply(
   type: string,
   payload: Record<string, unknown>,
 ): Promise<void> {
-  await handleFrame(ctx, daemonId, generation, JSON.stringify({ type: "session", message: { type, payload } }));
+  await handleFrame(
+    ctx,
+    daemonId,
+    generation,
+    JSON.stringify({ type: "session", message: { type, payload } }),
+  );
 }

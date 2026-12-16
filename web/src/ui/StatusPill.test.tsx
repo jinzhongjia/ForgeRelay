@@ -70,7 +70,10 @@ describe("RoutingSourcePill / drop-reason mapping (P1)", () => {
     expect(routingSourceLabelFor("single")).toBe("唯一候选");
     expect(routingSourceLabelFor("ai")).toBe("AI 判断");
     expect(routingSourceLabelFor("default")).toBe("默认设备");
-    expect(routingSourceMeta("mystery_source")).toEqual({ label: "mystery_source", tone: "neutral" });
+    expect(routingSourceMeta("mystery_source")).toEqual({
+      label: "mystery_source",
+      tone: "neutral",
+    });
 
     render(() => <RoutingSourcePill value="explicit" />);
     const pill = screen.getByText("显式指定");
@@ -88,7 +91,10 @@ describe("RoutingSourcePill / drop-reason mapping (P1)", () => {
     expect(dropReasonLabelFor("invalid_event")).toBe("无法解析");
     expect(dropReasonLabelFor("error")).toBe("处理出错");
     expect(dropReasonMeta("error").tone).toBe("danger");
-    expect(dropReasonMeta("some_future_reason")).toEqual({ label: "some_future_reason", tone: "neutral" });
+    expect(dropReasonMeta("some_future_reason")).toEqual({
+      label: "some_future_reason",
+      tone: "neutral",
+    });
 
     render(() => <DropReasonPill value="no_match" />);
     const pill = screen.getByText("未匹配触发器");

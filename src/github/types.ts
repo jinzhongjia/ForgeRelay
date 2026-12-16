@@ -60,9 +60,7 @@ export interface GitHubClient {
       permissions: Record<string, string>;
     }>
   >;
-  listInstallationRepos(
-    installationId: number,
-  ): Promise<Array<{ id: number; fullName: string }>>;
+  listInstallationRepos(installationId: number): Promise<Array<{ id: number; fullName: string }>>;
   listFailedDeliveries(
     sinceMs: number,
   ): Promise<

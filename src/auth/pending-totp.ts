@@ -50,10 +50,7 @@ export function getPendingTotp(
   accountId: string,
   nowMs: number,
 ): PendingTotpRow | undefined {
-  const row = sql.one<PendingTotpRow>(
-    "SELECT * FROM pending_totp WHERE account_id = ?",
-    accountId,
-  );
+  const row = sql.one<PendingTotpRow>("SELECT * FROM pending_totp WHERE account_id = ?", accountId);
   if (row === undefined) return undefined;
   if (nowMs >= row.expires_at) {
     sql.run("DELETE FROM pending_totp WHERE account_id = ?", accountId);
