@@ -146,9 +146,7 @@ function buildTriggerInfo(
     : [];
   const rawNumber = context["number"];
   const itemNumber =
-    typeof rawNumber === "number" && Number.isFinite(rawNumber)
-      ? rawNumber
-      : run.item_number;
+    typeof rawNumber === "number" && Number.isFinite(rawNumber) ? rawNumber : run.item_number;
   const isPullRequest = context["isPullRequest"] === true;
   const itemType =
     typeof context["isPullRequest"] === "boolean"
@@ -241,10 +239,7 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       stepId: step.step_id,
       executionId: step.execution_id,
       status: step.status,
-      agent:
-        stepAgentById.get(step.step_id) ??
-        executionAgents.get(step.execution_id) ??
-        null,
+      agent: stepAgentById.get(step.step_id) ?? executionAgents.get(step.execution_id) ?? null,
       createdAt: step.created_at,
       updatedAt: step.updated_at,
     })),
