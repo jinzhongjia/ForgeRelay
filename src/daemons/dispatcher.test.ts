@@ -642,6 +642,7 @@ describe("dispatcher", () => {
     expect(promptMessage?.["text"]).toContain(
       "Always respond in the same language as the user's request",
     );
+    expect(promptMessage?.["text"]).toContain("must contain no AI or tool attribution");
     expect(promptMessage?.["text"]).toContain("`finish_execution`");
     expect(promptMessage?.["text"]).toContain("`reply`");
 
