@@ -482,6 +482,23 @@ export interface AgentSnapshotLike {
 }
 
 /**
+ * A closed or failed agent interrupts only work it already holds (upstream
+ * AgentSessions.attachAgent). Before the prompt of a continued execution is
+ * sent, that state belongs to an earlier turn: restoring an auto-archived
+ * workspace publishes the stored agent as "closed", and sending the prompt
+ * resumes it. An agent created for this execution is always held; the
+ * startup deadline still bounds a continued one that never starts.
+ */
+function isStateOfEarlierTurn(ctx: HubContext, execution: ExecutionRecord): boolean {
+  if (execution.launchIntent._promptSent === true) return false;
+  const created = ctx.sql.one<{ request_id: string }>(
+    "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'create_agent' LIMIT 1",
+    execution.id,
+  );
+  return created === undefined;
+}
+
+/**
  * Handle a daemon `agent_update` (payload.kind === "upsert") for one
  * execution. Ported from upstream handleAgentStatus.
  */
@@ -496,6 +513,7 @@ export async function handleAgentUpdate(
   execution = getExecution(ctx, executionId) ?? execution;
 
   if (agent.status === "error" || agent.status === "closed") {
+    if (isStateOfEarlierTurn(ctx, execution)) return;
     await failExecution(ctx, executionId, "agent_interrupted");
     return;
   }

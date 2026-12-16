@@ -659,3 +659,42 @@ describe("issue #29 automatic deadline extension", () => {
     expect(execState(ctx, cancelledId).last_activity_at).toBe(ctx.now() - 61_000);
   });
 });
+
+describe("closed or failed agent state", () => {
+  const CREATE_RPC =
+    "INSERT INTO pending_rpcs (request_id, daemon_id, generation, kind, execution_id, payload, status, deadline_at, created_at) " +
+    "VALUES ('r-1', 'daemon-1', 1, 'create_agent', ?, '{}', 'answered', 0, 0)";
+
+  it.each(["closed", "error"])(
+    "%s before the prompt of a continued execution belongs to the earlier turn",
+    async (status) => {
+      const ctx = makeTestContext();
+      const executionId = seedExecution(ctx, seedRun(ctx), { status: "spawning" });
+      await handleAgentUpdate(ctx, executionId, { id: "agent-1", status });
+      expect(getExecution(ctx, executionId)?.status).toBe("spawning");
+
+      // Once the prompt was sent the agent holds this turn.
+      ctx.sql.run(
+        "UPDATE executions SET launch_intent = ? WHERE id = ?",
+        '{"_promptSent":true}',
+        executionId,
+      );
+      await handleAgentUpdate(ctx, executionId, { id: "agent-1", status });
+      expect(getExecution(ctx, executionId)).toMatchObject({
+        status: "failed",
+        error: "agent_interrupted",
+      });
+    },
+  );
+
+  it("fails an execution whose own newly created agent closes before the prompt", async () => {
+    const ctx = makeTestContext();
+    const executionId = seedExecution(ctx, seedRun(ctx), { status: "spawning" });
+    ctx.sql.run(CREATE_RPC, executionId);
+    await handleAgentUpdate(ctx, executionId, { id: "agent-1", status: "closed" });
+    expect(getExecution(ctx, executionId)).toMatchObject({
+      status: "failed",
+      error: "agent_interrupted",
+    });
+  });
+});

@@ -522,6 +522,10 @@ describe("conversation continuity", () => {
       "workspace.recovery.inspect.response",
     );
     const restoreId = h.pendingRequestId(second.id, "workspace_recovery_restore");
+    // Restoring publishes the stored agent as "closed" before the response;
+    // that state belongs to the earlier turn and must not fail this one.
+    await h.sendAgentUpdate("linux", "agent-restore", "closed");
+    expect(h.executions()[1]?.status).toBe("spawning");
     await h.reply(
       "linux",
       restoreId,
