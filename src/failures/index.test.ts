@@ -158,6 +158,32 @@ describe("retryAdvice", () => {
     expect(retryAdvice(error, 1_000)).toEqual({ retryable: true, retryAfterMs: 9_000 });
   });
 
+  it("collects retry metadata through a wrapped cause chain", () => {
+    const cause = new UpstreamFailure("limited", "rateLimited", {
+      retryAfterMs: 60_000,
+      retryAtMs: 70_000,
+    });
+    const wrapped = new Error("outer wrapper", { cause });
+    expect(classifyFailure(wrapped)).toBe("rateLimited");
+    expect(retryAdvice(wrapped, 5_000)).toEqual({ retryable: true, retryAfterMs: 65_000 });
+
+    const outer = new UpstreamFailure("outer", "network", {
+      retryAfterMs: 2_000,
+      cause: new UpstreamFailure("inner", "rateLimited", { retryAfterMs: 9_000 }),
+    });
+    expect(retryAdvice(outer, 1_000)).toEqual({ retryable: true, retryAfterMs: 9_000 });
+  });
+
+  it("cause cycles do not loop or duplicate retry constraints", () => {
+    const first = new UpstreamFailure("first", "rateLimited", { retryAfterMs: 4_000 });
+    const second = new UpstreamFailure("second", "rateLimited", {
+      retryAfterMs: 8_000,
+      cause: first,
+    });
+    Object.defineProperty(first, "cause", { value: second, configurable: true });
+    expect(retryAdvice(first, 1_000)).toEqual({ retryable: true, retryAfterMs: 8_000 });
+  });
+
   it("expired or invalid timing never yields a negative number or NaN", () => {
     const expired = new UpstreamFailure("limited", "rateLimited", { retryAtMs: 1_000 });
     expect(retryAdvice(expired, 2_000)).toEqual({ retryable: true, retryAfterMs: 0 });

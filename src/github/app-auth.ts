@@ -290,9 +290,12 @@ function classifyGitHubHttpError(
     (status === 403 &&
       (remaining === 0 || hasRetryTiming(retryAfter) || RATE_LIMIT_MESSAGE.test(message)));
   const kind = classifyHttpStatus(status, rateLimitSignal) ?? "internal";
+  const primaryRateLimitEvidence = remaining === 0;
   const timing = mergeRetryTiming(
     retryAfter,
-    kind === "rateLimited" && resetAtMs !== undefined ? { retryAtMs: resetAtMs } : {},
+    kind === "rateLimited" && primaryRateLimitEvidence && resetAtMs !== undefined
+      ? { retryAtMs: resetAtMs }
+      : {},
   );
   return { kind, timing };
 }

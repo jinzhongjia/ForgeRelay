@@ -394,6 +394,30 @@ describe("githubFetchJson failure classification", () => {
     expect(apiError.kind).toBe("rateLimited");
     expect(apiError.retryAfterMs).toBe(60_000);
     expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 60_000 });
+    const wrapped = new Error("outer wrapper", { cause: apiError });
+    expect(retryAdvice(wrapped, NOW)).toEqual({ retryable: true, retryAfterMs: 60_000 });
+  });
+
+  it("does not use the primary reset window as a secondary-rate-limit retry bound", async () => {
+    const resetSeconds = Math.floor((NOW + 3_600_000) / 1000);
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "You have exceeded a secondary rate limit" },
+        {
+          status: 403,
+          headers: {
+            "retry-after": "60",
+            "x-ratelimit-remaining": "4999",
+            "x-ratelimit-reset": String(resetSeconds),
+          },
+        },
+      ),
+    );
+    const apiError = failure as GitHubApiError;
+    expect(apiError.kind).toBe("rateLimited");
+    expect(apiError.retryAfterMs).toBe(60_000);
+    expect(apiError.retryAtMs).toBeUndefined();
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 60_000 });
   });
 
   it("parses Retry-After HTTP dates on a secondary-rate-limit 403", async () => {
@@ -438,6 +462,7 @@ describe("githubFetchJson failure classification", () => {
           status: 429,
           headers: {
             "retry-after": "60",
+            "x-ratelimit-remaining": "0",
             "x-ratelimit-reset": String(resetSeconds),
           },
         },

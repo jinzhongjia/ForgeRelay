@@ -225,11 +225,20 @@ function normalizedNow(now: number): number {
 /** Milliseconds imposed by retry metadata, never negative, NaN, or infinite. */
 export function retryDelayMs(error: unknown, now: number): number {
   let delay = 0;
-  const relative = timingNumber(error, "retryAfterMs");
-  if (relative !== undefined) delay = Math.max(delay, relative);
-  const absolute = timingNumber(error, "retryAtMs");
-  if (absolute !== undefined) {
-    delay = Math.max(delay, absolute - normalizedNow(now));
+  const at = normalizedNow(now);
+  const seen = new Set<object>();
+  let current = error;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    const relative = timingNumber(current, "retryAfterMs");
+    if (relative !== undefined) delay = Math.max(delay, relative);
+    const absolute = timingNumber(current, "retryAtMs");
+    if (absolute !== undefined) {
+      delay = Math.max(delay, absolute - at);
+    }
+    const cause = objectProperty(current, "cause");
+    if (cause === undefined || cause === current) break;
+    current = cause;
   }
   return Math.max(0, Math.ceil(delay));
 }

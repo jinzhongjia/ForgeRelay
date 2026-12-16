@@ -595,41 +595,41 @@ export async function handlePanelApi(request: Request, deps: PanelApiDeps): Prom
   const { ctx } = deps;
   const env = deps.env ?? {};
 
-  const principal = await resolvePrincipal(request, deps, url);
-  if (principal instanceof Response) return principal;
-
-  // Authorization gate (§5): public auth endpoints run anonymously;
-  // debug accepts session or API key; everything else needs a session.
-  if (!isPublicAuthRoute(request.method, url.pathname)) {
-    if (isDebugRoute(url.pathname)) {
-      if (principal.kind === "anonymous") return unauthorized();
-    } else if (principal.kind !== "session") {
-      ctx.log("warn", "panel.auth_required", { path: url.pathname });
-      return unauthorized();
-    }
-  }
-
-  const username =
-    principal.kind === "apikey"
-      ? `apikey:${principal.prefix}`
-      : principal.kind === "session"
-        ? principal.username
-        : "";
-
-  const ac: PanelApiContext = {
-    ctx,
-    services: deps.services,
-    env,
-    principal,
-    username,
-    setupToken: deps.setupToken ?? "",
-    passwordIterations: deps.passwordIterations,
-    secretFlags: deps.secretFlags ?? resolveSecretFlags(deps),
-    url,
-    request,
-  };
-
   try {
+    const principal = await resolvePrincipal(request, deps, url);
+    if (principal instanceof Response) return principal;
+
+    // Authorization gate (§5): public auth endpoints run anonymously;
+    // debug accepts session or API key; everything else needs a session.
+    if (!isPublicAuthRoute(request.method, url.pathname)) {
+      if (isDebugRoute(url.pathname)) {
+        if (principal.kind === "anonymous") return unauthorized();
+      } else if (principal.kind !== "session") {
+        ctx.log("warn", "panel.auth_required", { path: url.pathname });
+        return unauthorized();
+      }
+    }
+
+    const username =
+      principal.kind === "apikey"
+        ? `apikey:${principal.prefix}`
+        : principal.kind === "session"
+          ? principal.username
+          : "";
+
+    const ac: PanelApiContext = {
+      ctx,
+      services: deps.services,
+      env,
+      principal,
+      username,
+      setupToken: deps.setupToken ?? "",
+      passwordIterations: deps.passwordIterations,
+      secretFlags: deps.secretFlags ?? resolveSecretFlags(deps),
+      url,
+      request,
+    };
+
     return await dispatch(ac);
   } catch (error) {
     if (error instanceof ApiError) return errorResponse(error);

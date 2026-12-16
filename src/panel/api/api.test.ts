@@ -18,6 +18,7 @@ import { responseCookieValue } from "./http";
 import { PANEL_CONTENT_SECURITY_POLICY } from "../security-headers";
 import type { PanelDeps, PanelServices } from "../services";
 import { UpstreamFailure } from "../../failures";
+import type { SqlValue } from "../../db/sql";
 
 // Panel JSON API tests (docs/panel-spa-plan.md §2/§3): every endpoint's
 // happy path through the real router wiring (Access check -> API), plus
@@ -1039,6 +1040,42 @@ describe("panel API: github", () => {
     expect(log?.fields?.["reference"]).toBe(body.error.reference);
     expect(log?.fields?.["failureKind"]).toBe("internal");
     expect(log?.fields?.["path"]).toBe("/panel/api/github/sync");
+    expect(JSON.stringify(log?.fields)).not.toContain(secret);
+  });
+
+  it("unexpected session-resolution failure returns a correlated redacted internal error", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const secret = "ghp_0123456789abcdefABCDEF0123";
+    const originalOne = ctx.sql.one;
+    ctx.sql.one = <T = Record<string, SqlValue>>(
+      query: string,
+      ...bindings: SqlValue[]
+    ): T | undefined => {
+      if (query.includes("FROM sessions")) {
+        throw new Error(`SQL SELECT sessions WHERE token='${secret}' failed`);
+      }
+      return originalOne<T>(query, ...bindings);
+    };
+    const deps = makeDeps(ctx, services);
+    const request = get("/panel/api/me");
+    request.headers.set("cookie", `${sessionCookieName(ctx.publicUrl)}=bogus-session`);
+
+    const response = await handlePanelApi(request, { ...deps });
+    expect(response.status).toBe(500);
+    const body = await jsonBody(response);
+    expect(body.error.code).toBe("internal_error");
+    expect(body.error.reference).toMatch(/^[0-9a-f]{16}$/u);
+    expect(body.error.message).toContain(`quote reference ${body.error.reference}`);
+    expect(JSON.stringify(body)).not.toContain(secret);
+    expect(JSON.stringify(body)).not.toContain("SQL SELECT");
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "panel_api.handler_error");
+    expect(log).toBeDefined();
+    expect(log?.level).toBe("error");
+    expect(log?.fields?.["reference"]).toBe(body.error.reference);
+    expect(log?.fields?.["failureKind"]).toBe("internal");
+    expect(log?.fields?.["path"]).toBe("/panel/api/me");
     expect(JSON.stringify(log?.fields)).not.toContain(secret);
   });
 
