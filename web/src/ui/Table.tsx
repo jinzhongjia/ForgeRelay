@@ -50,6 +50,7 @@ export function Table(props: TableProps) {
             <Match when={props.loading === true}>
               <For each={[0, 1, 2]}>
                 {() => (
+                  // biome-ignore lint/a11y/noAriaHiddenOnFocusable: skeleton rows contain nothing focusable
                   <tr aria-hidden="true">
                     <For each={props.columns}>
                       {() => (

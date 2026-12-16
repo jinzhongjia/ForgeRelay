@@ -1,15 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../../test/helpers";
-import {
-  DEBUG_EXPORT_COLUMNS,
-  DEBUG_META_KEY_ALLOWLIST,
-  DEBUG_NEVER_TABLES,
-} from "./debug";
+import { DEBUG_EXPORT_COLUMNS, DEBUG_META_KEY_ALLOWLIST, DEBUG_NEVER_TABLES } from "./debug";
 import { SCHEMA_VERSION } from "../../db/schema";
 import type { PanelDeps } from "../services";
 import {
   auditRows,
-  cookieHeaderFor,
   loginWithTotp,
   makeAuthDeps,
   makeClient,
@@ -124,11 +119,19 @@ function seedSentinels(ctx: TestContext): void {
     now,
     now + 600_000,
   );
-  ctx.sql.run("INSERT INTO meta (key, value) VALUES ('some_secret_setting', ?)", SENTINELS.metaSecret);
-  ctx.sql.run("INSERT INTO meta (key, value) VALUES ('daemon_features:daemon-1', ?)", SENTINELS.metaDaemon);
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES ('some_secret_setting', ?)",
+    SENTINELS.metaSecret,
+  );
+  ctx.sql.run(
+    "INSERT INTO meta (key, value) VALUES ('daemon_features:daemon-1', ?)",
+    SENTINELS.metaDaemon,
+  );
 }
 
-async function authedClient(ctx: TestContext): Promise<{ client: AuthClient; cookie: string; secret: string }> {
+async function authedClient(
+  ctx: TestContext,
+): Promise<{ client: AuthClient; cookie: string; secret: string }> {
   const { client } = setupClient(ctx);
   const { secret, sessionCookie } = await runSetupFlow(client, ctx);
   return { client, cookie: sessionCookie, secret };
@@ -155,9 +158,20 @@ describe("debug export: allowlist", () => {
     }
 
     for (const never of [
-      "accounts", "recovery_codes", "sessions", "mfa_challenges", "api_keys",
-      "rate_limits", "pending_setup", "pending_totp", "agent_sessions", "device_authorizations", "enrollment_tokens", "pairing_keys",
-      "token_leases", "installation_token_cache",
+      "accounts",
+      "recovery_codes",
+      "sessions",
+      "mfa_challenges",
+      "api_keys",
+      "rate_limits",
+      "pending_setup",
+      "pending_totp",
+      "agent_sessions",
+      "device_authorizations",
+      "enrollment_tokens",
+      "pairing_keys",
+      "token_leases",
+      "installation_token_cache",
     ]) {
       const res = await client.get(`/panel/api/debug/snapshot?table=${never}`, { cookie });
       expect(res.status, never).toBe(404);
@@ -174,13 +188,22 @@ describe("debug export: allowlist", () => {
     seedSentinels(ctx);
 
     for (const table of Object.keys(DEBUG_EXPORT_COLUMNS)) {
-      const res = await client.get(`/panel/api/debug/snapshot?table=${table}&limit=1000`, { cookie });
+      const res = await client.get(`/panel/api/debug/snapshot?table=${table}&limit=1000`, {
+        cookie,
+      });
       expect(res.status, table).toBe(200);
       const { text, json } = await readBody<any>(res, `debug/snapshot:${table}`);
       for (const sentinel of allSentinelValues()) {
         expect(text, `${table} leaked ${sentinel}`).not.toContain(sentinel);
       }
-      for (const excluded of ["credential_verifier", "idempotency_key", "machine_id", "completion_token_hash", "signature_hash", "review_key"]) {
+      for (const excluded of [
+        "credential_verifier",
+        "idempotency_key",
+        "machine_id",
+        "completion_token_hash",
+        "signature_hash",
+        "review_key",
+      ]) {
         expect(json.columns, `${table} columns`).not.toContain(excluded);
       }
       for (const row of json.rows) {
@@ -228,7 +251,9 @@ describe("debug export: allowlist", () => {
     const { client, cookie } = await authedClient(ctx);
     seedSentinels(ctx);
     ctx.sql.run("ALTER TABLE daemons ADD COLUMN brand_new_secret_col TEXT");
-    ctx.sql.run("UPDATE daemons SET brand_new_secret_col = 'SENTINEL_NEW_COLUMN_9f27' WHERE id = 'daemon-1'");
+    ctx.sql.run(
+      "UPDATE daemons SET brand_new_secret_col = 'SENTINEL_NEW_COLUMN_9f27' WHERE id = 'daemon-1'",
+    );
 
     const res = await client.get("/panel/api/debug/snapshot?table=daemons", { cookie });
     expect(res.status).toBe(200);
@@ -254,7 +279,9 @@ describe("debug export: allowlist", () => {
     let cursor: string | null = null;
     let pages = 0;
     do {
-      const qs = cursor ? `?table=daemons&limit=2&cursor=${encodeURIComponent(cursor)}` : "?table=daemons&limit=2";
+      const qs = cursor
+        ? `?table=daemons&limit=2&cursor=${encodeURIComponent(cursor)}`
+        : "?table=daemons&limit=2";
       const res = await client.get(`/panel/api/debug/snapshot${qs}`, { cookie });
       expect(res.status).toBe(200);
       const body = (await readBody<any>(res, "debug/paginate")).json;
@@ -266,10 +293,14 @@ describe("debug export: allowlist", () => {
     expect(seen).toHaveLength(5);
     expect(new Set(seen).size).toBe(5);
 
-    const badLimit = await client.get("/panel/api/debug/snapshot?table=daemons&limit=1001", { cookie });
+    const badLimit = await client.get("/panel/api/debug/snapshot?table=daemons&limit=1001", {
+      cookie,
+    });
     expect(badLimit.status).toBe(400);
     await readBody(badLimit, "debug/bad-limit");
-    const badCursor = await client.get("/panel/api/debug/snapshot?table=daemons&cursor=%%%bad", { cookie });
+    const badCursor = await client.get("/panel/api/debug/snapshot?table=daemons&cursor=%%%bad", {
+      cookie,
+    });
     expect(badCursor.status).toBe(400);
     await readBody(badCursor, "debug/bad-cursor");
   });
@@ -334,7 +365,9 @@ describe("debug export: auth", () => {
     expect(over.status).toBe(429);
     await readBody(over, "debug-auth/ratelimit-429");
 
-    const rows = auditRows(ctx).filter((r) => r.action === "debug.export" && String(r.actor).startsWith("apikey:"));
+    const rows = auditRows(ctx).filter(
+      (r) => r.action === "debug.export" && String(r.actor).startsWith("apikey:"),
+    );
     expect(rows.length).toBeGreaterThanOrEqual(60);
     expect(JSON.stringify(auditRows(ctx))).not.toContain(key);
     void cookie;

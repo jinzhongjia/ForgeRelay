@@ -55,11 +55,7 @@ function clientIp(request: Request): string {
  * Retry-After seconds when it exceeds `rule.limit` within the window.
  * Counts every call (allowed or not), so hammering keeps the window busy.
  */
-export function checkRateLimit(
-  key: string,
-  rule: RateLimitRule,
-  nowMs: number,
-): number | null {
+export function checkRateLimit(key: string, rule: RateLimitRule, nowMs: number): number | null {
   let state = rateWindows.get(key);
   if (state === undefined || nowMs - state.windowStart >= rule.windowMs) {
     state = { windowStart: nowMs, count: 0 };
@@ -125,18 +121,10 @@ const worker: ExportedHandler<Env> = {
         url.pathname === "/api/v1/daemons/enrollment-tokens") &&
       request.method === "POST"
     ) {
-      const retryAfter = checkRateLimit(
-        `enroll:${clientIp(request)}`,
-        ENROLL_RATE_LIMIT,
-        nowMs,
-      );
+      const retryAfter = checkRateLimit(`enroll:${clientIp(request)}`, ENROLL_RATE_LIMIT, nowMs);
       if (retryAfter !== null) return rateLimited(retryAfter);
     } else if (url.pathname === "/api/daemons/socket") {
-      const retryAfter = checkRateLimit(
-        `socket:${clientIp(request)}`,
-        SOCKET_RATE_LIMIT,
-        nowMs,
-      );
+      const retryAfter = checkRateLimit(`socket:${clientIp(request)}`, SOCKET_RATE_LIMIT, nowMs);
       if (retryAfter !== null) return rateLimited(retryAfter);
     }
 
@@ -148,10 +136,7 @@ const worker: ExportedHandler<Env> = {
       }
       const verified = await verifyGitHubWebhook(request, env.WEBHOOK_SECRET);
       if (!verified.ok) {
-        return Response.json(
-          { ok: false, reason: verified.reason },
-          { status: verified.status },
-        );
+        return Response.json({ ok: false, reason: verified.reason }, { status: verified.status });
       }
       try {
         const result = await stub.ingest({

@@ -90,8 +90,22 @@ beforeEach(() => {
       if (url === "/panel/api/partials/partials%2Fshared.md?revisions" && method === "GET") {
         return fakeResponse(200, {
           revisions: [
-            { version: 2, contentHash: "b".repeat(64), createdAt: REVISION_2.createdAt, createdBy: "alice", deleted: false, bytes: 20 },
-            { version: 1, contentHash: "a".repeat(64), createdAt: REVISION_1.createdAt, createdBy: "jinzhongjia", deleted: false, bytes: 20 },
+            {
+              version: 2,
+              contentHash: "b".repeat(64),
+              createdAt: REVISION_2.createdAt,
+              createdBy: "alice",
+              deleted: false,
+              bytes: 20,
+            },
+            {
+              version: 1,
+              contentHash: "a".repeat(64),
+              createdAt: REVISION_1.createdAt,
+              createdBy: "jinzhongjia",
+              deleted: false,
+              bytes: 20,
+            },
           ],
         });
       }
@@ -234,7 +248,9 @@ describe("PartialsPage", () => {
       expect(document.body.textContent).toContain("已删除片段");
       expect(document.body.textContent).toContain("partials/old.md");
     });
-    const list = calls.find((call) => call.method === "GET" && call.url === "/panel/api/partials?includeDeleted=1");
+    const list = calls.find(
+      (call) => call.method === "GET" && call.url === "/panel/api/partials?includeDeleted=1",
+    );
     expect(list).toBeDefined();
   });
 

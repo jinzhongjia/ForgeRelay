@@ -18,7 +18,9 @@ async function makeKeyPair(): Promise<{ pem: string; publicKey: CryptoKey }> {
     true,
     ["sign", "verify"],
   )) as CryptoKeyPair;
-  const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer);
+  const der = new Uint8Array(
+    (await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer,
+  );
   let binary = "";
   for (let i = 0; i < der.length; i += 0x8000) {
     binary += String.fromCharCode(...der.subarray(i, i + 0x8000));
@@ -79,9 +81,7 @@ describe("createAppJwt", () => {
     expect(parts).toHaveLength(3);
 
     const decode = (part: string): Record<string, unknown> =>
-      JSON.parse(
-        new TextDecoder().decode(base64urlDecode(part)),
-      ) as Record<string, unknown>;
+      JSON.parse(new TextDecoder().decode(base64urlDecode(part))) as Record<string, unknown>;
 
     expect(decode(parts[0] as string)).toEqual({ alg: "RS256", typ: "JWT" });
     const nowSeconds = Math.floor(NOW / 1000);
@@ -202,9 +202,7 @@ describe("InstallationTokens", () => {
     expect(minted.expiresAt).toBe(NOW + 60 * 60 * 1000);
     expect(recorded).toHaveLength(1);
     expect(recorded[0]?.method).toBe("POST");
-    expect(new URL(recorded[0]?.url ?? "").pathname).toBe(
-      "/app/installations/142/access_tokens",
-    );
+    expect(new URL(recorded[0]?.url ?? "").pathname).toBe("/app/installations/142/access_tokens");
     expect(recorded[0]?.body).toEqual({
       repositories: ["app", "docs"],
       permissions: { contents: "write", pull_requests: "write", issues: "read" },

@@ -84,8 +84,12 @@ describe("ConfigEditor form/YAML modes", () => {
     expect(yamlTab.getAttribute("aria-selected")).toBe("false");
     expect(document.getElementById("config-yaml")).toBeNull();
 
-    fireEvent.input(document.getElementById("gui-trigger-0-pattern")!, { target: { value: "!ask" } });
-    expect((document.getElementById("gui-trigger-0-pattern") as HTMLInputElement).value).toBe("!ask");
+    fireEvent.input(document.getElementById("gui-trigger-0-pattern")!, {
+      target: { value: "!ask" },
+    });
+    expect((document.getElementById("gui-trigger-0-pattern") as HTMLInputElement).value).toBe(
+      "!ask",
+    );
 
     fireEvent.click(yamlTab);
     await waitFor(() => {
@@ -98,12 +102,14 @@ describe("ConfigEditor form/YAML modes", () => {
     await waitFor(() => {
       expect(document.getElementById("gui-repo")).not.toBeNull();
     });
-    expect((document.getElementById("gui-trigger-0-pattern") as HTMLInputElement).value).toBe("!ask");
+    expect((document.getElementById("gui-trigger-0-pattern") as HTMLInputElement).value).toBe(
+      "!ask",
+    );
   });
 
   it("generates a draft with AI, shows the diff, and only loads it into the editor on confirmation", async () => {
     const generated = STARTER.replace('pattern: "@forge"', 'pattern: "!ask"').replace(
-      'name: fix',
+      "name: fix",
       "name: ask",
     );
     const calls: Array<{ url: string; method?: string; body: unknown }> = [];

@@ -70,8 +70,7 @@ export function planWorkspaceArchive(
 ): ArchiveState | null {
   const sessionId = execution.agentSessionId;
   const hasActiveTurn =
-    sessionId !== null &&
-    sessionActiveExecutionIds(ctx, sessionId, execution.id).length > 0;
+    sessionId !== null && sessionActiveExecutionIds(ctx, sessionId, execution.id).length > 0;
 
   if (execution.launchIntent.autoArchive !== true) {
     // A later turn that does not archive still has to wake an earlier
@@ -136,11 +135,7 @@ function wakeSessionArchives(ctx: HubContext, sessionId: string | null): void {
  * pending archive may be sent right away instead of waiting out the grace
  * period. Returns true when at least one archive became due.
  */
-export function markArchiveDueOnIdle(
-  ctx: HubContext,
-  daemonId: string,
-  agentId: string,
-): boolean {
+export function markArchiveDueOnIdle(ctx: HubContext, daemonId: string, agentId: string): boolean {
   const now = ctx.now();
   const updated = ctx.sql.run(
     "UPDATE executions SET archive_due_at = ? WHERE daemon_id = ? AND agent_id = ? " +

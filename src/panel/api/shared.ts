@@ -7,7 +7,10 @@ export function formatTime(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "");
+  return date
+    .toISOString()
+    .replace("T", " ")
+    .replace(/\.\d{3}Z$/, "");
 }
 
 export function formatInt(value: number | null | undefined): string {

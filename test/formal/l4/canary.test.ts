@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildConfigYaml,
-  createHarness,
-  issueCommentPayload,
-} from "../../acceptance/harness";
+import { buildConfigYaml, createHarness, issueCommentPayload } from "../../acceptance/harness";
 import {
   concretize,
   liveTables,
@@ -19,7 +15,6 @@ import {
 import type { TestContext } from "../../helpers";
 import { setCookieValues } from "../../../src/panel/api/http";
 import { createSession, revokeSession } from "../../../src/auth/sessions";
-import { sha256Hex } from "../../../src/security/crypto";
 
 // L4.3 — Canary (docs/security/formal-plan.md L4): every secret-bearing
 // field is seeded with a unique canary or captured from real flows
@@ -61,7 +56,11 @@ describe("L4 canary: no secret leaves its channel", () => {
     const ctx = h.ctx as TestContext;
     const client: FormalClient = makeFormalClient(ctx);
 
-    const record = async (label: string, res: Response, allowed: string[] = []): Promise<string> => {
+    const record = async (
+      label: string,
+      res: Response,
+      allowed: string[] = [],
+    ): Promise<string> => {
       const allowedSet = new Set(allowed);
       // Any fresh session/MFA cookie this response issues is a canary that
       // may appear only here (one-time reveal to its owner).
@@ -75,7 +74,9 @@ describe("L4 canary: no secret leaves its channel", () => {
         }
       }
       const headers: string[] = [];
-      res.headers.forEach((value, key) => headers.push(`${key}: ${value}`));
+      res.headers.forEach((value, key) => {
+        headers.push(`${key}: ${value}`);
+      });
       const text = await res.text();
       const full = `${headers.join("\n")}\n${text}`;
       recorded.push({ label, text: full, allowed: allowedSet });
@@ -124,9 +125,11 @@ describe("L4 canary: no secret leaves its channel", () => {
     const setupSessionCookie = sessionCookieFrom(finishRes, ctx.publicUrl) as string;
     const setupSessionToken = setupSessionCookie.split("=")[1] ?? "";
     addCanary(setupSessionToken);
-    const account = ctx.sql.one<{ id: string; password_hash: string; totp_secret_ciphertext: string }>(
-      "SELECT id, password_hash, totp_secret_ciphertext FROM accounts LIMIT 1",
-    );
+    const account = ctx.sql.one<{
+      id: string;
+      password_hash: string;
+      totp_secret_ciphertext: string;
+    }>("SELECT id, password_hash, totp_secret_ciphertext FROM accounts LIMIT 1");
     if (account === undefined) throw new Error("account missing after setup");
     addCanary(account.password_hash);
     addCanary(account.totp_secret_ciphertext);
@@ -135,7 +138,9 @@ describe("L4 canary: no secret leaves its channel", () => {
     }
     // NOTE: sessions.id_hash is a documented safe identifier (it is
     // SessionItem.id and an audit target) — the TOKEN is the credential.
-    const setupSessRow = ctx.sql.one<{ id_hash: string }>("SELECT id_hash FROM sessions ORDER BY created_at ASC LIMIT 1");
+    const setupSessRow = ctx.sql.one<{ id_hash: string }>(
+      "SELECT id_hash FROM sessions ORDER BY created_at ASC LIMIT 1",
+    );
     const setupIdHash = setupSessRow?.id_hash ?? "x";
 
     // --- Login flow (capture MFA token + challenge hash) ---
@@ -175,7 +180,10 @@ describe("L4 canary: no secret leaves its channel", () => {
       const json = JSON.parse(text) as { apiKey: string; id: string };
       addCanary(json.apiKey);
       recorded[recorded.length - 1]?.allowed.add(json.apiKey);
-      const row = ctx.sql.one<{ key_hash: string }>("SELECT key_hash FROM api_keys WHERE id = ?", json.id);
+      const row = ctx.sql.one<{ key_hash: string }>(
+        "SELECT key_hash FROM api_keys WHERE id = ?",
+        json.id,
+      );
       addCanary(row?.key_hash, "api_keys.key_hash");
       ctx.clock.advance(31_000);
       return { key: json.apiKey, id: json.id };
@@ -213,19 +221,25 @@ describe("L4 canary: no secret leaves its channel", () => {
     const seedCanary = (v: string): string => addCanary(v);
     ctx.sql.run(
       "INSERT INTO enrollment_tokens (id, verifier, permissions, expires_at, created_at) VALUES ('canary-enr', ?, '[\"hub.execute\"]', ?, ?)",
-      seedCanary("CANARY_enrollment_verifier_x9f27"), ctx.now() + 600_000, ctx.now(),
+      seedCanary("CANARY_enrollment_verifier_x9f27"),
+      ctx.now() + 600_000,
+      ctx.now(),
     );
     ctx.sql.run(
       "INSERT INTO pairing_keys (id, verifier, permissions, expires_at, created_at) VALUES ('canary-pk', ?, '[\"hub.execute\"]', ?, ?)",
-      seedCanary("CANARY_pairing_verifier_x9f27"), ctx.now() + 600_000, ctx.now(),
+      seedCanary("CANARY_pairing_verifier_x9f27"),
+      ctx.now() + 600_000,
+      ctx.now(),
     );
     ctx.sql.run(
       "INSERT INTO installation_token_cache (installation_id, token_ciphertext, expires_at) VALUES (4242, ?, ?)",
-      seedCanary("CANARY_installation_cache_ciphertext_x9f27"), ctx.now() + 600_000,
+      seedCanary("CANARY_installation_cache_ciphertext_x9f27"),
+      ctx.now() + 600_000,
     );
     ctx.sql.run(
       "INSERT INTO token_leases (execution_id, installation_id, token_ciphertext, expires_at) VALUES ('canary-exec', 4242, ?, ?)",
-      seedCanary("CANARY_lease_ciphertext_x9f27"), ctx.now() + 600_000,
+      seedCanary("CANARY_lease_ciphertext_x9f27"),
+      ctx.now() + 600_000,
     );
     ctx.sql.run(
       "INSERT INTO daemons (id, slug, machine_id, name, hostname, platform, version, permissions, credential_verifier, idempotency_key, status, generation, max_concurrent, connected, last_seen_at, created_at) " +
@@ -233,10 +247,15 @@ describe("L4 canary: no secret leaves its channel", () => {
       seedCanary("CANARY_daemon_machine_id_x9f27"),
       seedCanary("CANARY_daemon_credential_verifier_x9f27"),
       seedCanary("CANARY_daemon_idempotency_key_x9f27"),
-      ctx.now(), ctx.now(),
+      ctx.now(),
+      ctx.now(),
     );
     // Real enrolled daemons (harness enrollment).
-    for (const row of ctx.sql.all<{ credential_verifier: string; idempotency_key: string | null; machine_id: string | null }>(
+    for (const row of ctx.sql.all<{
+      credential_verifier: string;
+      idempotency_key: string | null;
+      machine_id: string | null;
+    }>(
       "SELECT credential_verifier, idempotency_key, machine_id FROM daemons WHERE slug IN ('linux-box', 'win-box')",
     )) {
       addCanary(row.credential_verifier);
@@ -267,17 +286,24 @@ describe("L4 canary: no secret leaves its channel", () => {
     const mcpServers = frameConfig["mcpServers"] as Record<string, Record<string, unknown>>;
     const mcpHeaders = mcpServers["hub"]?.["headers"] as Record<string, string>;
     const authHeader = mcpHeaders["Authorization"] ?? "";
-    const completionToken = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length) : authHeader;
+    const completionToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice("Bearer ".length)
+      : authHeader;
     addCanary(completionToken);
     const execRow = ctx.sql.one<{ completion_token_hash: string }>(
-      "SELECT completion_token_hash FROM executions WHERE id = ?", exec.id,
+      "SELECT completion_token_hash FROM executions WHERE id = ?",
+      exec.id,
     );
     addCanary(execRow?.completion_token_hash, "executions.completion_token_hash");
     const leaseRow = ctx.sql.one<{ token_ciphertext: string }>(
-      "SELECT token_ciphertext FROM token_leases WHERE execution_id = ?", exec.id,
+      "SELECT token_ciphertext FROM token_leases WHERE execution_id = ?",
+      exec.id,
     );
     addCanary(leaseRow?.token_ciphertext);
-    for (const row of ctx.sql.all<{ payload: string }>("SELECT payload FROM pending_rpcs WHERE execution_id = ?", exec.id)) {
+    for (const row of ctx.sql.all<{ payload: string }>(
+      "SELECT payload FROM pending_rpcs WHERE execution_id = ?",
+      exec.id,
+    )) {
       addCanary(row.payload);
     }
     const receiptRow = ctx.sql.one<{ signature_hash: string | null }>(
@@ -289,15 +315,29 @@ describe("L4 canary: no secret leaves its channel", () => {
     expect(h.onlyRun().status).toBe("succeeded");
 
     // --- Debug sweep (session + API key, every live table) ---
-    const debugGet = async (label: string, path: string, headers: Record<string, string>): Promise<void> => {
+    const debugGet = async (
+      label: string,
+      path: string,
+      headers: Record<string, string>,
+    ): Promise<void> => {
       const res = await client.request("GET", path, undefined, { headers });
       await record(label, res);
     };
     await debugGet("debug/tables(session)", "/panel/api/debug/tables", { cookie: validCookie });
-    await debugGet("debug/tables(apikey)", "/panel/api/debug/tables", { authorization: `Bearer ${principalKey.key}` });
+    await debugGet("debug/tables(apikey)", "/panel/api/debug/tables", {
+      authorization: `Bearer ${principalKey.key}`,
+    });
     for (const table of liveTables(ctx)) {
-      await debugGet(`debug/snapshot:${table}(session)`, `/panel/api/debug/snapshot?table=${table}&limit=1000`, { cookie: validCookie });
-      await debugGet(`debug/snapshot:${table}(apikey)`, `/panel/api/debug/snapshot?table=${table}&limit=1000`, { authorization: `Bearer ${principalKey.key}` });
+      await debugGet(
+        `debug/snapshot:${table}(session)`,
+        `/panel/api/debug/snapshot?table=${table}&limit=1000`,
+        { cookie: validCookie },
+      );
+      await debugGet(
+        `debug/snapshot:${table}(apikey)`,
+        `/panel/api/debug/snapshot?table=${table}&limit=1000`,
+        { authorization: `Bearer ${principalKey.key}` },
+      );
     }
 
     // --- Panel sweep: every (route, method) × every principal ---
@@ -308,20 +348,26 @@ describe("L4 canary: no secret leaves its channel", () => {
       if (template.endsWith("/execute")) return { enabled: true };
       if (template.endsWith("/max-concurrent")) return { value: 2 };
       if (template.endsWith("/rename")) return { slug: "canary-box" };
-      if (template.endsWith("/revoke") && template.includes(kindOf("device"))) return { confirmSlug: linuxSlug };
+      if (template.endsWith("/revoke") && template.includes(kindOf("device")))
+        return { confirmSlug: linuxSlug };
       if (template.endsWith("/github/sync")) return {};
       if (template.endsWith("/enabled")) return { enabled: false };
       if (template.endsWith("/configs/validate")) return { yaml: buildConfigYaml() };
       if (template.endsWith("/configs/save")) {
-        return { yaml: buildConfigYaml({ linuxCwd: "/src/repo-canary2" }), baseVersion: h.configVersion };
+        return {
+          yaml: buildConfigYaml({ linuxCwd: "/src/repo-canary2" }),
+          baseVersion: h.configVersion,
+        };
       }
       if (template.endsWith("/activate")) return { version: 1 };
       if (template.endsWith("/simulate")) {
         return { eventName: "issue_comment", payload: issueCommentPayload({}), callAi: false };
       }
-      if (template.endsWith("/auth/login")) return { username: "jinzhongjia", password: FORMAL_PASSWORD };
+      if (template.endsWith("/auth/login"))
+        return { username: "jinzhongjia", password: FORMAL_PASSWORD };
       if (template.endsWith("/auth/reset")) return { setupToken: "canary-wrong-breakglass-token" };
-      if (template.endsWith("/auth/setup/start")) return { setupToken: FORMAL_SETUP_TOKEN, password: FORMAL_PASSWORD };
+      if (template.endsWith("/auth/setup/start"))
+        return { setupToken: FORMAL_SETUP_TOKEN, password: FORMAL_PASSWORD };
       if (template.endsWith("/auth/setup/finish")) return { code: "000000" };
       return {};
     };
@@ -357,16 +403,24 @@ describe("L4 canary: no secret leaves its channel", () => {
     ];
     function sessionCookieFromName(c: TestContext): string {
       // __Host- prefixed on https publicUrl (test default).
-      return c.publicUrl.startsWith("http://127.0.0.1") || c.publicUrl.startsWith("http://localhost")
+      return c.publicUrl.startsWith("http://127.0.0.1") ||
+        c.publicUrl.startsWith("http://localhost")
         ? "forge_session"
         : "__Host-forge_session";
     }
 
     const pairs: Array<{ template: string; method: string }> = [];
-    for (const r of routes) for (const method of r.methods) pairs.push({ template: r.template, method });
+    for (const r of routes)
+      for (const method of r.methods) pairs.push({ template: r.template, method });
     const orderedPairs = [...pairs].sort((a, b) => {
       const rank = (t: string): number =>
-        t.endsWith("/auth/logout") ? 3 : t.endsWith("/sessions/revoke-others") ? 2 : t.endsWith("/auth/reset") ? 1 : 0;
+        t.endsWith("/auth/logout")
+          ? 3
+          : t.endsWith("/sessions/revoke-others")
+            ? 2
+            : t.endsWith("/auth/reset")
+              ? 1
+              : 0;
       return rank(a.template) - rank(b.template);
     });
 
@@ -391,7 +445,8 @@ describe("L4 canary: no secret leaves its channel", () => {
     const checkCorpus = (label: string, text: string, allowed: Set<string>): void => {
       for (const canary of canaries) {
         if (canary === "" || allowed.has(canary)) continue;
-        if (text.includes(canary)) problems.push(`${label}: leaked [${canarySource.get(canary) ?? "?"}] ${canary}`);
+        if (text.includes(canary))
+          problems.push(`${label}: leaked [${canarySource.get(canary) ?? "?"}] ${canary}`);
       }
     };
     for (const entry of recorded) checkCorpus(entry.label, entry.text, entry.allowed);
@@ -419,11 +474,14 @@ describe("L4 canary: no secret leaves its channel", () => {
 
     // Positive controls: the one-time reveals really happened (otherwise
     // the canaries above would be vacuous).
-    const findRecord = (label: string): Recorded | undefined => recorded.find((r) => r.label === label);
+    const findRecord = (label: string): Recorded | undefined =>
+      recorded.find((r) => r.label === label);
     expect(findRecord("setup/start")?.text).toContain(startJson.secret);
     expect(findRecord("setup/finish")?.text).toContain(recoveryCodes[0] as string);
     expect(findRecord("apikey/create:canary-principal")?.text).toContain(principalKey.key);
-    expect(findRecord("validSession POST /panel/api/devices/pairing-keys")?.text).toContain(PAIRING_STUB_TOKEN);
+    expect(findRecord("validSession POST /panel/api/devices/pairing-keys")?.text).toContain(
+      PAIRING_STUB_TOKEN,
+    );
     expect(framesText).toContain(completionToken);
     expect(canaries.size).toBeGreaterThan(40);
     expect(recorded.length).toBeGreaterThan(200);
@@ -432,7 +490,8 @@ describe("L4 canary: no secret leaves its channel", () => {
     console.log(
       `[L4 canary] canaries=${canaries.size} recordedResponses=${recorded.length} paths=${orderedPairs.length} principals=${sweepPrincipals.length} elapsedMs=${elapsed}`,
     );
-    if (problems.length > 0) console.log(`[L4 canary] ${problems.length} problems:\n${problems.slice(0, 60).join("\n")}`);
+    if (problems.length > 0)
+      console.log(`[L4 canary] ${problems.length} problems:\n${problems.slice(0, 60).join("\n")}`);
     expect(problems).toEqual([]);
   }, 300_000);
 });

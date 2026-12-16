@@ -284,9 +284,7 @@ describe("commentId", () => {
         }),
       ).commentId,
     ).toBeNull();
-    expect(
-      classifyGitHubEvent(eventFor("push", { sender: { login: "me" } })).commentId,
-    ).toBeNull();
+    expect(classifyGitHubEvent(eventFor("push", { sender: { login: "me" } })).commentId).toBeNull();
   });
 
   it("is null when a comment event carries no comment id", () => {

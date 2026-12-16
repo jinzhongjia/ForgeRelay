@@ -134,7 +134,7 @@ export function validateTemplate(
 }
 
 function lookupVariable(name: string, vars: TemplateVars): unknown {
-  if (Object.prototype.hasOwnProperty.call(vars, name)) return vars[name];
+  if (Object.hasOwn(vars, name)) return vars[name];
   let current: unknown = vars;
   for (const segment of name.split(".")) {
     if (typeof current !== "object" || current === null) return undefined;

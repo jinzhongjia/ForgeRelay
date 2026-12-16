@@ -349,7 +349,10 @@ export async function setupFirstAccount(base, { setupToken, password }) {
   const startText = await startRes.text();
   assert(startRes.ok, `setup/start failed: ${startRes.status} ${startText.slice(0, 300)}`);
   const start = JSON.parse(startText);
-  assert(typeof start.secret === "string" && start.secret !== "", "setup/start returned no TOTP secret");
+  assert(
+    typeof start.secret === "string" && start.secret !== "",
+    "setup/start returned no TOTP secret",
+  );
   const nextTotpCode = createTotpSequencer(start.secret);
   const finishRes = await panelPostJson(base, "/panel/api/auth/setup/finish", {
     code: await nextTotpCode(),

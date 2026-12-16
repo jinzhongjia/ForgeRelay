@@ -6,10 +6,7 @@ import {
   buildSessionCapabilityMcpServer,
   deriveCompletionToken,
 } from "../executions/completion";
-import {
-  getAgentSessionById,
-  updateAgentSessionAgent,
-} from "../executions/sessions";
+import { getAgentSessionById, updateAgentSessionAgent } from "../executions/sessions";
 import {
   clearSupersededRunReactions,
   failExecution,
@@ -175,11 +172,7 @@ export function sendRpc(
  * Tool-policy fallback detection, ported verbatim from upstream
  * DaemonAgentCreateError.isToolPolicyUnsupported (agents/index.ts).
  */
-export function isToolPolicyUnsupported(
-  message: string,
-  code: unknown,
-  provider: string,
-): boolean {
+export function isToolPolicyUnsupported(message: string, code: unknown, provider: string): boolean {
   if (code === "tool_policy_unsupported") return true;
   if (code !== "unknown" && code !== undefined) return false;
   return [
@@ -270,8 +263,7 @@ export async function sendCreateAgentRequest(
   const execution = getExecution(ctx, executionId);
   if (execution === undefined || isTerminalExecutionStatus(execution.status)) return null;
   const intent = execution.launchIntent;
-  const agent =
-    typeof intent.agent === "object" && intent.agent !== null ? intent.agent : {};
+  const agent = typeof intent.agent === "object" && intent.agent !== null ? intent.agent : {};
   const provider = typeof agent["provider"] === "string" ? agent["provider"] : "";
   const token = await leaseTokenFor(ctx, executionId);
   const session =
@@ -283,10 +275,7 @@ export async function sendCreateAgentRequest(
       session === undefined
         ? buildExecutionCapabilityMcpServer({
             executionId,
-            completionToken: await deriveCompletionToken(
-              ctx.secrets.completionSecret,
-              executionId,
-            ),
+            completionToken: await deriveCompletionToken(ctx.secrets.completionSecret, executionId),
             publicBaseUrl: ctx.publicUrl,
           })
         : buildSessionCapabilityMcpServer({
@@ -356,7 +345,10 @@ export async function sendCreateAgentRequest(
   const runRow =
     fresh === undefined
       ? undefined
-      : ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", fresh.runId);
+      : ctx.sql.one<{ status: string }>(
+          "SELECT status FROM trigger_runs WHERE id = ?",
+          fresh.runId,
+        );
   if (
     fresh === undefined ||
     isTerminalExecutionStatus(fresh.status) ||
@@ -387,10 +379,7 @@ export const resendCreateAgent = sendCreateAgentRequest;
  * with the generic "agent finished without calling finish_execution".
  * Kept in this one exported function so the wording is easy to edit.
  */
-export function hubToolInstructions(
-  repo: string,
-  itemNumber: number | null | undefined,
-): string {
+export function hubToolInstructions(repo: string, itemNumber: number | null | undefined): string {
   const task =
     repo !== ""
       ? itemNumber !== null && itemNumber !== undefined
@@ -419,10 +408,7 @@ export function withHubToolInstructions(
  * upstream AgentSessions.deliver sends the prompt this way, never inside
  * create_agent_request).
  */
-export function sendAgentPrompt(
-  ctx: HubContext,
-  executionId: string,
-): string | null {
+export function sendAgentPrompt(ctx: HubContext, executionId: string): string | null {
   const execution = getExecution(ctx, executionId);
   if (execution === undefined || isTerminalExecutionStatus(execution.status)) return null;
   if (execution.agentId === null) return null;
@@ -432,7 +418,9 @@ export function sendAgentPrompt(
   // carries them (dispatcher), with the trigger_runs row as fallback.
   let repo = typeof execution.launchIntent.repo === "string" ? execution.launchIntent.repo : "";
   let itemNumber: number | null =
-    typeof execution.launchIntent.itemNumber === "number" ? execution.launchIntent.itemNumber : null;
+    typeof execution.launchIntent.itemNumber === "number"
+      ? execution.launchIntent.itemNumber
+      : null;
   if (repo === "") {
     const run = ctx.sql.one<{ repo_full_name: string; item_number: number | null }>(
       "SELECT repo_full_name, item_number FROM trigger_runs WHERE id = ?",
@@ -488,11 +476,7 @@ export const sendPromptMessage = sendAgentPrompt;
 //   4. send_agent_message_request (the prompt), unless already sent/acked
 // ---------------------------------------------------------------------------
 
-function updateIntent(
-  ctx: HubContext,
-  executionId: string,
-  flags: Record<string, unknown>,
-): void {
+function updateIntent(ctx: HubContext, executionId: string, flags: Record<string, unknown>): void {
   const execution = getExecution(ctx, executionId);
   if (execution === undefined) return;
   const changed = Object.entries(flags).some(
@@ -500,14 +484,23 @@ function updateIntent(
   );
   if (!changed) return;
   const merged = { ...execution.launchIntent, ...flags };
-  ctx.sql.run("UPDATE executions SET launch_intent = ? WHERE id = ?", JSON.stringify(merged), executionId);
+  ctx.sql.run(
+    "UPDATE executions SET launch_intent = ? WHERE id = ?",
+    JSON.stringify(merged),
+    executionId,
+  );
 }
 
 function watchMetaKey(daemonId: string, generation: number, kind: string): string {
   return `daemon_${kind}:${daemonId}:${generation}`;
 }
 
-function watchMetaDone(ctx: HubContext, daemonId: string, generation: number, kind: string): boolean {
+function watchMetaDone(
+  ctx: HubContext,
+  daemonId: string,
+  generation: number,
+  kind: string,
+): boolean {
   const row = ctx.sql.one<{ value: string | null }>(
     "SELECT value FROM meta WHERE key = ?",
     watchMetaKey(daemonId, generation, kind),
@@ -515,7 +508,12 @@ function watchMetaDone(ctx: HubContext, daemonId: string, generation: number, ki
   return row?.value === "1";
 }
 
-function markWatchMetaDone(ctx: HubContext, daemonId: string, generation: number, kind: string): void {
+function markWatchMetaDone(
+  ctx: HubContext,
+  daemonId: string,
+  generation: number,
+  kind: string,
+): void {
   ctx.sql.run(
     "INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
     watchMetaKey(daemonId, generation, kind),
@@ -528,7 +526,11 @@ function markWatchMetaDone(ctx: HubContext, daemonId: string, generation: number
  * once-marker). A missing/unparseable value means nothing is subscribed
  * yet, so the next watch (re)sends the subscription — the safe direction.
  */
-function timelineSubscribedAgentIds(ctx: HubContext, daemonId: string, generation: number): string[] {
+function timelineSubscribedAgentIds(
+  ctx: HubContext,
+  daemonId: string,
+  generation: number,
+): string[] {
   const row = ctx.sql.one<{ value: string | null }>(
     "SELECT value FROM meta WHERE key = ?",
     watchMetaKey(daemonId, generation, "timeline"),
@@ -861,8 +863,7 @@ async function handleCreateFailure(
       ? execution.launchIntent.agent.provider
       : "";
   const storedKey = storedIdempotencyKey(pending.payload);
-  const alreadyWithoutToolPolicy =
-    storedKey !== null && storedKey.endsWith(":without-tool-policy");
+  const alreadyWithoutToolPolicy = storedKey?.endsWith(":without-tool-policy");
   const hadToolPolicy = execution.launchIntent.toolPolicy !== undefined;
   if (
     hadToolPolicy &&
@@ -943,8 +944,7 @@ export async function resolveRpc(
     typeof payload["error"] === "string" && payload["error"] !== "" ? payload["error"] : null;
   const acceptedFalse = payload["accepted"] === false;
   const isRpcError = type === "rpc_error";
-  const isCreateFailed =
-    type === "status" && payload["status"] === "agent_create_failed";
+  const isCreateFailed = type === "status" && payload["status"] === "agent_create_failed";
 
   if (pending.kind === "create_agent") {
     if (isCreateFailed) {
@@ -1095,9 +1095,7 @@ export async function resolveRpc(
         });
       }
       const archived =
-        agent !== null &&
-        agent["archivedAt"] !== undefined &&
-        agent["archivedAt"] !== null;
+        agent !== null && agent["archivedAt"] !== undefined && agent["archivedAt"] !== null;
       if (archived) {
         updateIntent(ctx, pending.executionId, { _watchPhase: "recovery_inspect" });
         await continueWatch(ctx, pending.executionId);
@@ -1123,7 +1121,7 @@ export async function resolveRpc(
       typeof stateValue === "object" && stateValue !== null && !Array.isArray(stateValue)
         ? (stateValue as Record<string, unknown>)
         : null;
-    const kind = state === null ? "" : stringField(state, "kind") ?? "";
+    const kind = state === null ? "" : (stringField(state, "kind") ?? "");
     const reason = state === null ? null : stringField(state, "reason");
     if (kind === "recoverable") {
       updateIntent(ctx, execution.id, { _watchPhase: "recovery_restore" });
@@ -1158,7 +1156,10 @@ export async function resolveRpc(
       ctx,
       pending.executionId,
       rejected
-        ? { ok: false, error: genericError ?? (isRpcError ? "rpc_error" : "daemon request rejected") }
+        ? {
+            ok: false,
+            error: genericError ?? (isRpcError ? "rpc_error" : "daemon request rejected"),
+          }
         : { ok: true },
       daemonId,
     );
@@ -1176,11 +1177,7 @@ export async function resolveRpc(
       if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {
         if (isRpcError || genericError !== null || acceptedFalse) {
           if (execution.launchIntent._agentStarted !== true) {
-            await failExecution(
-              ctx,
-              execution.id,
-              genericError ?? "agent_message_failed",
-            );
+            await failExecution(ctx, execution.id, genericError ?? "agent_message_failed");
           }
         } else {
           markExecutionRunning(ctx, execution);

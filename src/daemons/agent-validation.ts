@@ -113,7 +113,13 @@ export async function validateAgentsWithDaemons(
     checked.map(
       async (group): Promise<[typeof group, AgentValidationOutcome]> => [
         group,
-        await requestAgentValidation(ctx, group.daemonId, group.targets[0]!.agent, group.targets[0]!.cwd, timeoutMs),
+        await requestAgentValidation(
+          ctx,
+          group.daemonId,
+          group.targets[0]!.agent,
+          group.targets[0]!.cwd,
+          timeoutMs,
+        ),
       ],
     ),
   );

@@ -9,11 +9,7 @@ import {
 } from "./harness";
 import { handleSessionMcp } from "../../src/executions/mcp";
 
-async function deliver(
-  h: Harness,
-  deliveryId: string,
-  body: string,
-): Promise<void> {
+async function deliver(h: Harness, deliveryId: string, body: string): Promise<void> {
   const result = await h.deliverWebhook({
     deliveryId,
     eventName: "issue_comment",
@@ -127,9 +123,9 @@ describe("conversation continuity", () => {
     await h.replyPrompt("linux", first.id);
     await h.sendAgentUpdate("linux", "agent-shared", "running");
 
-    const prompt1 = h
-      .framesOfType("linux", "send_agent_message_request")
-      .at(-1)?.["text"] as string;
+    const prompt1 = h.framesOfType("linux", "send_agent_message_request").at(-1)?.[
+      "text"
+    ] as string;
     expect(prompt1).toContain(`Hub execution: ${first.id}`);
 
     // Session MCP requires the executionId argument in tools/list.
@@ -229,9 +225,9 @@ describe("conversation continuity", () => {
     await deliver(h, "d-2", "@forge follow-up while running");
     await h.tick();
     expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
-    expect(
-      h.fakes.github.calls.filter((call) => call.method === "mintScopedToken"),
-    ).toHaveLength(1);
+    expect(h.fakes.github.calls.filter((call) => call.method === "mintScopedToken")).toHaveLength(
+      1,
+    );
     expect(h.count("token_leases")).toBe(1);
     const second = h.executions()[1]!;
     expect(second.agent_id).toBe("agent-1");
@@ -298,9 +294,9 @@ describe("conversation continuity", () => {
     await deliver(h, "d-3", "@forge after completion");
     await h.tick();
     expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(2);
-    expect(
-      h.fakes.github.calls.filter((call) => call.method === "mintScopedToken"),
-    ).toHaveLength(2);
+    expect(h.fakes.github.calls.filter((call) => call.method === "mintScopedToken")).toHaveLength(
+      2,
+    );
     const third = h.executions()[2]!;
     const newSession = h.ctx.sql.one<{ id: string }>("SELECT id FROM agent_sessions");
     expect(newSession?.id).not.toBe(session.sessionId);
@@ -489,7 +485,9 @@ describe("conversation continuity", () => {
     expect(result.status).toBe("accepted");
     await h.tick();
     const keys = h.ctx.sql
-      .all<{ continuation_key: string }>("SELECT continuation_key FROM agent_sessions ORDER BY rowid")
+      .all<{ continuation_key: string }>(
+        "SELECT continuation_key FROM agent_sessions ORDER BY rowid",
+      )
       .map((row) => row.continuation_key);
     expect(keys).toEqual(["custom:thread-7", "custom:thread-8"]);
   });
@@ -618,9 +616,9 @@ describe("conversation continuity", () => {
     expect(h.githubCalls("deleteReaction")).toEqual([
       [INSTALLATION_ID, REPO, { kind: "comment", id: 99 }, 1001],
     ]);
-    expect(
-      h.githubCalls("addReaction").filter((args) => args[3] === "-1"),
-    ).toEqual([[INSTALLATION_ID, REPO, { kind: "comment", id: 99 }, "-1"]]);
+    expect(h.githubCalls("addReaction").filter((args) => args[3] === "-1")).toEqual([
+      [INSTALLATION_ID, REPO, { kind: "comment", id: 99 }, "-1"],
+    ]);
     const secondRunRow = h.ctx.sql.one<{
       reaction_content: string | null;
     }>("SELECT reaction_content FROM trigger_runs WHERE id = ?", h.runs()[1]?.id);

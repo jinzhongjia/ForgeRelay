@@ -39,7 +39,10 @@ function nestedRecord(value: unknown, key: string): Record<string, unknown> | un
   return isRecord(child) ? child : undefined;
 }
 
-function resolvePayload(input: IngestInput): { text: string; object: Record<string, unknown> | undefined } {
+function resolvePayload(input: IngestInput): {
+  text: string;
+  object: Record<string, unknown> | undefined;
+} {
   let obj: Record<string, unknown> | undefined;
   let text: string;
   if (typeof input.payload === "string") {
@@ -73,7 +76,9 @@ export function ingest(ctx: HubContext, verified: IngestInput): IngestResult {
   const receiptId = ctx.uuid();
   const { text: payloadText, object: payload } = resolvePayload(verified);
   const signatureHash =
-    verified.signatureHash !== undefined && verified.signatureHash !== null && verified.signatureHash.length > 0
+    verified.signatureHash !== undefined &&
+    verified.signatureHash !== null &&
+    verified.signatureHash.length > 0
       ? verified.signatureHash
       : null;
 

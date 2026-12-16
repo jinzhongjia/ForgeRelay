@@ -34,10 +34,9 @@ function comment(overrides: Record<string, unknown> = {}): Record<string, unknow
   return { id: 123, body: "comment body", user: { login: "boudra" }, ...overrides };
 }
 
-function createEvent(options: {
-  repo?: string;
-  payload?: Record<string, unknown>;
-} = {}): NormalizedGitHubEvent {
+function createEvent(
+  options: { repo?: string; payload?: Record<string, unknown> } = {},
+): NormalizedGitHubEvent {
   return {
     id: "delivery-1",
     type: "issue_comment",
@@ -383,24 +382,27 @@ describe("GitHub trigger matching (ported upstream)", () => {
       text: "Review comment",
       anotherAction: "deleted",
     },
-  ])("keeps legacy $name actor, text, and action-agnostic matching", ({ event, text, anotherAction }) => {
-    const config = configFor({ contains: text, from_users: ["boudra"] }, `github.${event.type}`);
+  ])(
+    "keeps legacy $name actor, text, and action-agnostic matching",
+    ({ event, text, anotherAction }) => {
+      const config = configFor({ contains: text, from_users: ["boudra"] }, `github.${event.type}`);
 
-    expect(readGitHubInvocationMessage(event)).toBe(text);
-    expect(matchTriggers(config, event)).toHaveLength(1);
-    expect(
-      matchTriggers(config, {
-        ...event,
-        payload: { ...event.payload, sender: { login: "someone-else" } },
-      }),
-    ).toHaveLength(0);
-    expect(
-      matchTriggers(config, {
-        ...event,
-        payload: { ...event.payload, action: anotherAction },
-      }),
-    ).toHaveLength(1);
-  });
+      expect(readGitHubInvocationMessage(event)).toBe(text);
+      expect(matchTriggers(config, event)).toHaveLength(1);
+      expect(
+        matchTriggers(config, {
+          ...event,
+          payload: { ...event.payload, sender: { login: "someone-else" } },
+        }),
+      ).toHaveLength(0);
+      expect(
+        matchTriggers(config, {
+          ...event,
+          payload: { ...event.payload, action: anotherAction },
+        }),
+      ).toHaveLength(1);
+    },
+  );
 
   it("applies the same security filters to pull-request review comments", () => {
     const config = configFor(

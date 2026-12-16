@@ -1,5 +1,5 @@
 import type { JSX } from "solid-js";
-import { createSignal, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createSignal, Match, onCleanup, onMount, Switch } from "solid-js";
 import { useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { api, setUnauthorizedHandler } from "../api/client";
 import { ErrorState } from "../ui/ErrorState";
@@ -104,9 +104,7 @@ function AuthGateInner(props: { children?: JSX.Element }) {
   return (
     <ToastProvider>
       <Switch>
-        <Match when={checking()}>
-          {splash}
-        </Match>
+        <Match when={checking()}>{splash}</Match>
         <Match when={checkError() !== null}>
           <main class="auth-shell">
             <div class="auth-card">

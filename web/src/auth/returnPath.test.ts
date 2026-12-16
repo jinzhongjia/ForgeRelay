@@ -71,9 +71,7 @@ describe("path conversion helpers", () => {
   });
 
   it("builds the login path with a validated next parameter", () => {
-    expect(loginPathWithNext("/panel/config/abc")).toBe(
-      "/login?next=%2Fpanel%2Fconfig%2Fabc",
-    );
+    expect(loginPathWithNext("/panel/config/abc")).toBe("/login?next=%2Fpanel%2Fconfig%2Fabc");
     expect(loginPathWithNext("//evil.com")).toBe("/login");
     expect(loginPathWithNext(null)).toBe("/login");
   });

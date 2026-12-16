@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
-import {
-  createApiKey,
-  revokeApiKey,
-  type ApiKeyScope,
-} from "../auth/apikeys";
+import { createApiKey, revokeApiKey, type ApiKeyScope } from "../auth/apikeys";
 import { createSession, sessionCookieName } from "../auth/sessions";
 import { handlePanelApi, type PanelApiDeps } from "../panel/api/router";
 import { makeStubServices } from "../../test/auth-panel";
@@ -29,7 +25,7 @@ const VALID_YAML = [
   "  - name: ask",
   "    on: github.issue_comment_created",
   "    max_runtime: 1h",
-  "    filters: { pattern: \"/ask\", from_users: [me] }",
+  '    filters: { pattern: "/ask", from_users: [me] }',
   "    steps:",
   "      - id: ask",
   "        environment: linux",
@@ -37,7 +33,7 @@ const VALID_YAML = [
   "        idle_timeout: 5m",
   "        agent: { provider: claude, mode: acceptEdits }",
   "        prompt:",
-  "          - text: \"${{ paseo.prompt }}\"",
+  '          - text: "${{ paseo.prompt }}"',
   "",
 ].join("\n");
 
@@ -76,10 +72,18 @@ async function mint(
     randomBytes: (n) => ctx.randomBytes(n),
     scopes,
   });
-  return { key: created.key, id: created.row.id, prefix: created.row.prefix, expiresAt: created.row.expires_at };
+  return {
+    key: created.key,
+    id: created.row.id,
+    prefix: created.row.prefix,
+    expiresAt: created.row.expires_at,
+  };
 }
 
-function v1Request(path: string, options: { token?: string; method?: string; body?: unknown; cookie?: string } = {}): Request {
+function v1Request(
+  path: string,
+  options: { token?: string; method?: string; body?: unknown; cookie?: string } = {},
+): Request {
   const headers: Record<string, string> = {};
   if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
   if (options.cookie !== undefined) headers.cookie = options.cookie;
@@ -126,8 +130,22 @@ describe("v1 authentication and scopes", () => {
       ["reference", v1Request("/api/v1/reference", { token: debug.key })],
       ["projects", v1Request("/api/v1/projects", { token: debug.key })],
       ["devices", v1Request("/api/v1/devices", { token: debug.key })],
-      ["validate", v1Request("/api/v1/config/validate", { token: debug.key, method: "POST", body: { yaml: VALID_YAML } })],
-      ["configs", v1Request("/api/v1/configs", { token: debug.key, method: "POST", body: { yaml: VALID_YAML, baseVersion: null } })],
+      [
+        "validate",
+        v1Request("/api/v1/config/validate", {
+          token: debug.key,
+          method: "POST",
+          body: { yaml: VALID_YAML },
+        }),
+      ],
+      [
+        "configs",
+        v1Request("/api/v1/configs", {
+          token: debug.key,
+          method: "POST",
+          body: { yaml: VALID_YAML, baseVersion: null },
+        }),
+      ],
     ];
     for (const [label, req] of calls) {
       const res = await handleV1Request(ctx, req);
@@ -143,13 +161,19 @@ describe("v1 authentication and scopes", () => {
     const accountId = seedAccount(ctx);
     const revoked = await mint(ctx, accountId, ["config:read"]);
     revokeApiKey(ctx.sql, revoked.id, accountId, ctx.now());
-    const revokedRes = await handleV1Request(ctx, v1Request("/api/v1/whoami", { token: revoked.key }));
+    const revokedRes = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/whoami", { token: revoked.key }),
+    );
     expect(revokedRes.status).toBe(401);
     await revokedRes.text();
 
     const expired = await mint(ctx, accountId, ["config:read"]);
     ctx.sql.run("UPDATE api_keys SET expires_at = ? WHERE id = ?", ctx.now() - 1000, expired.id);
-    const expiredRes = await handleV1Request(ctx, v1Request("/api/v1/whoami", { token: expired.key }));
+    const expiredRes = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/whoami", { token: expired.key }),
+    );
     expect(expiredRes.status).toBe(401);
     await expiredRes.text();
   });
@@ -229,7 +253,10 @@ describe("v1 config API", () => {
     const res = await handleV1Request(ctx, v1Request("/api/v1/reference", { token: token.key }));
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      schemaReference: string; events: string[]; starterYaml: string; partials: string[];
+      schemaReference: string;
+      events: string[];
+      starterYaml: string;
+      partials: string[];
     };
     expect(body.partials).toEqual([]);
     expect(body.schemaReference).toContain('{ include: "partials/x.md" }');
@@ -257,7 +284,11 @@ describe("v1 config API", () => {
 
     const good = await handleV1Request(
       ctx,
-      v1Request("/api/v1/config/validate", { token: token.key, method: "POST", body: { yaml: VALID_YAML } }),
+      v1Request("/api/v1/config/validate", {
+        token: token.key,
+        method: "POST",
+        body: { yaml: VALID_YAML },
+      }),
     );
     expect(good.status).toBe(200);
     const goodBody = (await good.json()) as { ok: boolean; errors: unknown[] };
@@ -266,7 +297,11 @@ describe("v1 config API", () => {
 
     const bad = await handleV1Request(
       ctx,
-      v1Request("/api/v1/config/validate", { token: token.key, method: "POST", body: { yaml: "repo: [broken" } }),
+      v1Request("/api/v1/config/validate", {
+        token: token.key,
+        method: "POST",
+        body: { yaml: "repo: [broken" },
+      }),
     );
     expect(bad.status).toBe(200);
     const badBody = (await bad.json()) as { ok: boolean; errors: unknown[] };
@@ -288,7 +323,11 @@ describe("v1 config API", () => {
       }),
     );
     expect(save.status).toBe(200);
-    const saved = (await save.json()) as { projectId: string; version: number; warnings: unknown[] };
+    const saved = (await save.json()) as {
+      projectId: string;
+      version: number;
+      warnings: unknown[];
+    };
     expect(saved.version).toBe(1);
     expect(Array.isArray(saved.warnings)).toBe(true);
 
@@ -375,7 +414,11 @@ describe("v1 config API", () => {
 
     const pending = handleV1Request(
       ctx,
-      v1Request("/api/v1/configs", { token: token.key, method: "POST", body: { yaml: VALID_YAML, baseVersion: null } }),
+      v1Request("/api/v1/configs", {
+        token: token.key,
+        method: "POST",
+        body: { yaml: VALID_YAML, baseVersion: null },
+      }),
     );
     const request = await nextSent(ctx, daemonId, "hub.execution.agent.validate.request");
     expect(request).toMatchObject({ cwd: "/src/repo", provider: "claude", modeId: "acceptEdits" });
@@ -544,7 +587,10 @@ describe("v1 prompt partials API", () => {
     });
 
     // Reference lists existing partial paths.
-    const reference = await handleV1Request(ctx, v1Request("/api/v1/reference", { token: reader.key }));
+    const reference = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/reference", { token: reader.key }),
+    );
     expect(((await reference.json()) as { partials: string[] }).partials).toEqual([
       "partials/shared.md",
     ]);
@@ -573,7 +619,9 @@ describe("v1 prompt partials API", () => {
       }),
     );
     expect(invalid.status).toBe(422);
-    const invalidBody = (await invalid.json()) as { errors: Array<{ path: string[]; message: string }> };
+    const invalidBody = (await invalid.json()) as {
+      errors: Array<{ path: string[]; message: string }>;
+    };
     expect(invalidBody.errors[0]?.path).toEqual(["content"]);
 
     // Traversal path -> 422 (never a lookup). Double-encoded so the URL
@@ -593,17 +641,25 @@ describe("v1 prompt partials API", () => {
     const debug = await mint(ctx, accountId, ["debug:read"], "debug-pull");
 
     // debug:read refused on partials too.
-    const debugList = await handleV1Request(ctx, v1Request("/api/v1/partials", { token: debug.key }));
+    const debugList = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials", { token: debug.key }),
+    );
     expect(debugList.status).toBe(403);
     await debugList.text();
 
     // Config referencing a missing partial fails validation at the include path.
     const missingValidate = await handleV1Request(
       ctx,
-      v1Request("/api/v1/config/validate", { token: writer.key, method: "POST", body: { yaml: INCLUDE_YAML } }),
+      v1Request("/api/v1/config/validate", {
+        token: writer.key,
+        method: "POST",
+        body: { yaml: INCLUDE_YAML },
+      }),
     );
     const missingBody = (await missingValidate.json()) as {
-      ok: boolean; errors: Array<{ path: (string | number)[]; message: string }>;
+      ok: boolean;
+      errors: Array<{ path: (string | number)[]; message: string }>;
     };
     expect(missingBody.ok).toBe(false);
     expect(missingBody.errors).toContainEqual({
@@ -708,7 +764,10 @@ describe("v1 prompt partials API", () => {
     expect((await put("beta", 1)).status).toBe(200);
 
     // ?revisions: newest first, no content field.
-    const list = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?revisions", { token: reader.key }));
+    const list = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md?revisions", { token: reader.key }),
+    );
     expect(list.status).toBe(200);
     const listBody = (await list.json()) as { revisions: Array<Record<string, unknown>> };
     expect(listBody.revisions.map((r) => r.version)).toEqual([2, 1]);
@@ -723,7 +782,10 @@ describe("v1 prompt partials API", () => {
     expect(listBody.revisions[1]?.bytes).toBe(promptPartialByteLength("alpha ${{ event.title }}"));
 
     // ?version=N: one revision with content.
-    const single = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?version=1", { token: reader.key }));
+    const single = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md?version=1", { token: reader.key }),
+    );
     expect(single.status).toBe(200);
     expect(await single.json()).toEqual({
       path: "partials/foo.md",
@@ -736,11 +798,46 @@ describe("v1 prompt partials API", () => {
     });
 
     // Unknowns and malformed selectors.
-    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?version=99", { token: reader.key }))).status).toBe(404);
-    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/nope.md?revisions", { token: reader.key }))).status).toBe(404);
-    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/nope.md?version=1", { token: reader.key }))).status).toBe(404);
-    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?version=abc", { token: reader.key }))).status).toBe(400);
-    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md?revisions&version=1", { token: reader.key }))).status).toBe(400);
+    expect(
+      (
+        await handleV1Request(
+          ctx,
+          v1Request("/api/v1/partials/partials/foo.md?version=99", { token: reader.key }),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await handleV1Request(
+          ctx,
+          v1Request("/api/v1/partials/partials/nope.md?revisions", { token: reader.key }),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await handleV1Request(
+          ctx,
+          v1Request("/api/v1/partials/partials/nope.md?version=1", { token: reader.key }),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await handleV1Request(
+          ctx,
+          v1Request("/api/v1/partials/partials/foo.md?version=abc", { token: reader.key }),
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleV1Request(
+          ctx,
+          v1Request("/api/v1/partials/partials/foo.md?revisions&version=1", { token: reader.key }),
+        )
+      ).status,
+    ).toBe(400);
 
     // Restore gates: reader token and debug key refused; bare POST is 405.
     const readerRestore = await handleV1Request(
@@ -807,14 +904,23 @@ describe("v1 prompt partials API", () => {
     );
     expect(restored.status).toBe(200);
     expect(await restored.json()).toEqual({ path: "partials/foo.md", version: 3 });
-    const current = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo.md", { token: reader.key }));
-    expect(((await current.json()) as { content: string }).content).toBe("alpha ${{ event.title }}");
+    const current = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo.md", { token: reader.key }),
+    );
+    expect(((await current.json()) as { content: string }).content).toBe(
+      "alpha ${{ event.title }}",
+    );
 
     const auditRow = ctx.sql.one<{ actor: string; detail: string | null }>(
       "SELECT actor, detail FROM audit_log WHERE action = 'prompt_partial.restore' ORDER BY id DESC LIMIT 1",
     );
     expect(auditRow?.actor).toBe(`token:${writer.prefix}`);
-    expect(JSON.parse(auditRow?.detail ?? "{}")).toMatchObject({ path: "partials/foo.md", fromVersion: 1, version: 3 });
+    expect(JSON.parse(auditRow?.detail ?? "{}")).toMatchObject({
+      path: "partials/foo.md",
+      fromVersion: 1,
+      version: 3,
+    });
     expect(auditRow?.detail ?? "").not.toContain("alpha");
   });
 
@@ -839,21 +945,40 @@ describe("v1 prompt partials API", () => {
     expect((await putAt("partials/foo/restore", "restore-path v1", null)).status).toBe(200);
 
     // A partial literally named .../revisions is a normal partial path.
-    const plain = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo/revisions", { token: reader.key }));
+    const plain = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo/revisions", { token: reader.key }),
+    );
     expect(plain.status).toBe(200);
-    expect(await plain.json()).toMatchObject({ path: "partials/foo/revisions", content: "revisions-path v1" });
+    expect(await plain.json()).toMatchObject({
+      path: "partials/foo/revisions",
+      content: "revisions-path v1",
+    });
 
     // Its history is ?revisions on ITS full path (only its own revision).
-    const ownHistory = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo/revisions?revisions", { token: reader.key }));
+    const ownHistory = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo/revisions?revisions", { token: reader.key }),
+    );
     const ownBody = (await ownHistory.json()) as { revisions: Array<Record<string, unknown>> };
     expect(ownBody.revisions).toHaveLength(1);
     expect(ownBody.revisions[0]?.bytes).toBe(promptPartialByteLength("revisions-path v1"));
 
     // ...while partials/foo keeps its own two revisions.
-    const fooHistory = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo?revisions", { token: reader.key }));
-    expect(((await fooHistory.json()) as { revisions: Array<{ version: number }> }).revisions.map((r) => r.version)).toEqual([2, 1]);
+    const fooHistory = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo?revisions", { token: reader.key }),
+    );
+    expect(
+      ((await fooHistory.json()) as { revisions: Array<{ version: number }> }).revisions.map(
+        (r) => r.version,
+      ),
+    ).toEqual([2, 1]);
 
-    const ownSingle = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/foo/revisions?version=1", { token: reader.key }));
+    const ownSingle = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/foo/revisions?version=1", { token: reader.key }),
+    );
     expect(((await ownSingle.json()) as { content: string }).content).toBe("revisions-path v1");
 
     // A partial literally named .../restore: POST ?restore on it restores IT.
@@ -888,19 +1013,31 @@ describe("v1 prompt partials API", () => {
     expect((await put("del v2", 1)).status).toBe(200);
     const deleted = await handleV1Request(
       ctx,
-      v1Request("/api/v1/partials/partials/del.md?baseVersion=2", { token: writer.key, method: "DELETE" }),
+      v1Request("/api/v1/partials/partials/del.md?baseVersion=2", {
+        token: writer.key,
+        method: "DELETE",
+      }),
     );
     expect(deleted.status).toBe(200);
     await deleted.text();
 
     // Without the flag: no `deleted` field and the path is absent.
-    const plainList = await handleV1Request(ctx, v1Request("/api/v1/partials", { token: reader.key }));
-    const plainBody = (await plainList.json()) as { partials: Array<{ path: string }>; deleted?: unknown };
+    const plainList = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials", { token: reader.key }),
+    );
+    const plainBody = (await plainList.json()) as {
+      partials: Array<{ path: string }>;
+      deleted?: unknown;
+    };
     expect(plainBody.partials.map((p) => p.path)).not.toContain("partials/del.md");
     expect(plainBody.deleted).toBeUndefined();
 
     // With ?includeDeleted=1 the deletion (revision 3) is listed.
-    const withDeleted = await handleV1Request(ctx, v1Request("/api/v1/partials?includeDeleted=1", { token: reader.key }));
+    const withDeleted = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials?includeDeleted=1", { token: reader.key }),
+    );
     const deletedBody = (await withDeleted.json()) as { deleted: Array<Record<string, unknown>> };
     expect(deletedBody.deleted).toEqual([
       expect.objectContaining({
@@ -912,16 +1049,33 @@ describe("v1 prompt partials API", () => {
     ]);
 
     // Current is 404, but history (incl. the deletion row) stays readable.
-    expect((await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md", { token: reader.key }))).status).toBe(404);
-    const history = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md?revisions", { token: reader.key }));
+    expect(
+      (
+        await handleV1Request(
+          ctx,
+          v1Request("/api/v1/partials/partials/del.md", { token: reader.key }),
+        )
+      ).status,
+    ).toBe(404);
+    const history = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/del.md?revisions", { token: reader.key }),
+    );
     const historyBody = (await history.json()) as { revisions: Array<Record<string, unknown>> };
     expect(historyBody.revisions.map((r) => [r.version, r.deleted])).toEqual([
       [3, true],
       [2, false],
       [1, false],
     ]);
-    const deletionRow = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md?version=3", { token: reader.key }));
-    expect(await deletionRow.json()).toMatchObject({ version: 3, deleted: true, content: "del v2" });
+    const deletionRow = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/del.md?version=3", { token: reader.key }),
+    );
+    expect(await deletionRow.json()).toMatchObject({
+      version: 3,
+      deleted: true,
+      content: "del v2",
+    });
 
     // Restoring the deletion row -> 422; wrong baseVersion -> 409 (currentVersion null).
     const restoreDeletion = await handleV1Request(
@@ -956,9 +1110,15 @@ describe("v1 prompt partials API", () => {
     );
     expect(back.status).toBe(200);
     expect(await back.json()).toEqual({ path: "partials/del.md", version: 4 });
-    const current = await handleV1Request(ctx, v1Request("/api/v1/partials/partials/del.md", { token: reader.key }));
+    const current = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials/partials/del.md", { token: reader.key }),
+    );
     expect(((await current.json()) as { content: string }).content).toBe("del v2");
-    const afterList = await handleV1Request(ctx, v1Request("/api/v1/partials?includeDeleted=1", { token: reader.key }));
+    const afterList = await handleV1Request(
+      ctx,
+      v1Request("/api/v1/partials?includeDeleted=1", { token: reader.key }),
+    );
     expect(((await afterList.json()) as { deleted: Array<{ path: string }> }).deleted).toEqual([]);
   });
 });

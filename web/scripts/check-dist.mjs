@@ -44,8 +44,7 @@ if (!existsSync(indexPath)) {
 } else {
   const html = readFileSync(indexPath, "utf8");
   const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
-  let match;
-  while ((match = scriptRe.exec(html)) !== null) {
+  for (const match of html.matchAll(scriptRe)) {
     const attrs = match[1] ?? "";
     const body = (match[2] ?? "").trim();
     if (!/\bsrc\s*=/.test(attrs) && body !== "") {

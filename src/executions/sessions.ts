@@ -131,10 +131,7 @@ export interface SessionExecutionRow {
   hardDeadlineAt: number;
 }
 
-export function listSessionExecutions(
-  ctx: HubContext,
-  sessionId: string,
-): SessionExecutionRow[] {
+export function listSessionExecutions(ctx: HubContext, sessionId: string): SessionExecutionRow[] {
   const rows = ctx.sql.all<{
     id: string;
     status: string;
@@ -162,9 +159,7 @@ export function sessionActiveExecutionIds(
     "SELECT id FROM executions WHERE agent_session_id = ? AND status IN ('pending', 'spawning', 'running')",
     sessionId,
   );
-  return rows
-    .map((row) => row.id)
-    .filter((id) => id !== excludeExecutionId);
+  return rows.map((row) => row.id).filter((id) => id !== excludeExecutionId);
 }
 
 export function sessionHasActiveExecutions(ctx: HubContext, sessionId: string): boolean {
@@ -175,7 +170,11 @@ export function sessionHasActiveExecutions(ctx: HubContext, sessionId: string): 
 export function sessionHasTemporaryCredentials(ctx: HubContext, sessionId: string): boolean {
   const executions = listSessionExecutions(ctx, sessionId);
   if (executions.length === 0) return false;
-  if (executions.some((row) => row.status === "pending" || row.status === "spawning" || row.status === "running")) {
+  if (
+    executions.some(
+      (row) => row.status === "pending" || row.status === "spawning" || row.status === "running",
+    )
+  ) {
     return false;
   }
   return executions.some((row) => {
@@ -190,10 +189,7 @@ export function sessionHasTemporaryCredentials(ctx: HubContext, sessionId: strin
 }
 
 /** Earliest hard deadline among the session's currently active executions. */
-export function earliestActiveSessionDeadline(
-  ctx: HubContext,
-  sessionId: string,
-): number | null {
+export function earliestActiveSessionDeadline(ctx: HubContext, sessionId: string): number | null {
   const row = ctx.sql.one<{ deadline: number | null }>(
     "SELECT MIN(hard_deadline_at) AS deadline FROM executions WHERE agent_session_id = ? " +
       "AND status IN ('pending', 'spawning', 'running')",

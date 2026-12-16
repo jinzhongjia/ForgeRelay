@@ -1,19 +1,11 @@
-import {
-  base64urlEncode,
-  hmacSha256Bytes,
-  sha256Bytes,
-  timingSafeEqual,
-} from "../security/crypto";
+import { base64urlEncode, hmacSha256Bytes, sha256Bytes, timingSafeEqual } from "../security/crypto";
 
 // Execution completion tokens (design §4.2, ported from upstream
 // `.reference/hub/src/agent-executions/completion-token.ts`):
 //   token = HMAC-SHA256(completionSecret, executionId), base64url
 // Only sha256(token) (base64url) is stored in executions.completion_token_hash.
 
-export async function deriveCompletionToken(
-  secret: string,
-  executionId: string,
-): Promise<string> {
+export async function deriveCompletionToken(secret: string, executionId: string): Promise<string> {
   // F2: an empty completion secret must never derive (or mint) tokens.
   if (!secret) {
     throw new Error("hub_secrets_unconfigured: completionSecret is empty");

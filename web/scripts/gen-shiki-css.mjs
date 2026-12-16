@@ -26,7 +26,10 @@ function normalizeColor(raw) {
   let value = raw.trim().toLowerCase();
   if (value.startsWith("#")) value = value.slice(1);
   if (/^[0-9a-f]{3}$/.test(value)) {
-    value = value.split("").map((ch) => ch + ch).join("");
+    value = value
+      .split("")
+      .map((ch) => ch + ch)
+      .join("");
   }
   if (/^[0-9a-f]{8}$/.test(value)) value = value.slice(0, 6);
   if (!/^[0-9a-f]{6}$/.test(value)) return null;

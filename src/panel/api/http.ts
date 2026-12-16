@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { z } from "zod";
 import type { HubContext } from "../../hub/context";
 import { checkCsrf } from "../auth";
 import { panelSecurityHeaders } from "../security-headers";
@@ -227,7 +227,11 @@ export async function readJsonBody(request: Request, limitBytes: number): Promis
  * details carry only field paths and fixed zod messages — never the raw
  * input, stack text, or anything internal.
  */
-export function parseWith<T>(schema: z.ZodType<T>, value: unknown, message = "request validation failed"): T {
+export function parseWith<T>(
+  schema: z.ZodType<T>,
+  value: unknown,
+  message = "request validation failed",
+): T {
   const result = schema.safeParse(value);
   if (result.success) return result.data;
   const issues = result.error.issues.map((issue) => ({

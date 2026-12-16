@@ -17,7 +17,8 @@ import type { AssetsFetcher, PanelDeps, PanelServices } from "./services";
 // the right cache policy. API auth is covered in api/*.test.ts.
 
 const BASE = "https://hub.test";
-const SHELL = '<!doctype html><html><head><title>ForgeRelay</title></head><body><div id="root"></div></body></html>';
+const SHELL =
+  '<!doctype html><html><head><title>ForgeRelay</title></head><body><div id="root"></div></body></html>';
 const JS_BODY = "console.log('spa');";
 const CSS_BODY = "body { margin: 0; }";
 
@@ -40,13 +41,10 @@ function makeAssetsFake() {
       }
       // Uint8Array body: avoids Response's automatic text/plain content-type
       // so the css entry truly arrives without one.
-      return new Response(
-        request.method === "HEAD" ? null : new TextEncoder().encode(entry.body),
-        {
-          status: 200,
-          headers: entry.contentType !== undefined ? { "content-type": entry.contentType } : {},
-        },
-      );
+      return new Response(request.method === "HEAD" ? null : new TextEncoder().encode(entry.body), {
+        status: 200,
+        headers: entry.contentType !== undefined ? { "content-type": entry.contentType } : {},
+      });
     },
   };
   return { assets, calls };
@@ -104,20 +102,23 @@ describe("SPA serving: public shell and assets (auth-plan §5)", () => {
 });
 
 describe("SPA serving: shell", () => {
-  it.each(["/panel", "/panel/", "/panel/devices", "/panel/config/some-project", "/panel/activity/run-1"])(
-    "GET %s serves the SPA shell with §2 headers and no-store",
-    async (path) => {
-      const ctx = makeTestContext();
-      const { assets, calls } = makeAssetsFake();
-      const deps = makeDeps(ctx, assets);
-      const response = await handlePanel(new Request(`${BASE}${path}`), deps);
-      expect(response?.status).toBe(200);
-      expect(response?.headers.get("content-type")).toContain("text/html");
-      expectPanelSecurityHeaders(response!, "no-store");
-      expect(await response!.text()).toBe(SHELL);
-      expect(calls).toEqual(["/index.html"]);
-    },
-  );
+  it.each([
+    "/panel",
+    "/panel/",
+    "/panel/devices",
+    "/panel/config/some-project",
+    "/panel/activity/run-1",
+  ])("GET %s serves the SPA shell with §2 headers and no-store", async (path) => {
+    const ctx = makeTestContext();
+    const { assets, calls } = makeAssetsFake();
+    const deps = makeDeps(ctx, assets);
+    const response = await handlePanel(new Request(`${BASE}${path}`), deps);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toContain("text/html");
+    expectPanelSecurityHeaders(response!, "no-store");
+    expect(await response!.text()).toBe(SHELL);
+    expect(calls).toEqual(["/index.html"]);
+  });
 
   it("HEAD shell returns 200 with no body semantics from ASSETS", async () => {
     const ctx = makeTestContext();
@@ -149,7 +150,10 @@ describe("SPA serving: shell", () => {
     const ctx = makeTestContext();
     const { assets, calls } = makeAssetsFake();
     const deps = makeDeps(ctx, assets);
-    const response = await handlePanel(new Request(`${BASE}/panel/devices`, { method: "POST" }), deps);
+    const response = await handlePanel(
+      new Request(`${BASE}/panel/devices`, { method: "POST" }),
+      deps,
+    );
     expect(response?.status).toBe(405);
     expect(calls).toEqual([]);
   });
@@ -221,14 +225,17 @@ describe("SPA serving: assets", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each(["/panel/assets", "/panel/assets/"])("empty asset path %s -> 404, ASSETS not called", async (path) => {
-    const ctx = makeTestContext();
-    const { assets, calls } = makeAssetsFake();
-    const deps = makeDeps(ctx, assets);
-    const response = await handlePanel(new Request(`${BASE}${path}`), deps);
-    expect(response?.status).toBe(404);
-    expect(calls).toEqual([]);
-  });
+  it.each(["/panel/assets", "/panel/assets/"])(
+    "empty asset path %s -> 404, ASSETS not called",
+    async (path) => {
+      const ctx = makeTestContext();
+      const { assets, calls } = makeAssetsFake();
+      const deps = makeDeps(ctx, assets);
+      const response = await handlePanel(new Request(`${BASE}${path}`), deps);
+      expect(response?.status).toBe(404);
+      expect(calls).toEqual([]);
+    },
+  );
 });
 
 describe("SPA serving: non-panel paths", () => {

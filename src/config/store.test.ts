@@ -15,9 +15,7 @@ import {
 function yamlWithPrompt(promptText: string, repo = "owner/repo"): string {
   return stringify({
     repo,
-    environments: [
-      { name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" },
-    ],
+    environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
     triggers: [
       {
         name: "fix",
@@ -304,9 +302,7 @@ describe("activateRevision", () => {
     const revision3 = getRevision(ctx.sql, first.projectId, 3);
     expect(revision3?.yaml).toBe(yamlV1);
     expect(revision3?.baseVersion).toBe(2);
-    expect(listRevisions(ctx.sql, first.projectId).map((r) => r.version)).toEqual([
-      1, 2, 3,
-    ]);
+    expect(listRevisions(ctx.sql, first.projectId).map((r) => r.version)).toEqual([1, 2, 3]);
   });
 
   it("rejects unknown revisions and projects", () => {
@@ -339,11 +335,7 @@ describe("audit_log", () => {
     const rows = ctx.sql.all<{ actor: string; action: string; target: string }>(
       "SELECT actor, action, target FROM audit_log ORDER BY id ASC",
     );
-    expect(rows.map((r) => r.action)).toEqual([
-      "config.save",
-      "config.save",
-      "config.activate",
-    ]);
+    expect(rows.map((r) => r.action)).toEqual(["config.save", "config.save", "config.activate"]);
     expect(rows.every((r) => r.actor === "me")).toBe(true);
     expect(rows.every((r) => r.target === first.projectId)).toBe(true);
   });

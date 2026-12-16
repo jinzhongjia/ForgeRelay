@@ -60,7 +60,9 @@ async function issueDevice(
 
 function rowById(ctx: TestContext, id: string) {
   return ctx.sql.one<{
-    status: string; account_id: string | null; decided_at: number | null;
+    status: string;
+    account_id: string | null;
+    decided_at: number | null;
   }>("SELECT status, account_id, decided_at FROM device_authorizations WHERE id = ?", id);
 }
 
@@ -77,8 +79,9 @@ describe("panel device approval: auth gates", () => {
       expect(res.status, path).toBe(401);
       await readBody(res, `device-anon:${path}`);
     }
-    expect(rowById(ctx, ctx.sql.one<{ id: string }>("SELECT id FROM device_authorizations")!.id)?.status)
-      .toBe("pending");
+    expect(
+      rowById(ctx, ctx.sql.one<{ id: string }>("SELECT id FROM device_authorizations")!.id)?.status,
+    ).toBe("pending");
   });
 
   it("a Bearer debug API key gets 401 on device endpoints (panel API is session-only)", async () => {
@@ -170,15 +173,13 @@ describe("panel device approval: lookup", () => {
       { cookie },
     );
     expect(unknown.status).toBe(404);
-    expect((await readBody<any>(unknown, "device-lookup-unknown")).json.error.code).toBe("not_found");
+    expect((await readBody<any>(unknown, "device-lookup-unknown")).json.error.code).toBe(
+      "not_found",
+    );
 
     // Expired pending row is invisible (and swept).
     ctx.clock.advance(601_000);
-    const expired = await client.post(
-      "/panel/api/device/lookup",
-      { userCode },
-      { cookie },
-    );
+    const expired = await client.post("/panel/api/device/lookup", { userCode }, { cookie });
     expect(expired.status).toBe(404);
     await readBody(expired, "device-lookup-expired");
     expect(rowById(ctx, id)).toBeUndefined();
@@ -231,7 +232,11 @@ describe("panel device approval: approve/deny", () => {
     expect(typeof detail.ip).toBe("string");
     // (The 6-digit TOTP code is not substring-checked: it false-positives
     // inside uuids/timestamps — see test/auth-panel readBody note.)
-    expectAuditAndLogsClean(ctx, [first.userCode, first.userCode.replace("-", ""), first.deviceCode]);
+    expectAuditAndLogsClean(ctx, [
+      first.userCode,
+      first.userCode.replace("-", ""),
+      first.deviceCode,
+    ]);
 
     // Lookup after approval -> 404 (no longer pending).
     const lookup = await client.post(
