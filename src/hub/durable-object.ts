@@ -43,6 +43,13 @@ import { handlePanel } from "../panel/router";
 import type { PanelDeps, PanelServices } from "../panel/services";
 import { pickCurrentSocket } from "./socket-select";
 import { setRepositoryEnabled as setGithubRepositoryEnabled, syncGitHub } from "./github-sync";
+import {
+  decideAlarmAction,
+  invalidateAlarmMemory,
+  memoryAfterAlarmWrite,
+  UNKNOWN_ALARM_MEMORY,
+  type AlarmMemory,
+} from "./alarm-dedupe";
 
 // The single HubDO (design §2): SQLite storage, one Alarm driving all timers
 // (§6), hibernatable WebSockets tagged by daemonId. Every entry point ends by
@@ -84,6 +91,15 @@ export class HubDO extends DurableObject<Env> {
    * point retries migrate() first so a transient failure recovers.
    */
   private migrateError: unknown = null;
+  /**
+   * Best-effort in-memory mirror of storage's current alarm. `unknown`
+   * means eviction, an alarm firing, or a failed/uncertain operation; it
+   * never authorizes skipping a write by itself. All writes are serialized
+   * through `alarmWriteQueue` so the mirror is updated in storage order.
+   */
+  private alarmMemory: AlarmMemory = UNKNOWN_ALARM_MEMORY;
+  private alarmWriteQueue: Promise<void> = Promise.resolve();
+  private alarmGeneration = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -525,6 +541,11 @@ export class HubDO extends DurableObject<Env> {
   // -- Alarm --------------------------------------------------------------------
 
   async alarm(): Promise<void> {
+    // The runtime consumes the alarm before invoking this handler. Invalidate
+    // the mirror before any other logic (including the migration gate) so a
+    // re-computed identical target can never be mistaken as already armed.
+    this.alarmGeneration += 1;
+    this.alarmMemory = invalidateAlarmMemory();
     if (!this.ensureMigrated("alarm")) {
       // R7: rethrow (the runtime retries alarms); the next delivery
       // retries migrate() via ensureMigrated.
@@ -539,18 +560,60 @@ export class HubDO extends DurableObject<Env> {
     }
   }
 
-  private async armAlarm(): Promise<void> {
+  /** Serialize alarm writes so a successful mirror update matches storage order. */
+  private armAlarm(): Promise<void> {
+    const run = this.alarmWriteQueue.then(() => this.armAlarmSerialized());
+    this.alarmWriteQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async readAlarmMemory(): Promise<AlarmMemory> {
+    if (this.alarmMemory.state !== "unknown") return this.alarmMemory;
+    try {
+      const at = await this.ctx.storage.getAlarm();
+      this.alarmMemory = at === null ? { state: "none" } : { state: "set", at };
+    } catch (error) {
+      // A read failure leaves the state unknown; the write decision below is
+      // then deliberately conservative (set/delete instead of skipping).
+      this.alarmMemory = UNKNOWN_ALARM_MEMORY;
+      this.hub.log("warn", "hub.alarm_read_failed", { error: errorMessage(error) });
+    }
+    return this.alarmMemory;
+  }
+
+  private async armAlarmSerialized(): Promise<void> {
     // R7: with a broken schema there is nothing trustworthy to schedule
     // from; the next entry point (cron reconcile / fetch / ...) retries
     // migrate() via ensureMigrated and re-arms on success.
     if (this.migrateError !== null) return;
     try {
       const next = nextAlarmAt(this.hub);
-      if (next === null) {
-        await this.ctx.storage.deleteAlarm();
-      } else {
-        await this.ctx.storage.setAlarm(Math.max(next, this.hub.now() + 50));
+      const readGeneration = this.alarmGeneration;
+      let memory = await this.readAlarmMemory();
+      if (readGeneration !== this.alarmGeneration) {
+        memory = UNKNOWN_ALARM_MEMORY;
+        this.alarmMemory = UNKNOWN_ALARM_MEMORY;
       }
+      const action = decideAlarmAction({ next, now: this.hub.now(), memory });
+      if (action.type === "skip") return;
+
+      const writeGeneration = this.alarmGeneration;
+      try {
+        if (action.type === "delete") {
+          await this.ctx.storage.deleteAlarm();
+        } else {
+          await this.ctx.storage.setAlarm(action.at);
+        }
+      } catch (error) {
+        // The write may or may not have been applied. Forget everything and
+        // let the next armAlarm() read storage / retry conservatively.
+        this.alarmMemory = UNKNOWN_ALARM_MEMORY;
+        throw error;
+      }
+      this.alarmMemory =
+        writeGeneration === this.alarmGeneration
+          ? memoryAfterAlarmWrite(action)
+          : UNKNOWN_ALARM_MEMORY;
     } catch (error) {
       this.hub.log("error", "hub.arm_alarm_failed", { error: errorMessage(error) });
     }
