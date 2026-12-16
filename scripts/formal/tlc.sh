@@ -1,6 +1,6 @@
 #!/bin/sh
-# L2 TLA+ runner: model-checks formal/tla/Auth.tla, Dispatch.tla and
-# AlarmDedupe.tla with TLC, then asserts every deliberately broken variant
+# L2 TLA+ runner: model-checks formal/tla/Auth.tla, Dispatch.tla,
+# InboundWebhook.tla and AlarmDedupe.tla with TLC, then asserts every deliberately broken variant
 # FAILS with its named invariant violated (non-vacuity). Exit non-zero if
 # any expectation fails.
 #
@@ -119,6 +119,7 @@ echo
 
 run_model "Auth" "$TLA_DIR/Auth.tla" "$TLA_DIR/Auth.cfg" pass ""
 run_model "Dispatch" "$TLA_DIR/Dispatch.tla" "$TLA_DIR/Dispatch.cfg" pass ""
+run_model "InboundWebhook" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhook.cfg" pass ""
 run_model "AlarmDedupe" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupe.cfg" pass ""
 
 run_model "AuthBrokenTotp" "$TLA_DIR/Auth.tla" "$TLA_DIR/AuthBrokenTotp.cfg" fail "TotpCounterAcceptedAtMostOnce"
@@ -136,6 +137,12 @@ run_model "DispatchBrokenPrompt" "$TLA_DIR/Dispatch.tla" "$TLA_DIR/DispatchBroke
 run_model "DispatchBrokenRevoked" "$TLA_DIR/Dispatch.tla" "$TLA_DIR/DispatchBrokenRevoked.cfg" fail "RevokedDaemonNeverReceivesCreate"
 run_model "DispatchBrokenCompletion" "$TLA_DIR/Dispatch.tla" "$TLA_DIR/DispatchBrokenCompletion.cfg" fail "CompletionTokenBinding"
 
+run_model "InboundWebhookBrokenAuth" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenAuth.cfg" fail "UnauthorizedNeverAccepted"
+run_model "InboundWebhookBrokenActive" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenActive.cfg" fail "InactiveEndpointNeverAccepts"
+run_model "InboundWebhookBrokenRotate" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenRotate.cfg" fail "RotatedSecretNeverAccepted"
+run_model "InboundWebhookBrokenRateLimit" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenRateLimit.cfg" fail "RateBounded"
+run_model "InboundWebhookBrokenIdempotency" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenIdempotency.cfg" fail "LedgerAtMostOneRunPerKey"
+run_model "InboundWebhookBrokenKeyConflict" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenKeyConflict.cfg" fail "KeyReuseRejected"
 run_model "AlarmDedupeBrokenNoInvalidate" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupeBrokenNoInvalidate.cfg" fail "MemoryAccurate"
 run_model "AlarmDedupeBrokenLooseSkip" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupeBrokenLooseSkip.cfg" fail "SkipDecisionSound"
 run_model "AlarmDedupeBrokenFailureNotUnknown" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupeBrokenFailureNotUnknown.cfg" fail "FailureStateUnknown|MemoryAccurate"
@@ -146,4 +153,4 @@ if [ "$failures" -ne 0 ]; then
     echo "tlc.sh: FAILED ($failures of $runs runs did not meet expectations)" >&2
     exit 1
 fi
-echo "tlc.sh: OK ($runs runs: 3 real models pass, 17 broken variants fail as required)"
+echo "tlc.sh: OK ($runs runs: 4 real models pass, 23 broken variants fail as required)"

@@ -422,6 +422,60 @@ export interface CreatePairingKeyResponse {
   command: string;
 }
 
+// --- Inbound webhooks ---------------------------------------------------------
+
+/** Inbound webhook endpoint (never includes the secret hash or secret). */
+export interface WebhookEndpoint {
+  endpointId: string;
+  projectId: string;
+  repo: string | null;
+  triggerName: string;
+  enabled: boolean;
+  /** True while the active config still declares this trigger as webhook.received. */
+  triggerActive: boolean;
+  url: string;
+  lastUsedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WebhookTriggerCandidate {
+  projectId: string;
+  repo: string;
+  triggerName: string;
+  endpointId: string | null;
+}
+
+export interface WebhooksResponse {
+  endpoints: WebhookEndpoint[];
+  triggers: WebhookTriggerCandidate[];
+}
+
+export interface CreateWebhookEndpointRequest {
+  projectId: string;
+  triggerName: string;
+}
+
+/** The secret is returned exactly once, by create and rotate only. */
+export interface WebhookSecretResponse {
+  endpoint: WebhookEndpoint;
+  secret: string;
+}
+
+export interface SetWebhookEnabledRequest {
+  enabled: boolean;
+}
+
+export interface SetWebhookEnabledResponse {
+  ok: true;
+  endpoint: WebhookEndpoint;
+}
+
+export interface DeleteWebhookEndpointResponse {
+  ok: true;
+  endpointId: string;
+}
+
 export interface SetDeviceExecuteRequest {
   enabled: boolean;
 }

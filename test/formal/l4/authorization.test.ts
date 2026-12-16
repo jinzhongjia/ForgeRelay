@@ -140,6 +140,10 @@ const SPEC: Record<string, RouteSpec> = {
   },
   "/panel/api/simulate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/inbox": { access: "session", methods: ["GET"], allow: [200] },
+  "/panel/api/webhooks": { access: "session", methods: ["GET", "POST"], allow: [200, 400] },
+  "/panel/api/webhooks/:endpointId/rotate": { access: "session", methods: ["POST"], allow: [404] },
+  "/panel/api/webhooks/:endpointId/enabled": { access: "session", methods: ["POST"], allow: [400] },
+  "/panel/api/webhooks/:endpointId": { access: "session", methods: ["DELETE"], allow: [404] },
   "/panel/api/system": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/audit": { access: "session", methods: ["GET"], allow: [200] },
 };

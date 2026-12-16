@@ -27,6 +27,8 @@ import {
   routingNotice,
   supersededNotice,
 } from "./replies";
+import { WEBHOOK_RECEIVED_EVENT } from "../config/compile";
+import { processWebhookReceipt } from "../webhooks/process";
 
 // Receipt processing (design §2.3, plan §7): classify → match → parse
 // invocation → route → accept run in one transaction → reactions/notices.
@@ -259,6 +261,15 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       return;
     }
     const initialStatus = receipt.status;
+
+    // Inbound webhook triggers (`webhook.received`, src/webhooks/inbound.ts):
+    // the secret was authenticated and the receipt + idempotency ledger
+    // committed at accept time; process it without GitHub event parsing or
+    // any GitHub installation/token dependency.
+    if (receipt.event_name === WEBHOOK_RECEIVED_EVENT) {
+      await processWebhookReceipt(ctx, receiptId, receipt.payload);
+      return;
+    }
 
     // GitHub App installation changes (Fix 2b): schedule a sync on the next
     // alarm tick instead of trigger matching. Handled before normalize —

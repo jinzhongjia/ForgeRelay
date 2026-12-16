@@ -119,6 +119,20 @@ if run_model formal/proverif/webhook-sanity.pv; then
   done_model
 fi
 
+# --- inbound webhook triggers (issue #7) -----------------------------
+if run_model formal/proverif/inbound-webhook.pv; then
+  check formal/proverif/inbound-webhook.pv 'event\(accepted\(.*\)\) ==> event\(clientSent\(.*\)\)' true
+  check formal/proverif/inbound-webhook.pv 'not attacker\(webhookSecret' true
+  check formal/proverif/inbound-webhook.pv 'not attacker\(pepper' true
+  done_model
+fi
+if run_model formal/proverif/inbound-webhook-broken.pv; then
+  check formal/proverif/inbound-webhook-broken.pv 'event\(accepted\(.*\)\) ==> event\(clientSent\(.*\)\)' false
+  check formal/proverif/inbound-webhook-broken.pv 'not attacker\(webhookSecret' true
+  check formal/proverif/inbound-webhook-broken.pv 'not attacker\(pepper' true
+  done_model
+fi
+
 # --- daemon ----------------------------------------------------------
 if run_model formal/proverif/daemon.pv; then
   check formal/proverif/daemon.pv 'event\(daemonAuth\(.*\)\) ==> event\(daemonSentBearer\(.*\)\)' true

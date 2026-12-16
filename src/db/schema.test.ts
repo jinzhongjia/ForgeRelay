@@ -34,7 +34,9 @@ const EXPECTED_TABLES = [
   "step_runs",
   "token_leases",
   "trigger_runs",
+  "trigger_webhooks",
   "wakeups",
+  "webhook_requests",
 ];
 
 function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: string): void {
@@ -47,14 +49,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 11 (v2..v11)", () => {
+  it("migrate() is idempotent and records schema_version = 12 (v2..v12)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("11");
+    expect(meta?.value).toBe("12");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>

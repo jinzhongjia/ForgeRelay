@@ -32,6 +32,7 @@ const SEMANTIC_EVENTS = [
   "github.pull_request_synchronized",
   "github.issue_label_added",
   "github.pull_request_label_added",
+  "webhook.received",
 ] as const;
 
 const PERMISSION_OPTIONS = [

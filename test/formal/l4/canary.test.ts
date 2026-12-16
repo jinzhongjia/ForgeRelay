@@ -15,6 +15,9 @@ import {
 import type { TestContext } from "../../helpers";
 import { setCookieValues } from "../../../src/panel/api/http";
 import { createSession, revokeSession } from "../../../src/auth/sessions";
+import { sha256Hex } from "../../../src/security/crypto";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { saveConfig } from "../../../src/config/store";
 
 // L4.3 — Canary (docs/security/formal-plan.md L4): every secret-bearing
 // field is seeded with a unique canary or captured from real flows
@@ -242,6 +245,21 @@ describe("L4 canary: no secret leaves its channel", () => {
       ctx.now() + 600_000,
     );
     ctx.sql.run(
+      "INSERT INTO trigger_webhooks (endpoint_id, project_id, trigger_name, secret_hash, enabled, rate_window_start, rate_window_count, last_used_at, created_at, updated_at) " +
+        "VALUES ('whk_canaryendpoint000000', ?, 'canary-hook', ?, 1, 0, 0, ?, ?, ?)",
+      h.projectId,
+      seedCanary("CANARY_webhook_secret_hash_x9f27"),
+      ctx.now(),
+      ctx.now(),
+      ctx.now(),
+    );
+    ctx.sql.run(
+      "INSERT INTO webhook_requests (endpoint_id, idempotency_key, request_hash, run_id, receipt_id, created_at) " +
+        "VALUES ('whk_canaryendpoint000000', 'canary-idem', ?, 'canary-run', 'canary-receipt', ?)",
+      seedCanary("CANARY_webhook_request_hash_x9f27"),
+      ctx.now(),
+    );
+    ctx.sql.run(
       "INSERT INTO daemons (id, slug, machine_id, name, hostname, platform, version, permissions, credential_verifier, idempotency_key, status, generation, max_concurrent, connected, last_seen_at, created_at) " +
         "VALUES ('canary-daemon', 'canary-box', ?, 'Canary Box', 'host', 'linux', '1', '[\"hub.execute\"]', ?, ?, 'active', 0, 1, 0, ?, ?)",
       seedCanary("CANARY_daemon_machine_id_x9f27"),
@@ -313,6 +331,74 @@ describe("L4 canary: no secret leaves its channel", () => {
     await h.completeAgent(linux, exec.id, "agent-canary-1");
     await h.tick();
     expect(h.onlyRun().status).toBe("succeeded");
+
+    // --- Inbound webhook endpoint: secret is revealed exactly once ---
+    // Add a webhook.received trigger to the project config, then create and
+    // rotate an endpoint through the panel API. Each secret is allowed only
+    // in its one-time reveal response; DB stores only the verifier.
+    const currentYamlRow = ctx.sql.one<{ yaml: string }>(
+      "SELECT yaml FROM config_revisions WHERE project_id = ? AND version = ?",
+      h.projectId,
+      h.configVersion,
+    );
+    const hookDoc = parseYaml(currentYamlRow?.yaml ?? "{}") as { triggers?: unknown[] };
+    hookDoc.triggers = [
+      ...(hookDoc.triggers ?? []),
+      {
+        name: "hook",
+        on: "webhook.received",
+        max_runtime: "10m",
+        steps: [
+          {
+            id: "hook",
+            environment: "linux",
+            max_runtime: "10m",
+            idle_timeout: "5m",
+            agent: { provider: "claude" },
+            prompt: [{ text: "${{ paseo.prompt }} ${{ paseo.context }}" }],
+          },
+        ],
+      },
+    ];
+    const hookSaved = saveConfig(ctx, {
+      yaml: stringifyYaml(hookDoc),
+      author: "canary",
+      baseVersion: h.configVersion,
+    });
+    expect(hookSaved.ok).toBe(true);
+    const webhookCreateRes = await client.request(
+      "POST",
+      "/panel/api/webhooks",
+      { projectId: h.projectId, triggerName: "hook" },
+      { cookie: validCookie },
+    );
+    const webhookCreateText = await record("webhooks/create", webhookCreateRes);
+    expect(webhookCreateRes.status).toBe(201);
+    const createdHook = JSON.parse(webhookCreateText) as {
+      secret: string;
+      endpoint: { endpointId: string };
+    };
+    addCanary(createdHook.secret, "webhook secret (create)");
+    recorded[recorded.length - 1]?.allowed.add(createdHook.secret);
+    const storedHash = ctx.sql.one<{ secret_hash: string }>(
+      "SELECT secret_hash FROM trigger_webhooks WHERE endpoint_id = ?",
+      createdHook.endpoint.endpointId,
+    );
+    addCanary(storedHash?.secret_hash, "trigger_webhooks.secret_hash");
+    expect(storedHash?.secret_hash).not.toContain(createdHook.secret);
+
+    const webhookRotateRes = await client.request(
+      "POST",
+      `/panel/api/webhooks/${createdHook.endpoint.endpointId}/rotate`,
+      {},
+      { cookie: validCookie },
+    );
+    const webhookRotateText = await record("webhooks/rotate", webhookRotateRes);
+    expect(webhookRotateRes.status).toBe(200);
+    const rotatedHook = JSON.parse(webhookRotateText) as { secret: string };
+    addCanary(rotatedHook.secret, "webhook secret (rotate)");
+    recorded[recorded.length - 1]?.allowed.add(rotatedHook.secret);
+    expect(rotatedHook.secret).not.toBe(createdHook.secret);
 
     // --- Debug sweep (session + API key, every live table) ---
     const debugGet = async (
@@ -482,6 +568,8 @@ describe("L4 canary: no secret leaves its channel", () => {
     expect(findRecord("validSession POST /panel/api/devices/pairing-keys")?.text).toContain(
       PAIRING_STUB_TOKEN,
     );
+    expect(findRecord("webhooks/create")?.text).toContain(createdHook.secret);
+    expect(findRecord("webhooks/rotate")?.text).toContain(rotatedHook.secret);
     expect(framesText).toContain(completionToken);
     expect(canaries.size).toBeGreaterThan(40);
     expect(recorded.length).toBeGreaterThan(200);

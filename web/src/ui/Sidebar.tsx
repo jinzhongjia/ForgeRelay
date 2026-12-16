@@ -32,6 +32,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "首页", icon: House },
   { href: "/devices", label: "设备", icon: MonitorSmartphone },
   { href: "/github", label: "GitHub", icon: GitBranch },
+  { href: "/webhooks", label: "Webhooks", icon: Zap },
   { href: "/config", label: "配置", icon: SlidersHorizontal },
   { href: "/partials", label: "提示词片段", icon: FileText },
   { href: "/simulator", label: "模拟器", icon: FlaskConical },

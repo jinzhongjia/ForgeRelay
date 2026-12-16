@@ -6,6 +6,7 @@ import { buttonClass } from "./ui/Button";
 import { HomePage } from "./pages/Home";
 import { DevicesPage } from "./pages/Devices";
 import { GithubPage } from "./pages/Github";
+import { WebhooksPage } from "./pages/Webhooks";
 import { ConfigListPage } from "./pages/ConfigList";
 import { ConfigEditorPage, ConfigNewPage } from "./pages/ConfigEditor";
 import { ConfigRevisionPage } from "./pages/ConfigRevision";
@@ -49,6 +50,7 @@ export default function App() {
       <Route path="/" component={HomePage} />
       <Route path="/devices" component={DevicesPage} />
       <Route path="/github" component={GithubPage} />
+      <Route path="/webhooks" component={WebhooksPage} />
       <Route path="/config" component={ConfigListPage} />
       <Route path="/config/new" component={ConfigNewPage} />
       <Route path="/config/:projectId" component={ConfigEditorPage} />

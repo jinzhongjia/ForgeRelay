@@ -45,6 +45,13 @@ import type { Sql } from "./sql";
 // far). Persisted so DO eviction / daemon reconnect never archives twice.
 // Schema v11: widen the trigger_runs and executions status CHECKs with
 // 'cancelled' (steering a live continuation supersedes older executions).
+// Schema v12 (additive): inbound webhook triggers (`webhook.received`) —
+// trigger_webhooks (one endpoint per project+trigger: random endpoint id,
+// HMAC(pepper, secret) verifier ONLY, enabled flag, per-endpoint
+// fixed-window rate-limit counters) and webhook_requests (the
+// Idempotency-Key ledger: (endpoint, key) -> pre-assigned run id + the
+// receipt that carries the body through the normal pending_work pipeline).
+// The plaintext secret is never stored; it is shown once on create/rotate.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -257,7 +264,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -640,6 +647,40 @@ function migrateV11(sql: Sql): void {
   }
 }
 
+/**
+ * v12 migration (additive only, idempotent): inbound webhook endpoints and
+ * the Idempotency-Key ledger (see header). `secret_hash` is
+ * HMAC-SHA256(pepper, secret) hex — a verifier, never the secret.
+ * `request_hash` is SHA-256 of the raw body, used to reject an
+ * Idempotency-Key reused with a different body (409).
+ */
+function migrateV12(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS trigger_webhooks (" +
+      "endpoint_id TEXT PRIMARY KEY, " +
+      "project_id TEXT NOT NULL, " +
+      "trigger_name TEXT NOT NULL, " +
+      "secret_hash TEXT NOT NULL, " +
+      "enabled INTEGER NOT NULL DEFAULT 1, " +
+      "rate_window_start INTEGER NOT NULL DEFAULT 0, " +
+      "rate_window_count INTEGER NOT NULL DEFAULT 0, " +
+      "last_used_at INTEGER, " +
+      "created_at INTEGER NOT NULL, " +
+      "updated_at INTEGER NOT NULL, " +
+      "UNIQUE(project_id, trigger_name)" +
+      ");" +
+      "CREATE TABLE IF NOT EXISTS webhook_requests (" +
+      "endpoint_id TEXT NOT NULL, " +
+      "idempotency_key TEXT NOT NULL, " +
+      "request_hash TEXT NOT NULL, " +
+      "run_id TEXT NOT NULL UNIQUE, " +
+      "receipt_id TEXT NOT NULL UNIQUE, " +
+      "created_at INTEGER NOT NULL, " +
+      "PRIMARY KEY(endpoint_id, idempotency_key)" +
+      ");",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -652,6 +693,7 @@ export function migrate(sql: Sql): void {
   migrateV9(sql);
   migrateV10(sql);
   migrateV11(sql);
+  migrateV12(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
