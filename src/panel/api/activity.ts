@@ -173,8 +173,9 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
 
   // Agent/model context: the step's configured agent comes from the config
   // revision the run was accepted with (§8.1); the execution's dispatched
-  // agent is read from launch_intent.agent through a strict whitelist, with
-  // the step config as fallback when no execution has been dispatched yet.
+  // agent is read only from launch_intent.agent through a strict whitelist.
+  // A minimal fail-before-send intent has no agent, so the execution then
+  // honestly reports null instead of displaying the never-dispatched config.
   const revision = getRevision(ac.ctx.sql, run.project_id, run.config_version);
   const triggerDef = revision?.config.triggers.find((candidate) => candidate.name === run.trigger_name);
   const stepAgentById = new Map<string, AgentSelection>();
@@ -182,7 +183,6 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
     const agent = parseAgentSelection(step.agent);
     if (agent !== null) stepAgentById.set(step.id, agent);
   }
-  const stepIdByExecutionId = new Map(stepRunRows.map((step) => [step.execution_id, step.step_id]));
   const executionAgents = getExecutionAgentSelections(ac.ctx.sql, runId);
 
   const body: RunDetailResponse = {
@@ -236,27 +236,21 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       createdAt: step.created_at,
       updatedAt: step.updated_at,
     })),
-    executions: executionRows.map((execution) => {
-      const stepId = stepIdByExecutionId.get(execution.id);
-      return {
-        id: execution.id,
-        status: execution.status,
-        daemonId: execution.daemon_id,
-        agentId: execution.agent_id,
-        workspaceId: execution.workspace_id,
-        agent:
-          executionAgents.get(execution.id) ??
-          (stepId !== undefined ? stepAgentById.get(stepId) : undefined) ??
-          null,
-        startupDeadlineAt: execution.startup_deadline_at,
-        idleDeadlineAt: execution.idle_deadline_at,
-        hardDeadlineAt: execution.hard_deadline_at,
-        summary: execution.summary,
-        error: execution.error,
-        createdAt: execution.created_at,
-        updatedAt: execution.updated_at,
-      };
-    }),
+    executions: executionRows.map((execution) => ({
+      id: execution.id,
+      status: execution.status,
+      daemonId: execution.daemon_id,
+      agentId: execution.agent_id,
+      workspaceId: execution.workspace_id,
+      agent: executionAgents.get(execution.id) ?? null,
+      startupDeadlineAt: execution.startup_deadline_at,
+      idleDeadlineAt: execution.idle_deadline_at,
+      hardDeadlineAt: execution.hard_deadline_at,
+      summary: execution.summary,
+      error: execution.error,
+      createdAt: execution.created_at,
+      updatedAt: execution.updated_at,
+    })),
   };
   return jsonResponse(body);
 }

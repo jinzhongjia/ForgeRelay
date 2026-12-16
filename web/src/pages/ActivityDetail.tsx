@@ -94,15 +94,15 @@ export function agentLabel(agent: AgentSelection | null | undefined): string {
   return parts.join(" · ");
 }
 
-/** Distinct agent summaries across a run's steps, in step order. */
+/** Distinct agent summaries in input order. */
 export function uniqueAgentLabels(
-  steps: ReadonlyArray<{ agent: AgentSelection | null }>,
+  entries: ReadonlyArray<{ agent: AgentSelection | null }>,
 ): string[] {
   const seen = new Set<string>();
   const labels: string[] = [];
-  for (const step of steps) {
-    if (step.agent === null) continue;
-    const label = agentLabel(step.agent);
+  for (const entry of entries) {
+    if (entry.agent === null) continue;
+    const label = agentLabel(entry.agent);
     if (seen.has(label)) continue;
     seen.add(label);
     labels.push(label);
@@ -313,7 +313,7 @@ export function ActivityDetailPage() {
                       },
                       {
                         label: "执行模型",
-                        value: uniqueAgentLabels(detail().stepRuns).join("；") || "—",
+                        value: uniqueAgentLabels(detail().executions).join("；") || "—",
                       },
                       {
                         label: "项目",

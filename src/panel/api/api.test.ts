@@ -1400,6 +1400,19 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     });
     expect(JSON.stringify(detail)).not.toContain("agent-options-secret");
     expect(JSON.stringify(detail)).not.toContain("launch-env-secret");
+
+    ctx.sql.run(
+      "UPDATE executions SET launch_intent = ? WHERE id = 'exec-source'",
+      JSON.stringify({ runId, stepRunId: "step-source", stepId: "fix" }),
+    );
+    const undispatchedDetail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    expect(undispatchedDetail.stepRuns[0].agent).toEqual({
+      provider: "claude",
+      model: "sonnet",
+      mode: "bypassPermissions",
+      thinkingOptionId: null,
+    });
+    expect(undispatchedDetail.executions[0].agent).toBeNull();
   });
 
   it("inbox lists dropped receipts; system returns checklist, last sync and counts", async () => {

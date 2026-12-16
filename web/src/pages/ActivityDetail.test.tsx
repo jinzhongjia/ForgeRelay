@@ -84,7 +84,7 @@ describe("activity detail enrichment", () => {
     ).toBe("claude · sonnet · bypassPermissions · 思考:high");
   });
 
-  it("deduplicates agent labels across steps in step order", () => {
+  it("deduplicates agent labels in input order", () => {
     const agent = { provider: "claude", model: "sonnet", mode: null, thinkingOptionId: null };
     expect(
       uniqueAgentLabels([{ agent }, { agent: null }, { agent }, { agent: { ...agent, model: "opus" } }]),

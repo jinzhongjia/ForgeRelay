@@ -912,7 +912,7 @@ export interface ExecutionSummary {
   daemonId: string;
   agentId: string | null;
   workspaceId: string | null;
-  /** Agent actually dispatched (whitelisted from launch_intent, config fallback). */
+  /** Agent actually dispatched (whitelisted from launch_intent; null if never sent). */
   agent: AgentSelection | null;
   startupDeadlineAt: number | null;
   idleDeadlineAt: number | null;
