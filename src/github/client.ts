@@ -102,7 +102,7 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
   ): Promise<{ data: unknown; headers: unknown; status: number }> {
     const jwt = await createAppJwt(appId, privateKeyPem, nowMs());
     const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${apiBase}${urlOrPath}`;
-    return githubFetchJson({ fetchFn, url, method, token: jwt, body });
+    return githubFetchJson({ fetchFn, url, method, token: jwt, body, now });
   }
 
   async function installationRequest(
@@ -113,7 +113,7 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
   ): Promise<{ data: unknown; headers: unknown; status: number }> {
     const token = await tokens.get(installationId);
     const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${apiBase}${urlOrPath}`;
-    return githubFetchJson({ fetchFn, url, method, token, body });
+    return githubFetchJson({ fetchFn, url, method, token, body, now });
   }
 
   function nextLink(headers: unknown): string | undefined {

@@ -8,6 +8,7 @@ over the real implementation (L4–L5).
 - L2 state machines (TLA+/TLC): `formal/tla/` (F1)
 - L3 protocol models (ProVerif): `formal/proverif/` (below)
 - L4/L5: `test/formal/` (see `docs/security/formal-plan.md`)
+- Z3 pure-function proofs: `formal/z3/` (failure taxonomy, issue #22)
 
 ---
 
@@ -210,3 +211,20 @@ bash scripts/formal/proverif.sh
 # expected last line:
 # proverif.sh: OK — all 28 checks passed (Proverif 2.05. ...)
 ```
+
+---
+
+## Z3 — pure-function arithmetic proofs (`formal/z3/`)
+
+Tool: **Z3** on PATH (recorded with 5.5.0). These are not part of the L1–L5
+security model; they prove small pure decision cores where integer arithmetic
+is the hard part. The first artifact is the issue #22 failure taxonomy/retry proof:
+
+```sh
+scripts/formal/z3-failures.sh
+# expected last line:
+# z3-failures: OK (15 proof obligations unsat; 2 broken variants sat as required)
+```
+
+`formal/z3/failures-proof.md` states the theorems, the exact model
+correspondence, the exhaustive real-code checks, and the limits of the proof.

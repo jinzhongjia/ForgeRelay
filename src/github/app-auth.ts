@@ -5,14 +5,37 @@
 
 import { base64urlDecode, base64urlEncode, decryptToken, encryptToken } from "../security/crypto";
 import type { Sql } from "../db/sql";
+import {
+  UpstreamFailure,
+  classifyFailure,
+  classifyHttpStatus,
+  mergeRetryTiming,
+  parseRateLimitRemainingHeader,
+  parseRateLimitResetHeader,
+  parseRetryAfterHeader,
+  type FailureKind,
+  type RetryTiming,
+} from "../failures";
 
-export class GitHubApiError extends Error {
+export interface GitHubApiErrorOptions {
+  kind?: FailureKind;
+  retryAfterMs?: number;
+  retryAtMs?: number;
+  cause?: unknown;
+}
+
+export class GitHubApiError extends UpstreamFailure {
   readonly status: number;
   /** Alias for `status` (some callers use the statusCode name). */
   readonly statusCode: number;
 
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: string, options: GitHubApiErrorOptions = {}) {
+    const kind = options.kind ?? classifyHttpStatus(status) ?? "internal";
+    super(message, kind, {
+      retryAfterMs: options.retryAfterMs,
+      retryAtMs: options.retryAtMs,
+      cause: options.cause,
+    });
     this.name = "GitHubApiError";
     this.status = status;
     this.statusCode = status;
@@ -153,6 +176,8 @@ export interface GitHubFetchOptions {
   method?: string;
   token: string;
   body?: unknown;
+  /** Clock used only when parsing clock-relative obsolete HTTP-date forms. */
+  now?: NowOption;
 }
 
 export interface GitHubFetchResult {
@@ -232,10 +257,63 @@ async function readResponseBody(response: Response): Promise<unknown> {
 /** Hard timeout for every GitHub API fetch (F14). */
 export const GITHUB_FETCH_TIMEOUT_MS = 10_000;
 
+const RATE_LIMIT_MESSAGE = /rate[ -]?limit|secondary rate/iu;
+
+interface GitHubErrorClassification {
+  kind: FailureKind;
+  timing: RetryTiming;
+}
+
+function hasRetryTiming(timing: RetryTiming): boolean {
+  return timing.retryAfterMs !== undefined || timing.retryAtMs !== undefined;
+}
+
+/**
+ * GitHub can report either primary or secondary rate limiting as a 403. The
+ * distinguishing evidence is explicit: remaining=0, a valid Retry-After, or
+ * GitHub's rate-limit message. x-ratelimit-reset alone is not evidence — it
+ * is present on ordinary responses — so a plain permission 403 stays forbidden.
+ */
+function classifyGitHubHttpError(
+  status: number,
+  headers: unknown,
+  message: string,
+  nowMs: number,
+): GitHubErrorClassification {
+  const retryAfter = parseRetryAfterHeader(getResponseHeader(headers, "retry-after"), nowMs);
+  const resetAtMs = parseRateLimitResetHeader(getResponseHeader(headers, "x-ratelimit-reset"));
+  const remaining = parseRateLimitRemainingHeader(
+    getResponseHeader(headers, "x-ratelimit-remaining"),
+  );
+  const rateLimitSignal =
+    status === 429 ||
+    (status === 403 &&
+      (remaining === 0 || hasRetryTiming(retryAfter) || RATE_LIMIT_MESSAGE.test(message)));
+  const kind = classifyHttpStatus(status, rateLimitSignal) ?? "internal";
+  const primaryRateLimitEvidence = remaining === 0;
+  const timing = mergeRetryTiming(
+    retryAfter,
+    kind === "rateLimited" && primaryRateLimitEvidence && resetAtMs !== undefined
+      ? { retryAtMs: resetAtMs }
+      : {},
+  );
+  return { kind, timing };
+}
+
+function transportFailure(error: unknown): UpstreamFailure {
+  const kind = classifyFailure(error) === "timeout" ? "timeout" : "network";
+  return new UpstreamFailure(
+    kind === "timeout" ? "GitHub API request timed out" : "GitHub API network request failed",
+    kind,
+    { cause: error },
+  );
+}
+
 /**
  * One GitHub API request with the standard headers. Never logs tokens.
- * Non-2xx -> GitHubApiError(status, message-from-body). Every fetch carries
- * an AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS) (F14).
+ * Non-2xx -> GitHubApiError(status, message-from-body, failure kind/timing).
+ * Fetch rejection/timeout -> UpstreamFailure(network/timeout) with the original
+ * error as cause. Every fetch carries AbortSignal.timeout(10s) (F14).
  */
 export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitHubFetchResult> {
   const headers: Record<string, string> = {
@@ -253,12 +331,35 @@ export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitH
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
-  const response = (await options.fetchFn(options.url, init)) as Response;
+
+  let response: Response;
+  try {
+    response = (await options.fetchFn(options.url, init)) as Response;
+  } catch (error) {
+    throw transportFailure(error);
+  }
+
   const status = typeof response.status === "number" ? response.status : response.ok ? 200 : 500;
-  const data = await readResponseBody(response);
+  let data: unknown;
+  try {
+    data = await readResponseBody(response);
+  } catch (error) {
+    throw transportFailure(error);
+  }
   const ok = status >= 200 && status < 300;
   if (!ok) {
-    throw new GitHubApiError(status, messageFromBody(data, status));
+    const message = messageFromBody(data, status);
+    const classified = classifyGitHubHttpError(
+      status,
+      response.headers,
+      message,
+      resolveNow(options.now),
+    );
+    throw new GitHubApiError(status, message, {
+      kind: classified.kind,
+      retryAfterMs: classified.timing.retryAfterMs,
+      retryAtMs: classified.timing.retryAtMs,
+    });
   }
   return { data, status, headers: response.headers };
 }
@@ -459,6 +560,7 @@ export class InstallationTokens {
       url: `${this.apiBase}/installation/token`,
       method: "DELETE",
       token,
+      now: this.now,
     });
   }
 
@@ -528,6 +630,7 @@ export class InstallationTokens {
       method: "POST",
       token: jwt,
       body,
+      now: this.now,
     });
     const data = (result.data ?? {}) as {
       token?: unknown;
@@ -535,7 +638,9 @@ export class InstallationTokens {
       expiresAt?: unknown;
     };
     if (typeof data.token !== "string" || data.token.length === 0) {
-      throw new GitHubApiError(result.status, "GitHub installation token response missing token");
+      throw new GitHubApiError(result.status, "GitHub installation token response missing token", {
+        kind: "upstreamUnavailable",
+      });
     }
     const parsedExpiry = parseGitHubTime(data.expires_at ?? data.expiresAt);
     const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : this.nowMs() + 60 * 60 * 1000;
