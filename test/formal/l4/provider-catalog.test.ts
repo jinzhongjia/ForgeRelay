@@ -35,8 +35,27 @@ import { compileConfig, type CompiledConfig } from "../../../src/config/compile"
 //                 validation message) never survives parsing.
 // Deterministic seeds; runs sized to keep the suite fast.
 
-const ENTRY_KEYS = ["provider", "label", "description", "status", "enabled", "error", "models", "modes", "defaultModeId"];
-const MODEL_KEYS = ["id", "label", "description", "aliases", "isDefault", "isSelectable", "thinkingOptions", "defaultThinkingOptionId"];
+const ENTRY_KEYS = [
+  "provider",
+  "label",
+  "description",
+  "status",
+  "enabled",
+  "error",
+  "models",
+  "modes",
+  "defaultModeId",
+];
+const MODEL_KEYS = [
+  "id",
+  "label",
+  "description",
+  "aliases",
+  "isDefault",
+  "isSelectable",
+  "thinkingOptions",
+  "defaultThinkingOptionId",
+];
 const MODE_KEYS = ["id", "label", "description"];
 const OPTION_KEYS = ["id", "label", "description", "isDefault"];
 const AGENT_FIELDS = new Set(["provider", "model", "mode", "thinkingOptionId", "options"]);
@@ -44,7 +63,10 @@ const AGENT_FIELDS = new Set(["provider", "model", "mode", "thinkingOptionId", "
 // Arbitrary daemon-ish payloads: structured entries mixed with junk.
 const junk = fc.jsonValue({ maxDepth: 3 });
 const optionArb = fc.oneof(
-  fc.record({ id: fc.oneof(fc.string(), junk), label: fc.oneof(fc.string(), junk), metadata: junk }, { requiredKeys: [] }),
+  fc.record(
+    { id: fc.oneof(fc.string(), junk), label: fc.oneof(fc.string(), junk), metadata: junk },
+    { requiredKeys: [] },
+  ),
   junk,
 );
 const modelArb = fc.oneof(
@@ -77,7 +99,10 @@ const entryArb = fc.oneof(
   junk,
 );
 const payloadArb = fc.oneof(
-  fc.record({ entries: fc.oneof(fc.array(entryArb, { maxLength: 80 }), junk), generatedAt: junk }, { requiredKeys: [] }),
+  fc.record(
+    { entries: fc.oneof(fc.array(entryArb, { maxLength: 80 }), junk), generatedAt: junk },
+    { requiredKeys: [] },
+  ),
   fc.dictionary(fc.string(), junk),
 );
 
@@ -109,7 +134,8 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
             expect(model.label.length).toBeLessThanOrEqual(LIMITS.labelChars);
             expect(model.aliases.length).toBeLessThanOrEqual(LIMITS.aliasesPerModel);
             expect(model.thinkingOptions.length).toBeLessThanOrEqual(LIMITS.thinkingPerModel);
-            for (const option of model.thinkingOptions) expect(sortedKeys(option)).toEqual([...OPTION_KEYS].sort());
+            for (const option of model.thinkingOptions)
+              expect(sortedKeys(option)).toEqual([...OPTION_KEYS].sort());
           }
           for (const mode of entry.modes) expect(sortedKeys(mode)).toEqual([...MODE_KEYS].sort());
         }
@@ -143,7 +169,8 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
         let expected: "ok" | "error" | "timeout" = "timeout";
         for (const frame of frames) {
           const daemon = frame.sameDaemon ? target : other;
-          const generation = (frame.sameDaemon ? target.generation : other.generation) + frame.generationDelta;
+          const generation =
+            (frame.sameDaemon ? target.generation : other.generation) + frame.generationDelta;
           const requestId = frame.sameRequest ? sent.message.requestId : "forged-request-id";
           const matches =
             frame.sameRequest &&
@@ -169,12 +196,22 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
 
   it("P3: daemon issue paths only ever map onto agent fields", () => {
     fc.assert(
-      fc.property(fc.array(fc.oneof(fc.string(), fc.integer(), fc.constantFrom("modeId", "providerOptions", "model")), { maxLength: 6 }), (path) => {
-        const mapped = mapDaemonIssuePath(path);
-        if (mapped.length === 0) return;
-        expect(AGENT_FIELDS.has(String(mapped[0]))).toBe(true);
-        if (mapped[0] !== "options") expect(mapped).toHaveLength(1);
-      }),
+      fc.property(
+        fc.array(
+          fc.oneof(
+            fc.string(),
+            fc.integer(),
+            fc.constantFrom("modeId", "providerOptions", "model"),
+          ),
+          { maxLength: 6 },
+        ),
+        (path) => {
+          const mapped = mapDaemonIssuePath(path);
+          if (mapped.length === 0) return;
+          expect(AGENT_FIELDS.has(String(mapped[0]))).toBe(true);
+          if (mapped[0] !== "options") expect(mapped).toHaveLength(1);
+        },
+      ),
       { seed: 0x15_53, numRuns: 1_000 },
     );
   });
@@ -207,7 +244,19 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
         {
           valid: fc.oneof(fc.boolean(), junk),
           issues: fc.oneof(
-            fc.array(fc.record({ path: fc.oneof(fc.array(fc.oneof(fc.string(), fc.integer()), { maxLength: 5 }), junk), message: fc.oneof(fc.string(), junk) }, { requiredKeys: [] }), { maxLength: 5 }),
+            fc.array(
+              fc.record(
+                {
+                  path: fc.oneof(
+                    fc.array(fc.oneof(fc.string(), fc.integer()), { maxLength: 5 }),
+                    junk,
+                  ),
+                  message: fc.oneof(fc.string(), junk),
+                },
+                { requiredKeys: [] },
+              ),
+              { maxLength: 5 },
+            ),
             junk,
           ),
           error: fc.oneof(fc.constant(null), fc.string(), junk),
@@ -216,30 +265,39 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
       ),
     );
     await fc.assert(
-      fc.asyncProperty(replyArb, fc.constantFrom("get_providers_snapshot_response", "hub.execution.agent.validate.response", "rpc_error"), async (payload, type) => {
-        const ctx = makeTestContext();
-        const target = await seedProviderDaemon(ctx, { slug: "target" });
-        const bystander = await seedProviderDaemon(ctx, { slug: "bystander" });
-        const pending = validateAgentsWithDaemons(ctx, config, { timeoutMs: 5 });
-        expect(ctx.fakes.sockets.framesFor(bystander.daemonId)).toEqual([]);
-        const sent = ctx.fakes.sockets.framesFor(target.daemonId);
-        expect(sent).toHaveLength(1);
-        const requestId = (JSON.parse(sent[0]!) as { message: { requestId: string } }).message.requestId;
-        if (payload !== null) {
-          await reply(ctx, target.daemonId, target.generation, type, { ...payload, requestId });
-        }
-        const result = await pending;
-        const blocks =
-          payload !== null &&
-          type === "hub.execution.agent.validate.response" &&
-          payload.valid === false &&
-          !(typeof payload.error === "string" && payload.error !== "");
-        expect(result.errors.length > 0).toBe(blocks);
-        for (const error of result.errors) {
-          expect(error.path.slice(0, 5)).toEqual(["triggers", 0, "steps", 0, "agent"]);
-          expect(error.path.length === 5 || AGENT_FIELDS.has(String(error.path[5]))).toBe(true);
-        }
-      }),
+      fc.asyncProperty(
+        replyArb,
+        fc.constantFrom(
+          "get_providers_snapshot_response",
+          "hub.execution.agent.validate.response",
+          "rpc_error",
+        ),
+        async (payload, type) => {
+          const ctx = makeTestContext();
+          const target = await seedProviderDaemon(ctx, { slug: "target" });
+          const bystander = await seedProviderDaemon(ctx, { slug: "bystander" });
+          const pending = validateAgentsWithDaemons(ctx, config, { timeoutMs: 5 });
+          expect(ctx.fakes.sockets.framesFor(bystander.daemonId)).toEqual([]);
+          const sent = ctx.fakes.sockets.framesFor(target.daemonId);
+          expect(sent).toHaveLength(1);
+          const requestId = (JSON.parse(sent[0]!) as { message: { requestId: string } }).message
+            .requestId;
+          if (payload !== null) {
+            await reply(ctx, target.daemonId, target.generation, type, { ...payload, requestId });
+          }
+          const result = await pending;
+          const blocks =
+            payload !== null &&
+            type === "hub.execution.agent.validate.response" &&
+            payload.valid === false &&
+            !(typeof payload.error === "string" && payload.error !== "");
+          expect(result.errors.length > 0).toBe(blocks);
+          for (const error of result.errors) {
+            expect(error.path.slice(0, 5)).toEqual(["triggers", 0, "steps", 0, "agent"]);
+            expect(error.path.length === 5 || AGENT_FIELDS.has(String(error.path[5]))).toBe(true);
+          }
+        },
+      ),
       { seed: 0x15_54, numRuns: 200 },
     );
   });
@@ -259,7 +317,11 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
       alnum(12, 40).map((body) => [`Bearer ${body}`, body] as const),
       alnum(12, 40).map((body) => [`https://u:${body}@proxy.example.com`, body] as const),
       fc
-        .tuple(fc.constantFrom("api_key", "API-KEY", "password", "token", "client_secret"), fc.constantFrom("=", ": ", ":"), alnum(12, 40))
+        .tuple(
+          fc.constantFrom("api_key", "API-KEY", "password", "token", "client_secret"),
+          fc.constantFrom("=", ": ", ":"),
+          alnum(12, 40),
+        )
         .map(([key, sep, body]) => [`${key}${sep}${body}`, body] as const),
       fc
         .tuple(fc.stringMatching(/^[a-f]{8}$/u), fc.stringMatching(/^[0-9a-f]{30,40}$/u))
@@ -268,16 +330,27 @@ describe("L4.3 provider catalog: untrusted daemon replies", () => {
     const textArb = fc.string({ maxLength: 60 });
     const sepArb = fc.constantFrom(" ", ": ", "\n", " '", ' "', "(", "\t");
     fc.assert(
-      fc.property(textArb, sepArb, secretArb, sepArb, textArb, (before, sepA, [secret, body], sepB, after) => {
-        const text = `${before}${sepA}${secret}${sepB}${after}`;
-        const snapshot = parseProviderSnapshot({
-          entries: [{ provider: "p", status: "error", error: text, description: text }],
-        });
-        const [issue] = parseValidationIssues([{ path: ["model"], message: text }]);
-        for (const shown of [snapshot.entries[0]!.error, snapshot.entries[0]!.description, issue!.message]) {
-          expect(shown ?? "").not.toContain(body);
-        }
-      }),
+      fc.property(
+        textArb,
+        sepArb,
+        secretArb,
+        sepArb,
+        textArb,
+        (before, sepA, [secret, body], sepB, after) => {
+          const text = `${before}${sepA}${secret}${sepB}${after}`;
+          const snapshot = parseProviderSnapshot({
+            entries: [{ provider: "p", status: "error", error: text, description: text }],
+          });
+          const [issue] = parseValidationIssues([{ path: ["model"], message: text }]);
+          for (const shown of [
+            snapshot.entries[0]!.error,
+            snapshot.entries[0]!.description,
+            issue!.message,
+          ]) {
+            expect(shown ?? "").not.toContain(body);
+          }
+        },
+      ),
       { seed: 0x15_55, numRuns: 2_000 },
     );
   });

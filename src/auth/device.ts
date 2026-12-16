@@ -106,6 +106,7 @@ export function validateClientName(input: unknown): string | null {
   const trimmed = input.trim();
   if (trimmed.length < 1 || trimmed.length > 64) return null;
   // C0 controls, DEL and C1 controls are not printable.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
   if (/[\u0000-\u001f\u007f-\u009f]/u.test(trimmed)) return null;
   return trimmed;
 }

@@ -24,8 +24,7 @@ export function isLocalHttpPublicUrl(publicUrl: string): boolean {
   try {
     const url = new URL(publicUrl);
     return (
-      url.protocol === "http:" &&
-      (url.hostname === "127.0.0.1" || url.hostname === "localhost")
+      url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost")
     );
   } catch {
     return false;
@@ -53,7 +52,12 @@ function buildCookie(
   const local = isLocalHttpPublicUrl(publicUrl);
   const parts = [`${name}=${value}`];
   if (!local) parts.push("Secure");
-  parts.push("HttpOnly", "SameSite=Strict", "Path=/", `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`);
+  parts.push(
+    "HttpOnly",
+    "SameSite=Strict",
+    "Path=/",
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+  );
   return parts.join("; ");
 }
 
@@ -115,9 +119,7 @@ export interface SessionRow {
 }
 
 export function isSessionRowValid(row: SessionRow, nowMs: number): boolean {
-  return (
-    row.revoked_at === null && nowMs < row.expires_at && nowMs < row.idle_expires_at
-  );
+  return row.revoked_at === null && nowMs < row.expires_at && nowMs < row.idle_expires_at;
 }
 
 export interface CreateSessionInput {
@@ -190,7 +192,11 @@ export function touchSession(sql: Sql, row: SessionRow, nowMs: number): SessionR
 }
 
 export function revokeSession(sql: Sql, idHash: string, nowMs: number): void {
-  sql.run("UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL", nowMs, idHash);
+  sql.run(
+    "UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL",
+    nowMs,
+    idHash,
+  );
 }
 
 /** Revoke every session of the account except `exceptIdHash`. Returns the count. */
@@ -218,13 +224,12 @@ export function revokeOtherSessions(
 }
 
 export function listSessions(sql: Sql, accountId: string, nowMs: number): SessionRow[] {
-  return sql
-    .all<SessionRow>(
-      "SELECT * FROM sessions WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ? AND idle_expires_at > ? ORDER BY created_at DESC",
-      accountId,
-      nowMs,
-      nowMs,
-    );
+  return sql.all<SessionRow>(
+    "SELECT * FROM sessions WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ? AND idle_expires_at > ? ORDER BY created_at DESC",
+    accountId,
+    nowMs,
+    nowMs,
+  );
 }
 
 export function getSessionByIdHash(sql: Sql, idHash: string): SessionRow | undefined {

@@ -57,16 +57,11 @@ const DAEMON_COLUMNS =
   "max_concurrent, connected, last_seen_at, created_at";
 
 export function listDaemonRows(sql: Sql): DaemonRow[] {
-  return sql.all<DaemonRow>(
-    `SELECT ${DAEMON_COLUMNS} FROM daemons ORDER BY slug ASC`,
-  );
+  return sql.all<DaemonRow>(`SELECT ${DAEMON_COLUMNS} FROM daemons ORDER BY slug ASC`);
 }
 
 export function getDaemonById(sql: Sql, daemonId: string): DaemonRow | undefined {
-  return sql.one<DaemonRow>(
-    `SELECT ${DAEMON_COLUMNS} FROM daemons WHERE id = ?`,
-    daemonId,
-  );
+  return sql.one<DaemonRow>(`SELECT ${DAEMON_COLUMNS} FROM daemons WHERE id = ?`, daemonId);
 }
 
 export function isDaemonConnected(
@@ -225,30 +220,51 @@ export function getOverviewData(sql: Sql, services: PanelServices, now: number):
     if (isDaemonConnected(services, daemon)) online += 1;
   }
 
-  const runningToday = sql.one<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM trigger_runs WHERE status = 'running' AND created_at >= ?",
-    dayStart,
-  )?.n ?? 0;
-  const queuedToday = sql.one<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM trigger_runs WHERE status IN ('queued', 'accepted') AND created_at >= ?",
-    dayStart,
-  )?.n ?? 0;
-  const todayRuns = sql.one<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM trigger_runs WHERE created_at >= ?",
-    dayStart,
-  )?.n ?? 0;
-  const unmatched7d = sql.one<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM receipts WHERE status = 'dropped' AND received_at >= ?",
-    weekAgo,
-  )?.n ?? 0;
-  const recentRuns = sql.all<RunRow>(`${RUN_SUMMARY_SELECT}ORDER BY r.created_at DESC, r.id DESC LIMIT 10`);
+  const runningToday =
+    sql.one<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM trigger_runs WHERE status = 'running' AND created_at >= ?",
+      dayStart,
+    )?.n ?? 0;
+  const queuedToday =
+    sql.one<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM trigger_runs WHERE status IN ('queued', 'accepted') AND created_at >= ?",
+      dayStart,
+    )?.n ?? 0;
+  const todayRuns =
+    sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM trigger_runs WHERE created_at >= ?", dayStart)
+      ?.n ?? 0;
+  const unmatched7d =
+    sql.one<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM receipts WHERE status = 'dropped' AND received_at >= ?",
+      weekAgo,
+    )?.n ?? 0;
+  const recentRuns = sql.all<RunRow>(
+    `${RUN_SUMMARY_SELECT}ORDER BY r.created_at DESC, r.id DESC LIMIT 10`,
+  );
 
-  return { devicesOnline: online, devicesTotal: daemons.length, runningToday, queuedToday, todayRuns, unmatched7d, recentRuns };
+  return {
+    devicesOnline: online,
+    devicesTotal: daemons.length,
+    runningToday,
+    queuedToday,
+    todayRuns,
+    unmatched7d,
+    recentRuns,
+  };
 }
 
 // --- Activity -------------------------------------------------------------------------
 
-export const RUN_STATUSES = ["accepted", "queued", "running", "succeeded", "failed", "timed_out", "rejected", "cancelled"] as const;
+export const RUN_STATUSES = [
+  "accepted",
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "timed_out",
+  "rejected",
+  "cancelled",
+] as const;
 
 export function listRunRows(
   sql: Sql,
@@ -493,7 +509,11 @@ export interface DroppedReceiptRow {
   processed_at: number | null;
 }
 
-export function listDroppedReceipts(sql: Sql, limit: number, cursor: CursorPosition | null): DroppedReceiptRow[] {
+export function listDroppedReceipts(
+  sql: Sql,
+  limit: number,
+  cursor: CursorPosition | null,
+): DroppedReceiptRow[] {
   if (cursor !== null) {
     return sql.all<DroppedReceiptRow>(
       "SELECT id, event_name, action, repository_full_name, sender_login, drop_reason, received_at, processed_at " +
@@ -540,7 +560,10 @@ triggers:
         github: { permissions: { contents: write, issues: write, pull_requests: write } }
 `;
 
-export function getActiveYaml(sql: Sql, project: Project): { version: number; yaml: string } | undefined {
+export function getActiveYaml(
+  sql: Sql,
+  project: Project,
+): { version: number; yaml: string } | undefined {
   if (project.activeVersion === null) return undefined;
   const revision = getRevision(sql, project.id, project.activeVersion);
   if (revision === undefined) return undefined;
@@ -558,7 +581,9 @@ export function projectUpdatedAt(sql: Sql, project: Project): number | null {
 /** Slugs of enrolled active daemons, for the Fix 6 save/validate warnings. */
 export function knownActiveDaemonSlugs(sql: Sql): string[] {
   try {
-    return sql.all<{ slug: string }>("SELECT slug FROM daemons WHERE status = 'active'").map((row) => row.slug);
+    return sql
+      .all<{ slug: string }>("SELECT slug FROM daemons WHERE status = 'active'")
+      .map((row) => row.slug);
   } catch {
     return [];
   }
@@ -595,7 +620,12 @@ export function attemptConfigSave(
     ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
   });
   if (result.ok) {
-    return { kind: "saved", projectId: result.projectId, version: result.version, warnings: result.warnings };
+    return {
+      kind: "saved",
+      projectId: result.projectId,
+      version: result.version,
+      warnings: result.warnings,
+    };
   }
   if ("conflict" in result) {
     let currentYaml = "";
@@ -685,7 +715,8 @@ export function validatePrivateKeyPem(pemRaw: string): { ok: boolean; detail: st
   if (pem.includes("BEGIN RSA PRIVATE KEY")) {
     return {
       ok: false,
-      detail: "格式无效：检测到 PKCS#1（BEGIN RSA PRIVATE KEY），请先转换为 PKCS#8（BEGIN PRIVATE KEY）",
+      detail:
+        "格式无效：检测到 PKCS#1（BEGIN RSA PRIVATE KEY），请先转换为 PKCS#8（BEGIN PRIVATE KEY）",
     };
   }
   if (!pem.includes("-----BEGIN PRIVATE KEY-----") || !pem.includes("-----END PRIVATE KEY-----")) {
@@ -721,7 +752,9 @@ function botLoopWarningsFor(config: CompiledConfig): string[] {
       return permissions["issues"] === "write" || permissions["pull_requests"] === "write";
     });
     if (requestsWrite) {
-      warnings.push(`触发器 ${trigger.name} 放行 bot 且步骤可写 issues/pull_requests，可能形成循环`);
+      warnings.push(
+        `触发器 ${trigger.name} 放行 bot 且步骤可写 issues/pull_requests，可能形成循环`,
+      );
     }
   }
   return warnings;
@@ -828,9 +861,7 @@ export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem
   items.push({
     label: "账户已设置并启用 TOTP",
     ok: accountReady,
-    detail: accountReady
-      ? "已设置"
-      : "未设置：请完成首次设置（需要 SETUP_TOKEN，见 README）",
+    detail: accountReady ? "已设置" : "未设置：请完成首次设置（需要 SETUP_TOKEN，见 README）",
   });
   const setupTokenSet = flags.setupTokenSet ?? false;
   items.push({

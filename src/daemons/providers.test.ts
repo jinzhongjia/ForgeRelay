@@ -45,7 +45,11 @@ describe("provider snapshot", () => {
     const { daemonId, generation } = await seedProviderDaemon(ctx);
     const pending = requestProviderSnapshot(ctx, daemonId, { cwd: "/srv/repo" });
     const sent = lastSent(ctx, daemonId)!;
-    expect(sent).toEqual({ type: "get_providers_snapshot_request", cwd: "/srv/repo", requestId: sent["requestId"] });
+    expect(sent).toEqual({
+      type: "get_providers_snapshot_request",
+      cwd: "/srv/repo",
+      requestId: sent["requestId"],
+    });
     await reply(ctx, daemonId, generation, "get_providers_snapshot_response", {
       requestId: sent["requestId"],
       ...SNAPSHOT_PAYLOAD,
@@ -64,7 +68,11 @@ describe("provider snapshot", () => {
       thinkingOptions: [{ id: "high", label: "High", description: null, isDefault: true }],
       defaultThinkingOptionId: "high",
     });
-    expect(outcome.snapshot.entries[1]).toMatchObject({ status: "error", enabled: true, error: "codex not installed" });
+    expect(outcome.snapshot.entries[1]).toMatchObject({
+      status: "error",
+      enabled: true,
+      error: "codex not installed",
+    });
     expect(JSON.stringify(outcome)).not.toContain("sk-should-never-leave");
     // The daemon reply body is never persisted.
     const row = ctx.sql.one<{ status: string; response: string | null }>(
@@ -88,7 +96,12 @@ describe("provider snapshot", () => {
     expect(ctx.fakes.sockets.framesFor(daemonId).length).toBe(framesBefore);
 
     const refreshed = refreshProviderSnapshot(ctx, daemonId);
-    const refresh = await nextSent(ctx, daemonId, "refresh_providers_snapshot_request", framesBefore);
+    const refresh = await nextSent(
+      ctx,
+      daemonId,
+      "refresh_providers_snapshot_request",
+      framesBefore,
+    );
     await reply(ctx, daemonId, generation, "refresh_providers_snapshot_response", {
       requestId: refresh["requestId"],
       acknowledged: true,
@@ -106,23 +119,37 @@ describe("provider snapshot", () => {
   it("degrades without sending for offline, legacy and feature-less daemons", async () => {
     const offline = makeTestContext();
     const a = await seedProviderDaemon(offline, { connected: false });
-    expect(await requestProviderSnapshot(offline, a.daemonId)).toEqual({ ok: false, reason: "offline" });
+    expect(await requestProviderSnapshot(offline, a.daemonId)).toEqual({
+      ok: false,
+      reason: "offline",
+    });
 
     const legacy = makeTestContext();
     const b = await seedProviderDaemon(legacy, { protocol: "legacy" });
-    expect(await requestProviderSnapshot(legacy, b.daemonId)).toEqual({ ok: false, reason: "unsupported" });
+    expect(await requestProviderSnapshot(legacy, b.daemonId)).toEqual({
+      ok: false,
+      reason: "unsupported",
+    });
     expect(legacy.fakes.sockets.framesFor(b.daemonId)).toEqual([]);
 
     const old = makeTestContext();
     const c = await seedProviderDaemon(old, { providersSnapshot: false });
-    expect(await requestProviderSnapshot(old, c.daemonId)).toEqual({ ok: false, reason: "unsupported" });
-    expect(old.fakes.sockets.framesFor(c.daemonId).filter((f) => f.includes("providers"))).toEqual([]);
+    expect(await requestProviderSnapshot(old, c.daemonId)).toEqual({
+      ok: false,
+      reason: "unsupported",
+    });
+    expect(old.fakes.sockets.framesFor(c.daemonId).filter((f) => f.includes("providers"))).toEqual(
+      [],
+    );
   });
 
   it("times out and maps rpc_error / unacknowledged refresh to error", async () => {
     const ctx = makeTestContext();
     const { daemonId, generation } = await seedProviderDaemon(ctx);
-    expect(await requestProviderSnapshot(ctx, daemonId, { timeoutMs: 5 })).toEqual({ ok: false, reason: "timeout" });
+    expect(await requestProviderSnapshot(ctx, daemonId, { timeoutMs: 5 })).toEqual({
+      ok: false,
+      reason: "timeout",
+    });
 
     const pending = requestProviderSnapshot(ctx, daemonId, { cwd: "/x" });
     await reply(ctx, daemonId, generation, "rpc_error", {
@@ -144,7 +171,10 @@ describe("provider snapshot", () => {
     const { daemonId, generation } = await seedProviderDaemon(ctx);
     const pending = requestProviderSnapshot(ctx, daemonId, { timeoutMs: 30 });
     const requestId = lastSent(ctx, daemonId)!["requestId"];
-    await reply(ctx, daemonId, generation + 1, "get_providers_snapshot_response", { requestId, ...SNAPSHOT_PAYLOAD });
+    await reply(ctx, daemonId, generation + 1, "get_providers_snapshot_response", {
+      requestId,
+      ...SNAPSHOT_PAYLOAD,
+    });
     await reply(ctx, daemonId, generation, "hub.execution.agent.validate.response", {
       requestId,
       valid: true,
@@ -163,7 +193,11 @@ describe("credential masking (issue #1, option 2)", () => {
     await reply(ctx, daemonId, generation, "get_providers_snapshot_response", {
       requestId: lastSent(ctx, daemonId)!["requestId"],
       entries: [
-        { provider: "claude", status: "error", error: "Invalid API key: sk-ant-api03-SECRETsecret1234567890" },
+        {
+          provider: "claude",
+          status: "error",
+          error: "Invalid API key: sk-ant-api03-SECRETsecret1234567890",
+        },
       ],
     });
     const outcome = await snapshot;
@@ -173,7 +207,9 @@ describe("credential masking (issue #1, option 2)", () => {
     await reply(ctx, daemonId, generation, "hub.execution.agent.validate.response", {
       requestId: lastSent(ctx, daemonId)!["requestId"],
       valid: false,
-      issues: [{ path: ["provider"], message: "proxy https://bot:hunter2pass@proxy.local refused" }],
+      issues: [
+        { path: ["provider"], message: "proxy https://bot:hunter2pass@proxy.local refused" },
+      ],
       error: null,
     });
     expect(await validation).toEqual({
@@ -191,7 +227,13 @@ describe("agent validation request", () => {
     const pending = requestAgentValidation(
       ctx,
       daemonId,
-      { provider: "claude", model: "nope", mode: "weird", thinkingOptionId: "high", options: { a: 1 } },
+      {
+        provider: "claude",
+        model: "nope",
+        mode: "weird",
+        thinkingOptionId: "high",
+        options: { a: 1 },
+      },
       "/srv/repo",
     );
     const sent = lastSent(ctx, daemonId)!;
@@ -251,10 +293,17 @@ describe("parsing limits", () => {
     const entries = Array.from({ length: LIMITS.entries + 10 }, (_, index) => ({
       provider: `p${index}`,
       status: "ready",
-      models: Array.from({ length: LIMITS.modelsPerEntry + 5 }, (_, m) => ({ id: `m${m}`, label: "x".repeat(10_000) })),
+      models: Array.from({ length: LIMITS.modelsPerEntry + 5 }, (_, m) => ({
+        id: `m${m}`,
+        label: "x".repeat(10_000),
+      })),
     }));
     const snapshot = parseProviderSnapshot({
-      entries: [{ provider: "", status: "ready" }, { provider: "bad", status: "weird" }, ...entries],
+      entries: [
+        { provider: "", status: "ready" },
+        { provider: "bad", status: "weird" },
+        ...entries,
+      ],
     });
     // The cap bounds raw input (work), so the two malformed leaders count.
     expect(snapshot.entries.length).toBe(LIMITS.entries - 2);

@@ -43,15 +43,17 @@ import { formatGuiConfig, parseGuiConfig, type JsonRecord } from "../config/gui"
 
 function DiffLines(props: { lines: readonly { op: " " | "+" | "-"; line: string }[] }) {
   return (
-    <div class="diff-box" aria-label="配置差异">
+    <section class="diff-box" aria-label="配置差异">
       <For each={props.lines}>
         {(line) => (
-          <div class={`diff-line ${line.op === "+" ? "diff-add" : line.op === "-" ? "diff-del" : ""}`}>
+          <div
+            class={`diff-line ${line.op === "+" ? "diff-add" : line.op === "-" ? "diff-del" : ""}`}
+          >
             {`${line.op === " " ? " " : line.op} ${line.line}`}
           </div>
         )}
       </For>
-    </div>
+    </section>
   );
 }
 
@@ -63,7 +65,10 @@ function IssueList(props: {
 }) {
   return (
     <Show when={props.issues.length > 0}>
-      <div class={`issue-list issue-list-${props.kind}`} role={props.kind === "error" ? "alert" : undefined}>
+      <div
+        class={`issue-list issue-list-${props.kind}`}
+        role={props.kind === "error" ? "alert" : undefined}
+      >
         <strong>{props.title}</strong>
         <ul>
           <For each={props.issues}>
@@ -121,9 +126,7 @@ function EditorForm(props: EditorFormProps) {
   const [importFileText, setImportFileText] = createSignal("");
   const [importingSave, setImportingSave] = createSignal(false);
   /** Read-only preview text for the import dialog (paste wins unless a file is chosen). */
-  const importPreview = createMemo(() =>
-    importFile() !== null ? importFileText() : importText(),
-  );
+  const importPreview = createMemo(() => (importFile() !== null ? importFileText() : importText()));
   const [aiOpen, setAiOpen] = createSignal(false);
   const [aiDescription, setAiDescription] = createSignal("");
   const [aiResult, setAiResult] = createSignal<ConfigGenerateResponse | null>(null);
@@ -224,11 +227,7 @@ function EditorForm(props: EditorFormProps) {
         return false;
       }
       const effectiveNote =
-        noteOverride !== undefined
-          ? noteOverride
-          : note().trim() !== ""
-            ? note()
-            : null;
+        noteOverride !== undefined ? noteOverride : note().trim() !== "" ? note() : null;
       const saved = await api.saveConfig({
         yaml: text,
         baseVersion: baseVersion(),
@@ -253,7 +252,12 @@ function EditorForm(props: EditorFormProps) {
           toast.error("版本冲突：当前生效版本已更新，未保存。你的文本已保留，可查看差异后处理。");
           return false;
         }
-        if (error.status === 400 && error.details !== null && typeof error.details === "object" && "errors" in error.details) {
+        if (
+          error.status === 400 &&
+          error.details !== null &&
+          typeof error.details === "object" &&
+          "errors" in error.details
+        ) {
           const details = error.details as { errors?: ConfigIssue[]; warnings?: ConfigIssue[] };
           setErrors(details.errors ?? []);
           setWarnings(details.warnings ?? []);
@@ -399,14 +403,20 @@ function EditorForm(props: EditorFormProps) {
             <p class="banner banner-error" role="alert">
               版本冲突：当前生效版本已是{" "}
               {active().currentVersion === null ? "（尚无）" : `v${active().currentVersion}`}，
-              你编辑的版本基线已过期，未保存。下方显示当前生效 YAML 与你提交文本的差异；你的文本已保留在编辑框中。
+              你编辑的版本基线已过期，未保存。下方显示当前生效 YAML
+              与你提交文本的差异；你的文本已保留在编辑框中。
             </p>
             <section class="stack" aria-label="冲突差异">
               <h2 class="section-title">差异（当前生效 → 你的提交）</h2>
               <DiffLines lines={active().diff} />
               <details class="raw-json">
                 <summary>查看当前生效 YAML 原文</summary>
-                <CodeBlock code={active().currentYaml.replace(/\s+$/, "")} title="当前生效 YAML" lang="yaml" wrap />
+                <CodeBlock
+                  code={active().currentYaml.replace(/\s+$/, "")}
+                  title="当前生效 YAML"
+                  lang="yaml"
+                  wrap
+                />
               </details>
               <p class="inline-flex">
                 <Button onClick={saveOnLatestBase}>基于最新版本保存我的文本</Button>
@@ -479,11 +489,7 @@ function EditorForm(props: EditorFormProps) {
       </Field>
 
       <p class="inline-flex">
-        <Button
-          variant="secondary"
-          disabled={busy() !== null}
-          onClick={openAiDialog}
-        >
+        <Button variant="secondary" disabled={busy() !== null} onClick={openAiDialog}>
           <Sparkles size={16} />
           AI 生成
         </Button>
@@ -495,7 +501,11 @@ function EditorForm(props: EditorFormProps) {
         >
           校验（不保存）
         </Button>
-        <Button loading={busy() === "save"} disabled={busy() !== null} onClick={() => void doSave(yaml())}>
+        <Button
+          loading={busy() === "save"}
+          disabled={busy() !== null}
+          onClick={() => void doSave(yaml())}
+        >
           保存为新版本
         </Button>
       </p>
@@ -615,7 +625,11 @@ function EditorForm(props: EditorFormProps) {
               <Upload size={16} />
               载入到编辑器
             </Button>
-            <Button loading={importingSave()} disabled={importingSave()} onClick={() => void importAndSave()}>
+            <Button
+              loading={importingSave()}
+              disabled={importingSave()}
+              onClick={() => void importAndSave()}
+            >
               导入并保存
             </Button>
           </>
@@ -668,10 +682,7 @@ function EditorForm(props: EditorFormProps) {
   );
 }
 
-function HistoryTable(props: {
-  detail: ConfigDetailResponse;
-  onActivated: () => void;
-}) {
+function HistoryTable(props: { detail: ConfigDetailResponse; onActivated: () => void }) {
   const toast = useToast();
   const [activateTarget, setActivateTarget] = createSignal<number | null>(null);
   const [activating, setActivating] = createSignal(false);
@@ -729,18 +740,29 @@ function HistoryTable(props: {
                 <td>{revision.note ?? "—"}</td>
                 <td>
                   <span class="cell-actions">
-                    <A href={`/config/${seg(props.detail.project.id)}/revisions/${revision.version}`}>
+                    <A
+                      href={`/config/${seg(props.detail.project.id)}/revisions/${revision.version}`}
+                    >
                       查看
                     </A>
-                    <A href={`/config/${seg(props.detail.project.id)}/revisions/${revision.version}`}>
+                    <A
+                      href={`/config/${seg(props.detail.project.id)}/revisions/${revision.version}`}
+                    >
                       与生效比较
                     </A>
-                    <a href={configExportUrl(props.detail.project.id, revision.version)} class="inline-flex">
+                    <a
+                      href={configExportUrl(props.detail.project.id, revision.version)}
+                      class="inline-flex"
+                    >
                       <Download size={14} />
                       导出 YAML
                     </a>
                     <Show when={!isActive()}>
-                      <Button variant="secondary" size="sm" onClick={() => setActivateTarget(revision.version)}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setActivateTarget(revision.version)}
+                      >
                         设为生效
                       </Button>
                     </Show>
@@ -801,7 +823,9 @@ export function ConfigNewPage() {
               <Upload size={16} />
               导入 YAML
             </Button>
-            <A href="/config" class={buttonClass({ variant: "ghost" })}>返回配置列表</A>
+            <A href="/config" class={buttonClass({ variant: "ghost" })}>
+              返回配置列表
+            </A>
           </>
         }
       />
@@ -843,63 +867,61 @@ export function ConfigEditorPage() {
   usePageTitle("配置详情");
 
   return (
-    <>
-      <Switch>
-        <Match when={detailRes.loading}>
-          <span class="skeleton skeleton-block" aria-hidden="true" />
-        </Match>
-        <Match when={detailRes.error !== undefined}>
-          <ErrorState
-            message={errorMessage(detailRes.error, "配置加载失败")}
-            onRetry={() => void refetch()}
-          />
-          <p>
-            <A href="/config">返回配置列表</A>
-          </p>
-        </Match>
-        <Match when={detailRes() !== undefined}>
-          <Show when={detailRes()}>
-            {(detail) => (
-              <>
-                <PageHeader
-                  title={`配置：${detail().project.repo}`}
-                  description="编辑并保存为新版本；版本过期时显示差异并保留你的文本。"
-                  actions={
-                    <>
-                      <Button variant="secondary" onClick={() => setImportOpen(true)}>
-                        <Upload size={16} />
-                        导入 YAML
-                      </Button>
-                      <Show when={detail().activeVersion !== null}>
-                        <a
-                          href={configExportUrl(detail().project.id)}
-                          class={buttonClass({ variant: "secondary" })}
-                        >
-                          <Download size={16} />
-                          导出
-                        </a>
-                      </Show>
-                      <A href="/config" class={buttonClass({ variant: "ghost" })}>
-                        返回配置列表
-                      </A>
-                    </>
-                  }
-                />
-                <EditorForm
-                  projectId={detail().project.id}
-                  heading={`配置：${detail().project.repo}`}
-                  repoLabel={detail().project.repo}
-                  initialYaml={detail().activeYaml ?? ""}
-                  baseVersion={detail().activeVersion}
-                  importOpen={importOpen}
-                  setImportOpen={setImportOpen}
-                />
-                <HistoryTable detail={detail()} onActivated={() => void refetch()} />
-              </>
-            )}
-          </Show>
-        </Match>
-      </Switch>
-    </>
+    <Switch>
+      <Match when={detailRes.loading}>
+        <span class="skeleton skeleton-block" aria-hidden="true" />
+      </Match>
+      <Match when={detailRes.error !== undefined}>
+        <ErrorState
+          message={errorMessage(detailRes.error, "配置加载失败")}
+          onRetry={() => void refetch()}
+        />
+        <p>
+          <A href="/config">返回配置列表</A>
+        </p>
+      </Match>
+      <Match when={detailRes() !== undefined}>
+        <Show when={detailRes()}>
+          {(detail) => (
+            <>
+              <PageHeader
+                title={`配置：${detail().project.repo}`}
+                description="编辑并保存为新版本；版本过期时显示差异并保留你的文本。"
+                actions={
+                  <>
+                    <Button variant="secondary" onClick={() => setImportOpen(true)}>
+                      <Upload size={16} />
+                      导入 YAML
+                    </Button>
+                    <Show when={detail().activeVersion !== null}>
+                      <a
+                        href={configExportUrl(detail().project.id)}
+                        class={buttonClass({ variant: "secondary" })}
+                      >
+                        <Download size={16} />
+                        导出
+                      </a>
+                    </Show>
+                    <A href="/config" class={buttonClass({ variant: "ghost" })}>
+                      返回配置列表
+                    </A>
+                  </>
+                }
+              />
+              <EditorForm
+                projectId={detail().project.id}
+                heading={`配置：${detail().project.repo}`}
+                repoLabel={detail().project.repo}
+                initialYaml={detail().activeYaml ?? ""}
+                baseVersion={detail().activeVersion}
+                importOpen={importOpen}
+                setImportOpen={setImportOpen}
+              />
+              <HistoryTable detail={detail()} onActivated={() => void refetch()} />
+            </>
+          )}
+        </Show>
+      </Match>
+    </Switch>
   );
 }

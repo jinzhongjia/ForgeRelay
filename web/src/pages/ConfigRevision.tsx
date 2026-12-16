@@ -64,144 +64,153 @@ export function ConfigRevisionPage() {
   };
 
   return (
-    <>
-      <Switch>
-        <Match when={revisionRes.loading}>
-          <span class="skeleton skeleton-block" aria-hidden="true" />
-        </Match>
-        <Match when={revisionRes.error !== undefined}>
-          <ErrorState
-            message={errorMessage(revisionRes.error, "未找到该版本")}
-            onRetry={() => void refetchRevision()}
-          />
-          <p>
-            <A href="/config">返回配置列表</A>
-          </p>
-        </Match>
-        <Match when={revisionRes() !== undefined}>
-          <Show when={revisionRes()}>
-            {(revision) => (
-              <>
-                <PageHeader
-                  title={`查看版本 v${revision().version}`}
-                  description="只读查看该历史版本，可将其设为生效版本。"
-                  actions={
-                    <>
-                      <Show when={!isActive()}>
-                        <Button onClick={() => setConfirmOpen(true)}>设为生效</Button>
-                      </Show>
-                      <a
-                        href={configExportUrl(projectId(), revision().version)}
-                        class={buttonClass({ variant: "secondary" })}
-                      >
-                        <Download size={16} />
-                        导出此版本 YAML
-                      </a>
-                      <A href={`/config/${seg(projectId())}`} class={buttonClass({ variant: "ghost" })}>
-                        返回编辑
-                      </A>
-                    </>
-                  }
-                />
-                <KeyValue
-                  items={[
-                    {
-                      label: "仓库项目",
-                      value: (
-                        <A href={`/config/${seg(projectId())}`}>{detailRes()?.project.repo ?? projectId()}</A>
-                      ),
-                    },
-                    { label: "作者", value: revision().author },
-                    {
-                      label: "时间",
-                      value: (
-                        <span>
-                          <RelativeTime time={revision().createdAt} />（{formatDateTime(revision().createdAt)}）
-                        </span>
-                      ),
-                    },
-                    { label: "备注", value: revision().note ?? "—" },
-                    {
-                      label: "基线版本",
-                      value: revision().baseVersion === null ? "—" : `v${revision().baseVersion}`,
-                    },
-                    {
-                      label: "状态",
-                      value: isActive() ? <StatusPill value="active" /> : <span class="muted">非生效版本</span>,
-                    },
-                  ]}
-                />
-                <CodeBlock code={revision().yaml} title={`v${revision().version} YAML`} lang="yaml" />
-
-                <section class="stack" aria-label="与当前生效版本比较">
-                  <h2 class="section-title">与当前生效版本比较</h2>
-                  <Show
-                    when={activeVersion() !== null}
-                    fallback={<p class="muted">当前没有生效版本，无法比较。</p>}
-                  >
-                    <Show
-                      when={!isActive()}
-                      fallback={<p class="muted">该版本即当前生效版本，无需比较。</p>}
-                    >
-                      <Switch>
-                        <Match when={diffRes.loading}>
-                          <span class="skeleton skeleton-line" aria-hidden="true" />
-                        </Match>
-                        <Match when={diffRes.error !== undefined}>
-                          <p class="banner banner-error" role="alert">
-                            差异加载失败：{errorMessage(diffRes.error)}
-                          </p>
-                        </Match>
-                        <Match when={diffRes() !== undefined}>
-                          <Show when={diffRes()}>
-                            {(diff) => (
-                              <>
-                                <p class="muted">
-                                  比较 v{diff().fromVersion}（此版本）与 v{diff().toVersion}（当前生效版本）：绿色加号行是后一版本新增，红色减号行是后一版本删除。
-                                </p>
-                                <div class="diff-box" aria-label="配置差异">
-                                  <For each={diff().lines}>
-                                    {(line) => (
-                                      <div
-                                        class={`diff-line ${line.op === "+" ? "diff-add" : line.op === "-" ? "diff-del" : ""}`}
-                                      >
-                                        {`${line.op === " " ? " " : line.op} ${line.line}`}
-                                      </div>
-                                    )}
-                                  </For>
-                                </div>
-                              </>
-                            )}
-                          </Show>
-                        </Match>
-                      </Switch>
+    <Switch>
+      <Match when={revisionRes.loading}>
+        <span class="skeleton skeleton-block" aria-hidden="true" />
+      </Match>
+      <Match when={revisionRes.error !== undefined}>
+        <ErrorState
+          message={errorMessage(revisionRes.error, "未找到该版本")}
+          onRetry={() => void refetchRevision()}
+        />
+        <p>
+          <A href="/config">返回配置列表</A>
+        </p>
+      </Match>
+      <Match when={revisionRes() !== undefined}>
+        <Show when={revisionRes()}>
+          {(revision) => (
+            <>
+              <PageHeader
+                title={`查看版本 v${revision().version}`}
+                description="只读查看该历史版本，可将其设为生效版本。"
+                actions={
+                  <>
+                    <Show when={!isActive()}>
+                      <Button onClick={() => setConfirmOpen(true)}>设为生效</Button>
                     </Show>
-                  </Show>
-                </section>
+                    <a
+                      href={configExportUrl(projectId(), revision().version)}
+                      class={buttonClass({ variant: "secondary" })}
+                    >
+                      <Download size={16} />
+                      导出此版本 YAML
+                    </a>
+                    <A
+                      href={`/config/${seg(projectId())}`}
+                      class={buttonClass({ variant: "ghost" })}
+                    >
+                      返回编辑
+                    </A>
+                  </>
+                }
+              />
+              <KeyValue
+                items={[
+                  {
+                    label: "仓库项目",
+                    value: (
+                      <A href={`/config/${seg(projectId())}`}>
+                        {detailRes()?.project.repo ?? projectId()}
+                      </A>
+                    ),
+                  },
+                  { label: "作者", value: revision().author },
+                  {
+                    label: "时间",
+                    value: (
+                      <span>
+                        <RelativeTime time={revision().createdAt} />（
+                        {formatDateTime(revision().createdAt)}）
+                      </span>
+                    ),
+                  },
+                  { label: "备注", value: revision().note ?? "—" },
+                  {
+                    label: "基线版本",
+                    value: revision().baseVersion === null ? "—" : `v${revision().baseVersion}`,
+                  },
+                  {
+                    label: "状态",
+                    value: isActive() ? (
+                      <StatusPill value="active" />
+                    ) : (
+                      <span class="muted">非生效版本</span>
+                    ),
+                  },
+                ]}
+              />
+              <CodeBlock code={revision().yaml} title={`v${revision().version} YAML`} lang="yaml" />
 
-                <Dialog
-                  open={confirmOpen()}
-                  title="设为生效版本"
-                  description={`将版本 v${revision().version} 复制为新的生效版本。`}
-                  onClose={() => setConfirmOpen(false)}
-                  footer={
-                    <>
-                      <Button variant="ghost" onClick={() => setConfirmOpen(false)}>
-                        取消
-                      </Button>
-                      <Button loading={activating()} onClick={() => void doActivate()}>
-                        确认设为生效
-                      </Button>
-                    </>
-                  }
+              <section class="stack" aria-label="与当前生效版本比较">
+                <h2 class="section-title">与当前生效版本比较</h2>
+                <Show
+                  when={activeVersion() !== null}
+                  fallback={<p class="muted">当前没有生效版本，无法比较。</p>}
                 >
-                  <p class="muted">生效后，后续触发将使用这个版本；原版本仍保留在历史中。</p>
-                </Dialog>
-              </>
-            )}
-          </Show>
-        </Match>
-      </Switch>
-    </>
+                  <Show
+                    when={!isActive()}
+                    fallback={<p class="muted">该版本即当前生效版本，无需比较。</p>}
+                  >
+                    <Switch>
+                      <Match when={diffRes.loading}>
+                        <span class="skeleton skeleton-line" aria-hidden="true" />
+                      </Match>
+                      <Match when={diffRes.error !== undefined}>
+                        <p class="banner banner-error" role="alert">
+                          差异加载失败：{errorMessage(diffRes.error)}
+                        </p>
+                      </Match>
+                      <Match when={diffRes() !== undefined}>
+                        <Show when={diffRes()}>
+                          {(diff) => (
+                            <>
+                              <p class="muted">
+                                比较 v{diff().fromVersion}（此版本）与 v{diff().toVersion}
+                                （当前生效版本）：绿色加号行是后一版本新增，红色减号行是后一版本删除。
+                              </p>
+                              <section class="diff-box" aria-label="配置差异">
+                                <For each={diff().lines}>
+                                  {(line) => (
+                                    <div
+                                      class={`diff-line ${line.op === "+" ? "diff-add" : line.op === "-" ? "diff-del" : ""}`}
+                                    >
+                                      {`${line.op === " " ? " " : line.op} ${line.line}`}
+                                    </div>
+                                  )}
+                                </For>
+                              </section>
+                            </>
+                          )}
+                        </Show>
+                      </Match>
+                    </Switch>
+                  </Show>
+                </Show>
+              </section>
+
+              <Dialog
+                open={confirmOpen()}
+                title="设为生效版本"
+                description={`将版本 v${revision().version} 复制为新的生效版本。`}
+                onClose={() => setConfirmOpen(false)}
+                footer={
+                  <>
+                    <Button variant="ghost" onClick={() => setConfirmOpen(false)}>
+                      取消
+                    </Button>
+                    <Button loading={activating()} onClick={() => void doActivate()}>
+                      确认设为生效
+                    </Button>
+                  </>
+                }
+              >
+                <p class="muted">生效后，后续触发将使用这个版本；原版本仍保留在历史中。</p>
+              </Dialog>
+            </>
+          )}
+        </Show>
+      </Match>
+    </Switch>
   );
 }

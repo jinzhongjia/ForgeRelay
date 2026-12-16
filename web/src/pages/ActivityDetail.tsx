@@ -31,7 +31,14 @@ import {
   usePageTitle,
 } from "./format";
 
-const TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "cancelled", "canceled", "rejected"]);
+const TERMINAL_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled",
+  "canceled",
+  "rejected",
+]);
 
 interface TimelineStep {
   label: string;
@@ -54,11 +61,7 @@ export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
   const terminal = TERMINAL_STATUSES.has(run.status);
 
   const runningState: TimelineStep["state"] =
-    startedAt === null
-      ? "todo"
-      : terminal || run.status !== "running"
-        ? "done"
-        : "current";
+    startedAt === null ? "todo" : terminal || run.status !== "running" ? "done" : "current";
   const finishedState: TimelineStep["state"] = finishedAt !== null ? "done" : "todo";
 
   return [
@@ -139,7 +142,9 @@ export function ActivityDetailPage() {
 
   const canCancel = createMemo(() => {
     const detail = detailRes();
-    return detail !== undefined && (detail.run.status === "queued" || detail.run.status === "accepted");
+    return (
+      detail !== undefined && (detail.run.status === "queued" || detail.run.status === "accepted")
+    );
   });
 
   const doCancel = async () => {
@@ -246,7 +251,8 @@ export function ActivityDetailPage() {
                         { label: "安装 ID", value: String(detail().run.installationId) },
                         {
                           label: "评论 ID",
-                          value: detail().run.commentId === null ? "—" : String(detail().run.commentId),
+                          value:
+                            detail().run.commentId === null ? "—" : String(detail().run.commentId),
                         },
                         {
                           label: "排队通知已发送",
@@ -262,7 +268,12 @@ export function ActivityDetailPage() {
                 </Card>
 
                 <Card title="输入">
-                  <CodeBlock code={stringifyUnknown(detail().run.inputs)} title="输入 JSON" lang="json" wrap />
+                  <CodeBlock
+                    code={stringifyUnknown(detail().run.inputs)}
+                    title="输入 JSON"
+                    lang="json"
+                    wrap
+                  />
                 </Card>
 
                 <Card title="上下文">
@@ -285,7 +296,8 @@ export function ActivityDetailPage() {
                           { label: "环境", value: routing().environment },
                           {
                             label: "置信度",
-                            value: routing().confidence === null ? "—" : String(routing().confidence),
+                            value:
+                              routing().confidence === null ? "—" : String(routing().confidence),
                           },
                           { label: "原因", value: routing().reason ?? "—" },
                           { label: "模型", value: routing().model ?? "—" },
@@ -368,9 +380,7 @@ export function ActivityDetailPage() {
                           <td>
                             <StatusPill value={execution.status} />
                           </td>
-                          <td title={execution.daemonId}>
-                            {execution.daemonId}
-                          </td>
+                          <td title={execution.daemonId}>{execution.daemonId}</td>
                           <td>{execution.agentId ?? "—"}</td>
                           <td>
                             <span class="cell-stack">
@@ -401,7 +411,11 @@ export function ActivityDetailPage() {
                       <Button variant="ghost" onClick={() => setConfirmCancel(false)}>
                         返回
                       </Button>
-                      <Button variant="danger" loading={cancelling()} onClick={() => void doCancel()}>
+                      <Button
+                        variant="danger"
+                        loading={cancelling()}
+                        onClick={() => void doCancel()}
+                      >
                         确认取消排队
                       </Button>
                     </>

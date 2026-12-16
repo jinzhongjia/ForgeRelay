@@ -277,7 +277,8 @@ function TriggerCard(props: {
       const targetRouting = ensureRecord(target, "routing");
       const candidates = readStringList(targetRouting, "candidates");
       if (candidates.length === 0) {
-        targetRouting.candidates = props.environmentNames.length > 0 ? [props.environmentNames[0]!] : [];
+        targetRouting.candidates =
+          props.environmentNames.length > 0 ? [props.environmentNames[0]!] : [];
       }
       if (readString(targetRouting, "default") === "") {
         targetRouting.default = props.environmentNames[0] ?? "";
@@ -286,11 +287,6 @@ function TriggerCard(props: {
         targetRouting.input = "device";
       }
     });
-  };
-
-  const routingCandidates = () => {
-    const configured = readStringList(routing(), "candidates");
-    return configured.length > 0 ? configured : props.environmentNames;
   };
 
   const onEventOptions = () => {
@@ -383,7 +379,9 @@ function TriggerCard(props: {
         id={`gui-trigger-${props.triggerIndex}-review-dedup`}
         label="Review 去重（同一 PR head SHA 只运行一次）"
         checked={readBoolean(trigger(), "review_dedup")}
-        onChange={(checked) => mutateTrigger((target) => setOptionalBoolean(target, "review_dedup", checked))}
+        onChange={(checked) =>
+          mutateTrigger((target) => setOptionalBoolean(target, "review_dedup", checked))
+        }
       />
 
       <fieldset class="config-fieldset">
@@ -436,7 +434,9 @@ function TriggerCard(props: {
             label="允许的用户（from_users）"
             help="GitHub 登录名，逗号分隔；* 表示所有用户"
             value={readStringList(filters(), "from_users")}
-            onChange={(values) => mutateFilters((target) => setStringList(target, "from_users", values))}
+            onChange={(values) =>
+              mutateFilters((target) => setStringList(target, "from_users", values))
+            }
           />
           <CsvField
             id={`gui-trigger-${props.triggerIndex}-author-associations`}
@@ -463,7 +463,9 @@ function TriggerCard(props: {
             id={`gui-trigger-${props.triggerIndex}-labels`}
             label="必须包含的标签（labels）"
             value={readStringList(filters(), "labels")}
-            onChange={(values) => mutateFilters((target) => setStringList(target, "labels", values))}
+            onChange={(values) =>
+              mutateFilters((target) => setStringList(target, "labels", values))
+            }
           />
           <Field label="仓库（repo）" id={`gui-trigger-${props.triggerIndex}-repo`}>
             <Input
@@ -479,7 +481,8 @@ function TriggerCard(props: {
         </div>
         <p class="field-help">
           可选关联身份列表：
-          <code>{AUTHOR_ASSOCIATIONS.join(", ")}</code>。未在表单展示的高级字段（<code>filters.inputs</code>、<code>inputs</code>）会保留。
+          <code>{AUTHOR_ASSOCIATIONS.join(", ")}</code>。未在表单展示的高级字段（
+          <code>filters.inputs</code>、<code>inputs</code>）会保留。
         </p>
       </fieldset>
 
@@ -494,7 +497,10 @@ function TriggerCard(props: {
         <fieldset class="config-fieldset">
           <legend>路由</legend>
           <div class="field-row">
-            <Field label="设备参数名（input）" id={`gui-trigger-${props.triggerIndex}-routing-input`}>
+            <Field
+              label="设备参数名（input）"
+              id={`gui-trigger-${props.triggerIndex}-routing-input`}
+            >
               <Input
                 id={`gui-trigger-${props.triggerIndex}-routing-input`}
                 value={readString(routing(), "input")}
@@ -505,7 +511,10 @@ function TriggerCard(props: {
                 }}
               />
             </Field>
-            <Field label="标签前缀（label_prefix）" id={`gui-trigger-${props.triggerIndex}-label-prefix`}>
+            <Field
+              label="标签前缀（label_prefix）"
+              id={`gui-trigger-${props.triggerIndex}-label-prefix`}
+            >
               <Input
                 id={`gui-trigger-${props.triggerIndex}-label-prefix`}
                 value={readString(routing(), "label_prefix")}
@@ -521,9 +530,14 @@ function TriggerCard(props: {
               label="候选环境（candidates）"
               value={readStringList(routing(), "candidates")}
               placeholder={props.environmentNames.join(", ") || "linux, win"}
-              onChange={(values) => mutateRouting((target) => setStringList(target, "candidates", values))}
+              onChange={(values) =>
+                mutateRouting((target) => setStringList(target, "candidates", values))
+              }
             />
-            <Field label="默认环境（default）" id={`gui-trigger-${props.triggerIndex}-routing-default`}>
+            <Field
+              label="默认环境（default）"
+              id={`gui-trigger-${props.triggerIndex}-routing-default`}
+            >
               <Select
                 id={`gui-trigger-${props.triggerIndex}-routing-default`}
                 value={readString(routing(), "default")}
@@ -543,7 +557,9 @@ function TriggerCard(props: {
             id={`gui-trigger-${props.triggerIndex}-routing-auto`}
             label="启用 AI 自动路由"
             checked={readBoolean(readRecord(routing(), "auto"), "enabled")}
-            onChange={(checked) => mutateAuto((auto) => setOptionalBoolean(auto, "enabled", checked))}
+            onChange={(checked) =>
+              mutateAuto((auto) => setOptionalBoolean(auto, "enabled", checked))
+            }
           />
           <div class="field-row">
             <NumberField
@@ -643,7 +659,9 @@ function TriggerCard(props: {
                       value={envValue()}
                       onChange={(event) => {
                         const value = event.currentTarget.value;
-                        mutateStep(si(), (target) => setRequiredString(target, "environment", value));
+                        mutateStep(si(), (target) =>
+                          setRequiredString(target, "environment", value),
+                        );
                       }}
                     >
                       <option value="">请选择</option>
@@ -652,25 +670,37 @@ function TriggerCard(props: {
                       </For>
                     </Select>
                   </Field>
-                  <Field label="最大运行时长" id={`gui-step-${props.triggerIndex}-${si()}-max`} required>
+                  <Field
+                    label="最大运行时长"
+                    id={`gui-step-${props.triggerIndex}-${si()}-max`}
+                    required
+                  >
                     <Input
                       id={`gui-step-${props.triggerIndex}-${si()}-max`}
                       value={readString(step(), "max_runtime")}
                       placeholder="1h"
                       onInput={(event) => {
                         const value = event.currentTarget.value;
-                        mutateStep(si(), (target) => setRequiredString(target, "max_runtime", value));
+                        mutateStep(si(), (target) =>
+                          setRequiredString(target, "max_runtime", value),
+                        );
                       }}
                     />
                   </Field>
-                  <Field label="空闲超时" id={`gui-step-${props.triggerIndex}-${si()}-idle`} required>
+                  <Field
+                    label="空闲超时"
+                    id={`gui-step-${props.triggerIndex}-${si()}-idle`}
+                    required
+                  >
                     <Input
                       id={`gui-step-${props.triggerIndex}-${si()}-idle`}
                       value={readString(step(), "idle_timeout")}
                       placeholder="10m"
                       onInput={(event) => {
                         const value = event.currentTarget.value;
-                        mutateStep(si(), (target) => setRequiredString(target, "idle_timeout", value));
+                        mutateStep(si(), (target) =>
+                          setRequiredString(target, "idle_timeout", value),
+                        );
                       }}
                     />
                   </Field>
@@ -681,7 +711,9 @@ function TriggerCard(props: {
                       placeholder="30m"
                       onInput={(event) => {
                         const value = event.currentTarget.value;
-                        mutateStep(si(), (target) => setOptionalString(target, "startup_timeout", value));
+                        mutateStep(si(), (target) =>
+                          setOptionalString(target, "startup_timeout", value),
+                        );
                       }}
                     />
                   </Field>
@@ -805,7 +837,9 @@ function TriggerCard(props: {
                   label="执行结束后自动归档 workspace（auto_archive）"
                   checked={readBoolean(step(), "auto_archive")}
                   onChange={(checked) =>
-                    mutateStep(si(), (target) => setOptionalBoolean(target, "auto_archive", checked))
+                    mutateStep(si(), (target) =>
+                      setOptionalBoolean(target, "auto_archive", checked),
+                    )
                   }
                 />
 
@@ -883,7 +917,8 @@ function TriggerCard(props: {
                         mutatePermissions(si(), (permissions) => {
                           const used = new Set(Object.keys(permissions));
                           const key =
-                            PERMISSION_OPTIONS.find((candidate) => !used.has(candidate)) ?? "contents";
+                            PERMISSION_OPTIONS.find((candidate) => !used.has(candidate)) ??
+                            "contents";
                           permissions[key] = "read";
                         });
                       }}
@@ -1037,7 +1072,9 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
       ? api.refreshDeviceProviders(device.id, cwd)
       : api.deviceProviders(device.id, cwd);
     void request
-      .then((response) => setCatalogs((previous) => ({ ...previous, [key]: { status: "loaded", response } })))
+      .then((response) =>
+        setCatalogs((previous) => ({ ...previous, [key]: { status: "loaded", response } })),
+      )
       .catch(() => setCatalogs((previous) => ({ ...previous, [key]: { status: "failed" } })));
   };
 
@@ -1145,7 +1182,8 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
                 }
                 const nextWorktree: JsonRecord = { mode: next };
                 if (next === "branch-off") {
-                  nextWorktree.newBranch = readString(worktree(), "newBranch") || "forge/issue-${{ event.number }}";
+                  nextWorktree.newBranch =
+                    readString(worktree(), "newBranch") || "forge/issue-${{ event.number }}";
                   const base = readString(worktree(), "base");
                   if (base !== "") nextWorktree.base = base;
                 } else if (next === "checkout-branch") {
@@ -1228,9 +1266,7 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
                         <Show
                           when={
                             readString(env(), "daemon") !== "" &&
-                            !devices().some(
-                              (device) => device.slug === readString(env(), "daemon"),
-                            )
+                            !devices().some((device) => device.slug === readString(env(), "daemon"))
                           }
                         >
                           <option value={readString(env(), "daemon")}>
@@ -1283,9 +1319,7 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
                           );
                         }}
                       >
-                        <option value="">
-                          从 Paseo 项目选择（{projects().length}）…
-                        </option>
+                        <option value="">从 Paseo 项目选择（{projects().length}）…</option>
                         <For each={projects()}>
                           {(project) => (
                             <option value={project.rootPath}>
@@ -1309,7 +1343,11 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
                     />
                   </Field>
                 </div>
-                <Field label="设备描述（profile，可选）" id={`gui-env-${ei()}-profile`} help="仅用于 AI 路由判断">
+                <Field
+                  label="设备描述（profile，可选）"
+                  id={`gui-env-${ei()}-profile`}
+                  help="仅用于 AI 路由判断"
+                >
                   <Input
                     id={`gui-env-${ei()}-profile`}
                     value={readString(env(), "profile")}
@@ -1337,7 +1375,11 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
                   </Field>
                   <Show when={mode() === "branch-off"}>
                     <div class="field-row">
-                      <Field label="新分支名（newBranch）" id={`gui-env-${ei()}-new-branch`} required>
+                      <Field
+                        label="新分支名（newBranch）"
+                        id={`gui-env-${ei()}-new-branch`}
+                        required
+                      >
                         <Input
                           id={`gui-env-${ei()}-new-branch`}
                           value={readString(worktree(), "newBranch")}
@@ -1429,10 +1471,7 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
                       max_runtime: "1h",
                       idle_timeout: "10m",
                       agent: { provider: "claude" },
-                      prompt: [
-                        { text: "${{ paseo.prompt }}" },
-                        { text: "${{ paseo.context }}" },
-                      ],
+                      prompt: [{ text: "${{ paseo.prompt }}" }, { text: "${{ paseo.context }}" }],
                     },
                   ],
                 });
@@ -1445,8 +1484,8 @@ export function ConfigGuiForm(props: ConfigGuiFormProps): JSX.Element {
         </div>
         <p class="muted">
           表单编辑会重新生成 YAML，原有注释和排版不会保留；未在表单展示的高级字段（如
-          <code>inputs</code>、<code>agent.options</code>、<code>step.env</code>）会原样保留，可在 YAML
-          模式编辑。
+          <code>inputs</code>、<code>agent.options</code>、<code>step.env</code>）会原样保留，可在
+          YAML 模式编辑。
         </p>
         <Show when={triggers().length === 0}>
           <p class="muted">暂无触发器，点击「添加触发器」创建。</p>

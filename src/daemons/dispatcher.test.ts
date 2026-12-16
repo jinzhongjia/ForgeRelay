@@ -2,10 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
 import type { Dispatcher } from "./types";
 import { createDispatcher } from "./dispatcher";
-import {
-  createEnrollmentToken,
-  handleEnroll,
-} from "./enrollment";
+import { createEnrollmentToken, handleEnroll } from "./enrollment";
 import { acceptSession, handleFrame } from "./session";
 import { sendCreateAgentRequest } from "./rpc";
 import { saveConfig } from "../config/store";
@@ -54,7 +51,11 @@ async function openSession(ctx: TestContext): Promise<{ daemonId: string; genera
   return { daemonId, generation };
 }
 
-async function sendServerInfo(ctx: TestContext, daemonId: string, generation: number): Promise<void> {
+async function sendServerInfo(
+  ctx: TestContext,
+  daemonId: string,
+  generation: number,
+): Promise<void> {
   await handleFrame(
     ctx,
     daemonId,
@@ -257,16 +258,21 @@ function setRunEventNumber(ctx: TestContext, runId: string, value: unknown): voi
 }
 
 function frames(ctx: TestContext, daemonId: string): Array<Record<string, unknown>> {
-  return ctx.fakes.sockets.framesFor(daemonId).map(
-    (frame) => JSON.parse(frame) as Record<string, unknown>,
-  );
+  return ctx.fakes.sockets
+    .framesFor(daemonId)
+    .map((frame) => JSON.parse(frame) as Record<string, unknown>);
 }
 
 function messageOf(frame: Record<string, unknown>): Record<string, unknown> {
   return frame["message"] as Record<string, unknown>;
 }
 
-function pendingByKind(ctx: TestContext, executionId: string, kind: string, status = "sent"): string {
+function pendingByKind(
+  ctx: TestContext,
+  executionId: string,
+  kind: string,
+  status = "sent",
+): string {
   const row = ctx.sql.one<{ request_id: string }>(
     "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = ? AND status = ? ORDER BY created_at DESC, request_id DESC LIMIT 1",
     executionId,
@@ -440,7 +446,11 @@ async function agentStream(
   });
 }
 
-function framesOfType(ctx: TestContext, daemonId: string, type: string): Array<Record<string, unknown>> {
+function framesOfType(
+  ctx: TestContext,
+  daemonId: string,
+  type: string,
+): Array<Record<string, unknown>> {
   return frames(ctx, daemonId)
     .map(messageOf)
     .filter((m) => m["type"] === type);
@@ -506,9 +516,7 @@ describe("dispatcher", () => {
 
     expect(rowSeenAtSend).toBe(true);
     expect(runStatus(ctx, "run-1")).toBe("running");
-    expect(
-      ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = 'run-1'"),
-    ).toBeUndefined();
+    expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = 'run-1'")).toBeUndefined();
 
     const sent = frames(ctx, daemonId);
     expect(sent).toHaveLength(1);
@@ -524,7 +532,10 @@ describe("dispatcher", () => {
     // F18: upstream agent title is static; the authored title goes to the
     // workspace via workspace.title.set after creation.
     expect(config["title"]).toBe("Hub agent");
-    const mcp = (config["mcpServers"] as Record<string, Record<string, unknown>>)["hub"] as Record<string, unknown>;
+    const mcp = (config["mcpServers"] as Record<string, Record<string, unknown>>)["hub"] as Record<
+      string,
+      unknown
+    >;
     expect(mcp["type"]).toBe("http");
     expect(mcp["url"]).toBe("https://hub.test/agent-executions/exec-1/mcp");
     const completionToken = await deriveCompletionToken(ctx.secrets.completionSecret, "exec-1");
@@ -568,11 +579,7 @@ describe("dispatcher", () => {
     expect(lease?.revoking).toBe(0);
 
     const mint = ctx.fakes.github.calls.find((c) => c.method === "mintScopedToken");
-    expect(mint?.args).toEqual([
-      42,
-      ["owner/repo"],
-      { contents: "write", issues: "write" },
-    ]);
+    expect(mint?.args).toEqual([42, ["owner/repo"], { contents: "write", issues: "write" }]);
   });
 
   it("create_agent response sets agent_id and sends the prompt; prompt ack starts the execution", async () => {
@@ -590,7 +597,9 @@ describe("dispatcher", () => {
     expect(exec.workspace_id).toBe("ws-agent-1");
 
     // F4/F18 order: workspace title, then the watch sequence, then prompt.
-    const sentTypes = frames(ctx, daemonId).map(messageOf).map((m) => m["type"]);
+    const sentTypes = frames(ctx, daemonId)
+      .map(messageOf)
+      .map((m) => m["type"]);
     expect(sentTypes).toEqual([
       "create_agent_request",
       "workspace.title.set.request",
@@ -599,13 +608,23 @@ describe("dispatcher", () => {
       "fetch_agent_request",
       "send_agent_message_request",
     ]);
-    const titleFrame = framesOfType(ctx, daemonId, "workspace.title.set.request")[0] as Record<string, unknown>;
+    const titleFrame = framesOfType(ctx, daemonId, "workspace.title.set.request")[0] as Record<
+      string,
+      unknown
+    >;
     expect(titleFrame["workspaceId"]).toBe("ws-agent-1");
     expect(titleFrame["title"]).toBe("Fix #7");
-    const fetchAgents = framesOfType(ctx, daemonId, "fetch_agents_request")[0] as Record<string, unknown>;
+    const fetchAgents = framesOfType(ctx, daemonId, "fetch_agents_request")[0] as Record<
+      string,
+      unknown
+    >;
     expect(fetchAgents["includeBackground"]).toBe(true);
     expect(fetchAgents["subscribe"]).toEqual({ subscriptionId: "hub-continuation" });
-    const timeline = framesOfType(ctx, daemonId, "agent.timeline.set_subscription.request")[0] as Record<string, unknown>;
+    const timeline = framesOfType(
+      ctx,
+      daemonId,
+      "agent.timeline.set_subscription.request",
+    )[0] as Record<string, unknown>;
     expect(timeline["agentIds"]).toEqual(["agent-1"]);
 
     const sent = frames(ctx, daemonId).map(messageOf);
@@ -772,9 +791,9 @@ describe("dispatcher", () => {
     expect(lease?.next_attempt_at).toBe(ctx.now());
 
     await dispatcher.runTimers(ctx);
-    expect(
-      ctx.fakes.github.calls.filter((c) => c.method === "revokeToken"),
-    ).toEqual([{ method: "revokeToken", args: ["test-installation-token"] }]);
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "revokeToken")).toEqual([
+      { method: "revokeToken", args: ["test-installation-token"] },
+    ]);
     expect(
       ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
     ).toBeUndefined();
@@ -846,9 +865,9 @@ describe("dispatcher", () => {
     expect(
       ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
     ).toBeUndefined();
-    expect(
-      ctx.fakes.github.calls.filter((c) => c.method === "revokeToken"),
-    ).toEqual([{ method: "revokeToken", args: ["test-installation-token"] }]);
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "revokeToken")).toEqual([
+      { method: "revokeToken", args: ["test-installation-token"] },
+    ]);
   });
 
   it("progression: finishing step 1 via MCP dispatches step 2 on the same run", async () => {
@@ -937,9 +956,7 @@ describe("dispatcher", () => {
     expect(runStatus(ctx, "run-1")).toBe("succeeded");
     const comments = githubComments(ctx);
     expect(comments[comments.length - 1]).toContain("all verified");
-    expect(
-      comments[comments.length - 1]?.trimEnd().endsWith("<!-- forge:reply -->"),
-    ).toBe(true);
+    expect(comments[comments.length - 1]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
   });
 
   it("dispatches with background: true when the step configures it (Fix 4)", async () => {
@@ -958,7 +975,11 @@ describe("dispatcher", () => {
     );
     expect(saved.ok).toBe(true);
     if (!saved.ok) throw new Error("seed config with background failed");
-    seedRun(ctx, { projectId: saved.projectId, version: saved.version }, { waitingForDaemonId: daemonId });
+    seedRun(
+      ctx,
+      { projectId: saved.projectId, version: saved.version },
+      { waitingForDaemonId: daemonId },
+    );
 
     expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
 
@@ -1196,9 +1217,9 @@ describe("dispatcher", () => {
     expect(exec.error).toBe("run_timeout");
     // The sweep fails the execution (releasing the lease); the same timer
     // pass's lease revocation then deletes the lease row.
-    expect(
-      ctx.fakes.github.calls.filter((c) => c.method === "revokeToken"),
-    ).toEqual([{ method: "revokeToken", args: ["test-installation-token"] }]);
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "revokeToken")).toEqual([
+      { method: "revokeToken", args: ["test-installation-token"] },
+    ]);
     expect(
       ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
     ).toBeUndefined();
@@ -1255,7 +1276,9 @@ describe("dispatcher", () => {
     expect(fake.calls.filter((c) => c.method === "revokeToken")).toEqual([
       { method: "revokeToken", args: ["test-installation-token"] },
     ]);
-    expect(ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'")).toBeUndefined();
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
+    ).toBeUndefined();
     expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(0);
     // The un-sent claim is rolled back so a retry can re-mint cleanly.
     expect(ctx.sql.one("SELECT id FROM executions WHERE id = 'exec-1'")).toBeUndefined();
@@ -1294,7 +1317,9 @@ describe("dispatcher", () => {
     expect(fake.calls.filter((c) => c.method === "revokeToken")).toEqual([
       { method: "revokeToken", args: ["test-installation-token"] },
     ]);
-    expect(ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'")).toBeUndefined();
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
+    ).toBeUndefined();
     expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(0);
   });
 
@@ -1338,7 +1363,9 @@ describe("dispatcher", () => {
     }
     expect(framesOfType(ctx, daemonId, "fetch_agents_request")).toHaveLength(1);
     expect(
-      ctx.sql.one("SELECT request_id FROM pending_rpcs WHERE execution_id = 'exec-2' AND kind = 'fetch_agents' AND status = 'sent'"),
+      ctx.sql.one(
+        "SELECT request_id FROM pending_rpcs WHERE execution_id = 'exec-2' AND kind = 'fetch_agents' AND status = 'sent'",
+      ),
     ).toBeUndefined();
 
     // The daemon rejects exec-1's fetch_agents.
@@ -1353,9 +1380,7 @@ describe("dispatcher", () => {
     // R2 fix: the deferred execution re-issues the step instead of stalling.
     const secondFetchAgents = framesOfType(ctx, daemonId, "fetch_agents_request");
     expect(secondFetchAgents).toHaveLength(2);
-    expect(secondFetchAgents[1]?.["requestId"]).toBe(
-      pendingByKind(ctx, "exec-2", "fetch_agents"),
-    );
+    expect(secondFetchAgents[1]?.["requestId"]).toBe(pendingByKind(ctx, "exec-2", "fetch_agents"));
 
     // The second execution still gets its full watch sequence and prompt.
     await driveWatch(ctx, daemonId, generation, "exec-2", "agent-2");
@@ -1389,9 +1414,7 @@ describe("dispatcher", () => {
     await mcpFinish(ctx, "exec-1", "first done");
     expect(executionRow(ctx, "exec-2").status).toBe("spawning");
     expect(framesOfType(ctx, daemonId, "fetch_agents_request")).toHaveLength(1);
-    expect(
-      framesOfType(ctx, daemonId, "agent.timeline.set_subscription.request"),
-    ).toHaveLength(1);
+    expect(framesOfType(ctx, daemonId, "agent.timeline.set_subscription.request")).toHaveLength(1);
 
     // Second create on the SAME generation: fetch_agents stays once per
     // generation, but the timeline subscription is re-sent (R3) and must
@@ -1430,7 +1453,9 @@ describe("dispatcher", () => {
     expect(fake.calls.filter((c) => c.method === "revokeToken")).toEqual([
       { method: "revokeToken", args: ["test-installation-token"] },
     ]);
-    expect(ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'")).toBeUndefined();
+    expect(
+      ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
+    ).toBeUndefined();
     expect(framesOfType(ctx, daemonId, "create_agent_request")).toHaveLength(0);
     expect(runStatus(ctx, "run-1")).toBe("timed_out");
   });
@@ -1631,15 +1656,20 @@ describe("dispatcher", () => {
     return { projectId: result.projectId, version: result.version };
   }
 
-  async function putPartial(ctx: TestContext, path: string, content: string, baseVersion: number | null): Promise<void> {
+  async function putPartial(
+    ctx: TestContext,
+    path: string,
+    content: string,
+    baseVersion: number | null,
+  ): Promise<void> {
     const res = await putPromptPartial(ctx, { path, content, baseVersion, actor: "test" });
     expect(res.ok).toBe(true);
     if (!res.ok) throw new Error("put partial failed");
   }
 
   function promptTexts(ctx: TestContext, daemonId: string): string[] {
-    return framesOfType(ctx, daemonId, "send_agent_message_request").map(
-      (m) => String(m["text"] ?? ""),
+    return framesOfType(ctx, daemonId, "send_agent_message_request").map((m) =>
+      String(m["text"] ?? ""),
     );
   }
 
@@ -1654,7 +1684,11 @@ describe("dispatcher", () => {
       '          - include: "partials/shared.md"',
     ]);
 
-    seedRun(ctx, project, { runId: "run-1", steps: [{ stepId: "fix", executionId: "exec-1" }], waitingForDaemonId: daemonId });
+    seedRun(ctx, project, {
+      runId: "run-1",
+      steps: [{ stepId: "fix", executionId: "exec-1" }],
+      waitingForDaemonId: daemonId,
+    });
     expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
     await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-1");
     expect(promptTexts(ctx, daemonId).join("\n")).toContain("Shared v1 for Path bug");
@@ -1675,7 +1709,11 @@ describe("dispatcher", () => {
 
     // Edit the partial; the next run (same config version) uses new content.
     await putPartial(ctx, "partials/shared.md", "Shared v2 for ${{ event.title }}", 1);
-    seedRun(ctx, project, { runId: "run-2", steps: [{ stepId: "fix", executionId: "exec-2" }], waitingForDaemonId: daemonId });
+    seedRun(ctx, project, {
+      runId: "run-2",
+      steps: [{ stepId: "fix", executionId: "exec-2" }],
+      waitingForDaemonId: daemonId,
+    });
     expect(await dispatcher.tryDispatch(ctx, "run-2")).toBe("dispatched");
     await respondCreateOk(ctx, daemonId, generation, "exec-2", "agent-2");
     const texts = promptTexts(ctx, daemonId);
@@ -1705,7 +1743,11 @@ describe("dispatcher", () => {
       '          - include: "partials/kept.md"',
       '          - include: "partials/gone.md"',
     ]);
-    seedRun(ctx, project, { runId: "run-1", steps: [{ stepId: "fix", executionId: "exec-1" }], waitingForDaemonId: daemonId });
+    seedRun(ctx, project, {
+      runId: "run-1",
+      steps: [{ stepId: "fix", executionId: "exec-1" }],
+      waitingForDaemonId: daemonId,
+    });
 
     // Simulate the partial disappearing after the config was saved (the
     // store's delete guard refuses in-use deletes; a row can still vanish
@@ -1723,7 +1765,11 @@ describe("dispatcher", () => {
       "SELECT prompt_partials FROM executions WHERE id = 'exec-1'",
     );
     expect(JSON.parse(row?.prompt_partials ?? "null")).toEqual([
-      { path: "partials/kept.md", contentHash: await hashPromptPartialContent("kept block"), version: 1 },
+      {
+        path: "partials/kept.md",
+        contentHash: await hashPromptPartialContent("kept block"),
+        version: 1,
+      },
     ]);
   });
 
@@ -1739,7 +1785,11 @@ describe("dispatcher", () => {
       ["        continuation: { mode: conversation }"],
     );
 
-    seedRun(ctx, project, { runId: "run-1", steps: [{ stepId: "fix", executionId: "exec-1" }], waitingForDaemonId: daemonId });
+    seedRun(ctx, project, {
+      runId: "run-1",
+      steps: [{ stepId: "fix", executionId: "exec-1" }],
+      waitingForDaemonId: daemonId,
+    });
     expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
     await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-1");
     await respondPromptOk(ctx, daemonId, generation, "exec-1");
@@ -1750,7 +1800,11 @@ describe("dispatcher", () => {
     expect(createsBefore).toBe(1);
 
     await putPartial(ctx, "partials/shared.md", "continuation v2 ${{ event.number }}", 1);
-    seedRun(ctx, project, { runId: "run-2", steps: [{ stepId: "fix", executionId: "exec-2" }], waitingForDaemonId: daemonId });
+    seedRun(ctx, project, {
+      runId: "run-2",
+      steps: [{ stepId: "fix", executionId: "exec-2" }],
+      waitingForDaemonId: daemonId,
+    });
     expect(await dispatcher.tryDispatch(ctx, "run-2")).toBe("dispatched");
     // No fresh agent: the conversation is reused and steered with the new
     // live partial content.
@@ -1759,9 +1813,7 @@ describe("dispatcher", () => {
     const texts = promptTexts(ctx, daemonId);
     expect(texts[texts.length - 1]).toContain("continuation v2 7");
     expect(texts[texts.length - 1]).not.toContain("continuation v1");
-    expect(
-      ctx.fakes.logs.filter((l) => l.event === "dispatcher.continuation_reset"),
-    ).toEqual([]);
+    expect(ctx.fakes.logs.filter((l) => l.event === "dispatcher.continuation_reset")).toEqual([]);
     const sessions = ctx.sql.all<{ id: string }>("SELECT id FROM agent_sessions");
     expect(sessions).toHaveLength(1);
   });

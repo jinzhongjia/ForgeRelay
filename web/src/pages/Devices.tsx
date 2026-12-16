@@ -47,7 +47,6 @@ import {
   trackResourceUpdated,
   usePageTitle,
 } from "./format";
-import { CopyButton } from "../ui/CopyButton";
 
 /* ------------------------------------------------------------------ */
 /* Pairing dialog: the one-time key lives only in this dialog's local  */
@@ -163,7 +162,8 @@ export function PairingDialog(props: { open: boolean; onClose: () => void }) {
         {(created) => (
           <div class="stack">
             <p>
-              配对码（仅显示一次，有效期至 {formatDateTime(created().expiresAt)}）。请在设备上运行以下命令完成配对：
+              配对码（仅显示一次，有效期至 {formatDateTime(created().expiresAt)}
+              ）。请在设备上运行以下命令完成配对：
             </p>
             <CodeBlock code={created().command} title="配对命令" wrap />
             <div class="stack">
@@ -272,9 +272,7 @@ export function RenameDialog(props: {
         id="rename-slug"
         help="小写字母、数字与连字符，长度 1–72；保存后设备原 slug 立即失效。"
         error={
-          slug() !== "" && !valid()
-            ? "slug 格式无效（小写字母/数字/连字符，长度 1-72）"
-            : undefined
+          slug() !== "" && !valid() ? "slug 格式无效（小写字母/数字/连字符，长度 1-72）" : undefined
         }
       >
         <Input
@@ -433,10 +431,7 @@ function DeviceRow(props: {
       <td>
         <span class="cell-stack">
           <span class="inline-flex">
-            <span
-              class={`dot ${device().connected ? "dot-on" : "dot-off"}`}
-              aria-hidden="true"
-            />
+            <span class={`dot ${device().connected ? "dot-on" : "dot-off"}`} aria-hidden="true" />
             <strong>{device().slug}</strong>
           </span>
           <span class="cell-sub">{device().name}</span>
@@ -458,6 +453,7 @@ function DeviceRow(props: {
       </td>
       <td>
         <span class="inline-flex">
+          {/* biome-ignore lint/a11y/useSemanticElements: inline stepper inside a table cell, not a form fieldset */}
           <span class="stepper" role="group" aria-label={`设备 ${device().slug} 的最大并发`}>
             <button
               type="button"
@@ -491,7 +487,12 @@ function DeviceRow(props: {
               +
             </button>
           </span>
-          <Button variant="secondary" size="sm" loading={maxPending()} onClick={() => void saveMax()}>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={maxPending()}
+            onClick={() => void saveMax()}
+          >
             保存
           </Button>
         </span>
@@ -596,7 +597,7 @@ export function DevicesPage() {
 
   const queuePanel = (): JSX.Element => {
     const deviceId = queueDeviceId();
-    if (deviceId === null) return <></>;
+    if (deviceId === null) return null;
     return (
       <Show
         when={validQueue()}
@@ -614,7 +615,9 @@ export function DevicesPage() {
       >
         {(queue) => (
           <div class="stack">
-            <strong>设备 {queue().slug} 的排队任务（{queue().queuedRuns.length}）</strong>
+            <strong>
+              设备 {queue().slug} 的排队任务（{queue().queuedRuns.length}）
+            </strong>
             <Show
               when={queue().queuedRuns.length > 0}
               fallback={<p class="muted">该设备当前没有排队任务。</p>}
@@ -685,7 +688,10 @@ export function DevicesPage() {
           />
         </Match>
         <Match when={devicesRes.error !== undefined}>
-          <ErrorState message={errorMessage(devicesRes.error, "设备列表加载失败")} onRetry={() => void refetch()} />
+          <ErrorState
+            message={errorMessage(devicesRes.error, "设备列表加载失败")}
+            onRetry={() => void refetch()}
+          />
         </Match>
         <Match when={devices() !== undefined}>
           <Table

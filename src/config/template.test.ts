@@ -4,16 +4,12 @@ import { extractVariables, renderTemplate, validateTemplate } from "./template";
 describe("extractVariables", () => {
   it("extracts names in order of first appearance, deduplicated", () => {
     expect(
-      extractVariables(
-        "Fix ${{event.number}} on ${{ inputs.device }} again ${{ event.number }}",
-      ),
+      extractVariables("Fix ${{event.number}} on ${{ inputs.device }} again ${{ event.number }}"),
     ).toEqual(["event.number", "inputs.device"]);
   });
 
   it("tolerates whitespace inside the braces", () => {
-    expect(extractVariables("${{   routing.environment   }}")).toEqual([
-      "routing.environment",
-    ]);
+    expect(extractVariables("${{   routing.environment   }}")).toEqual(["routing.environment"]);
     expect(extractVariables("${{inputs.device}}")).toEqual(["inputs.device"]);
   });
 
@@ -67,9 +63,7 @@ describe("validateTemplate", () => {
     expect(validateTemplate("oops ${{ event.number", [])[0]!.message).toContain(
       "unterminated template expression",
     );
-    expect(validateTemplate("oops ${{  }}", [])[0]!.message).toContain(
-      "empty template expression",
-    );
+    expect(validateTemplate("oops ${{  }}", [])[0]!.message).toContain("empty template expression");
   });
 
   it("collects one issue per bad variable", () => {
@@ -89,18 +83,14 @@ describe("renderTemplate", () => {
   });
 
   it("renders nested objects when no flat key matches", () => {
-    expect(
-      renderTemplate("${{ event.title }}", { event: { title: "Boom" } }),
-    ).toBe("Boom");
+    expect(renderTemplate("${{ event.title }}", { event: { title: "Boom" } })).toBe("Boom");
   });
 
   it("renders empty string for missing, unknown, null and object values", () => {
     expect(renderTemplate("[${{ event.number }}]", {})).toBe("[]");
     expect(renderTemplate("[${{ nope.nope }}]", { nope: { nope: 1 } })).toBe("[1]");
     expect(renderTemplate("[${{ event.number }}]", { "event.number": null })).toBe("[]");
-    expect(renderTemplate("[${{ event.number }}]", { "event.number": { x: 1 } })).toBe(
-      "[]",
-    );
+    expect(renderTemplate("[${{ event.number }}]", { "event.number": { x: 1 } })).toBe("[]");
   });
 
   it("stringifies numbers and booleans", () => {

@@ -190,7 +190,11 @@ export function SetupPage(props: { client?: ApiClient }) {
                   label="密码"
                   id="setup-password"
                   required
-                  help={password() === "" ? "12–256 个字符，不要与用户名相同。" : passwordHint(password())}
+                  help={
+                    password() === ""
+                      ? "12–256 个字符，不要与用户名相同。"
+                      : passwordHint(password())
+                  }
                 >
                   <Input
                     id="setup-password"
@@ -245,7 +249,12 @@ export function SetupPage(props: { client?: ApiClient }) {
                   void submitCode();
                 }}
               >
-                <Field label="验证器验证码" id="setup-totp-code" required help="输入验证器 App 显示的 6 位验证码确认绑定。">
+                <Field
+                  label="验证器验证码"
+                  id="setup-totp-code"
+                  required
+                  help="输入验证器 App 显示的 6 位验证码确认绑定。"
+                >
                   <Input
                     id="setup-totp-code"
                     name="code"

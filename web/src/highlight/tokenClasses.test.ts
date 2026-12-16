@@ -69,7 +69,9 @@ describe("colorClassFor / tokenClassName", () => {
       expect(cls).not.toMatch(/style/i);
       expect(cls).not.toContain(":");
       expect(cls).not.toContain(";");
-      expect(cls.split(" ")).toContain(`shk-c-${normalizeColorHex(cls.includes("shk-c-") ? cls.split(" ")[0]!.slice(6) : "")}`);
+      expect(cls.split(" ")).toContain(
+        `shk-c-${normalizeColorHex(cls.includes("shk-c-") ? cls.split(" ")[0]!.slice(6) : "")}`,
+      );
     }
   });
 });

@@ -225,9 +225,7 @@ export class HubDO extends DurableObject<Env> {
   }
 
   private hubUnavailableError(): Error {
-    return this.migrateError instanceof Error
-      ? this.migrateError
-      : new Error("hub_unavailable");
+    return this.migrateError instanceof Error ? this.migrateError : new Error("hub_unavailable");
   }
 
   // -- RPC entry points (called from the Worker via stub) ---------------------
@@ -474,8 +472,7 @@ export class HubDO extends DurableObject<Env> {
     return new Response(null, {
       status: 101,
       webSocket: client,
-      headers:
-        sessionProtocol === "session-v1" ? { "x-paseo-session-protocol": "1" } : undefined,
+      headers: sessionProtocol === "session-v1" ? { "x-paseo-session-protocol": "1" } : undefined,
     });
   }
 
@@ -621,10 +618,7 @@ export class HubDO extends DurableObject<Env> {
       },
       generateConfig: (input) =>
         generateConfigWithWorkersAi({
-          ai:
-            env.AI !== undefined && env.AI !== null
-              ? (env.AI as unknown as WorkersAiLike)
-              : null,
+          ai: env.AI !== undefined && env.AI !== null ? (env.AI as unknown as WorkersAiLike) : null,
           primaryModel: env.CONFIG_AI_MODEL,
           fallbackModel: env.AI_MODEL,
           partials: getPartialContentMap(hub.sql),

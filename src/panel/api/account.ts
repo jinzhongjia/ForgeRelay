@@ -38,7 +38,14 @@ import {
   rateLimitedError,
   verifyAccountTotp,
 } from "./auth";
-import { ApiError, authJsonResponse, jsonResponse, notFound, parseWith, type PanelApiContext } from "./http";
+import {
+  ApiError,
+  authJsonResponse,
+  jsonResponse,
+  notFound,
+  parseWith,
+  type PanelApiContext,
+} from "./http";
 import type {
   ApiKeyItem,
   ApiKeysResponse,
@@ -105,8 +112,7 @@ export function handleRevokeSession(
   }
   revokeSession(ac.ctx.sql, sessionIdHash, ac.ctx.now());
   audit(ac.ctx, username, "auth.session.revoke", sessionIdHash, { ip: clientIp(ac.request) });
-  const isCurrent =
-    ac.principal.kind === "session" && ac.principal.sessionIdHash === sessionIdHash;
+  const isCurrent = ac.principal.kind === "session" && ac.principal.sessionIdHash === sessionIdHash;
   const body: RevokeSessionResponse = { ok: true };
   return authJsonResponse(
     body,
@@ -135,7 +141,10 @@ const changePasswordSchema = z.strictObject({
   code: z.string().min(1).max(64),
 });
 
-export async function handleChangePassword(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
+export async function handleChangePassword(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
   const { accountId, username } = requireSessionAccount(ac);
   const input = parseWith(changePasswordSchema, rawBody);
   const ip = clientIp(ac.request);
@@ -191,7 +200,12 @@ export async function handleRegenerateRecoveryCodes(
   const input = parseWith(regenerateSchema, rawBody);
   const account = requireAccount(ac, accountId);
   if (!(await verifyAccountTotp(ac, account, input.code))) {
-    failAccountAuth(ac, requireAccount(ac, accountId), clientIp(ac.request), "auth.recovery.regenerate_failure");
+    failAccountAuth(
+      ac,
+      requireAccount(ac, accountId),
+      clientIp(ac.request),
+      "auth.recovery.regenerate_failure",
+    );
     throw invalidCredentials();
   }
   const codes = generateRecoveryCodes((n) => ac.ctx.randomBytes(n));
@@ -252,7 +266,13 @@ const totpResetConfirmSchema = z.strictObject({
 
 /** Same per-IP budget as the login MFA step (shared bucket, see above). */
 function checkTotpResetRateLimit(ac: PanelApiContext): void {
-  const rate = checkRateLimit(ac.ctx.sql, `mfa:ip:${clientIp(ac.request)}`, 10, 60_000, ac.ctx.now());
+  const rate = checkRateLimit(
+    ac.ctx.sql,
+    `mfa:ip:${clientIp(ac.request)}`,
+    10,
+    60_000,
+    ac.ctx.now(),
+  );
   if (rate.limited) throw rateLimitedError(rate.retryAfterSeconds);
 }
 
@@ -350,9 +370,7 @@ export async function handleTotpResetConfirm(
   }
   let matched: number | null;
   try {
-    const secretBytes = base32Decode(
-      await decryptToken(pepperOf(ac), pending.secret_ciphertext),
-    );
+    const secretBytes = base32Decode(await decryptToken(pepperOf(ac), pending.secret_ciphertext));
     // ±1 window against the PENDING secret; replay protection comes
     // from setting totp_last_counter = matched on swap (below) plus
     // deleting the pending row, so this code can never be used again.
@@ -435,7 +453,12 @@ export async function handleCreateApiKey(ac: PanelApiContext, rawBody: unknown):
   const input = parseWith(createApiKeySchema, rawBody);
   const account = requireAccount(ac, accountId);
   if (!(await verifyAccountTotp(ac, account, input.code))) {
-    failAccountAuth(ac, requireAccount(ac, accountId), clientIp(ac.request), "auth.apikey.create_failure");
+    failAccountAuth(
+      ac,
+      requireAccount(ac, accountId),
+      clientIp(ac.request),
+      "auth.apikey.create_failure",
+    );
     throw invalidCredentials();
   }
   // Explicitly debug:read ONLY (spec §1): config:read/config:write keys

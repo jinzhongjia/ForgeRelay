@@ -13,8 +13,20 @@ import type { NormalizedGitHubEvent } from "../github/events";
 import { getActiveConfig, getProjectByRepo } from "../config/store";
 import type { CompiledTrigger } from "../config/compile";
 import { executionIdFor } from "./ids";
-import { routeRun, isFallbackDefault, existingDecisionForRun, type RoutingDecision } from "./routing";
-import { HUB_REPLY_MARKER, acknowledge, reactToRunOutcome, rejectionNotice, routingNotice, supersededNotice } from "./replies";
+import {
+  routeRun,
+  isFallbackDefault,
+  existingDecisionForRun,
+  type RoutingDecision,
+} from "./routing";
+import {
+  HUB_REPLY_MARKER,
+  acknowledge,
+  reactToRunOutcome,
+  rejectionNotice,
+  routingNotice,
+  supersededNotice,
+} from "./replies";
 import { WEBHOOK_RECEIVED_EVENT } from "../config/compile";
 import { processWebhookReceipt } from "../webhooks/process";
 
@@ -88,20 +100,14 @@ function nestedRecord(value: unknown, key: string): Record<string, unknown> | un
   return isRecord(child) ? child : undefined;
 }
 
-function headShaFor(
-  payload: unknown,
-  classified: GitHubClassifiedEvent,
-): string | null {
+function headShaFor(payload: unknown, classified: GitHubClassifiedEvent): string | null {
   if (classified.pullRequest?.headSha) return classified.pullRequest.headSha;
   const head = nestedRecord(nestedRecord(payload, "pull_request"), "head");
   const sha = head?.["sha"];
   return typeof sha === "string" && sha.length > 0 ? sha : null;
 }
 
-function prNumberFor(
-  payload: unknown,
-  classified: GitHubClassifiedEvent,
-): number | null {
+function prNumberFor(payload: unknown, classified: GitHubClassifiedEvent): number | null {
   if (classified.item?.number !== null && classified.item?.number !== undefined) {
     return classified.item.number;
   }
@@ -186,10 +192,7 @@ function daemonIdForSlug(ctx: HubContext, slug: string): string | null {
 function handleProcessingError(ctx: HubContext, receiptId: string, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   try {
-    const receipt = ctx.sql.one<{ id: string }>(
-      "SELECT id FROM receipts WHERE id = ?",
-      receiptId,
-    );
+    const receipt = ctx.sql.one<{ id: string }>("SELECT id FROM receipts WHERE id = ?", receiptId);
     if (receipt === undefined) {
       ctx.log("warn", "process_receipt_missing", { receiptId, error: message });
       return;
@@ -233,10 +236,7 @@ function handleProcessingError(ctx: HubContext, receiptId: string, error: unknow
  * nor re-calls the AI. Returns false when the receipt does not exist.
  */
 export function replayReceipt(ctx: HubContext, receiptId: string): boolean {
-  const receipt = ctx.sql.one<{ id: string }>(
-    "SELECT id FROM receipts WHERE id = ?",
-    receiptId,
-  );
+  const receipt = ctx.sql.one<{ id: string }>("SELECT id FROM receipts WHERE id = ?", receiptId);
   if (receipt === undefined) {
     ctx.log("warn", "replay_receipt_missing", { receiptId });
     return false;
@@ -291,12 +291,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       return;
     }
 
-    const event = normalizeGitHubEvent(
-      receipt.event_name,
-      receipt.delivery_id,
-      payload,
-      ctx.now,
-    );
+    const event = normalizeGitHubEvent(receipt.event_name, receipt.delivery_id, payload, ctx.now);
     if (event === undefined) {
       dropReceipt(ctx, receiptId, "invalid_event");
       return;

@@ -133,10 +133,7 @@ export function SystemPage() {
             {(data) => (
               <>
                 <Card title="安全检查清单">
-                  <Table
-                    caption="安全检查清单"
-                    columns={[{ label: "检查项" }, { label: "结果" }]}
-                  >
+                  <Table caption="安全检查清单" columns={[{ label: "检查项" }, { label: "结果" }]}>
                     <For each={data().checklist}>
                       {(item) => (
                         <tr>
@@ -259,7 +256,11 @@ export function SystemPage() {
                     <td>
                       <details class="raw-json">
                         <summary>查看详情</summary>
-                        <CodeBlock code={stringifyUnknown(row.detail)} title="审计详情" lang="json" />
+                        <CodeBlock
+                          code={stringifyUnknown(row.detail)}
+                          title="审计详情"
+                          lang="json"
+                        />
                       </details>
                     </td>
                   </tr>

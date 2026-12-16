@@ -75,10 +75,16 @@ describe("daemon sessions", () => {
 
     // A sent RPC on generation 1…
     ctx.fakes.sockets.setConnected(daemonId, 1);
-    const requestId = sendRpc(ctx, daemonId, "create_agent", {
-      type: "create_agent_request",
-      idempotencyKey: "exec-1",
-    }, "exec-1");
+    const requestId = sendRpc(
+      ctx,
+      daemonId,
+      "create_agent",
+      {
+        type: "create_agent_request",
+        idempotencyKey: "exec-1",
+      },
+      "exec-1",
+    );
     expect(requestId).not.toBeNull();
     const before = ctx.sql.one<{ status: string }>(
       "SELECT status FROM pending_rpcs WHERE request_id = ?",

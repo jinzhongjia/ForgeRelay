@@ -1,7 +1,4 @@
-import type {
-  DeviceProviderEntry,
-  DeviceProviderModel,
-} from "../../../src/panel/api/types";
+import type { DeviceProviderEntry, DeviceProviderModel } from "../../../src/panel/api/types";
 
 // Pure helpers for the config form's provider/model/mode/thinking pickers,
 // ported from upstream `.reference/hub/src/triggers/provider-catalog.ts`
@@ -21,7 +18,9 @@ export function findModel(
   model: string,
 ): DeviceProviderModel | undefined {
   if (entry === undefined || model === "") return undefined;
-  return entry.models.find((candidate) => candidate.id === model || candidate.aliases.includes(model));
+  return entry.models.find(
+    (candidate) => candidate.id === model || candidate.aliases.includes(model),
+  );
 }
 
 /** The models a reader can pick from one provider: none while it is not ready or is switched off. */
@@ -31,9 +30,14 @@ export function selectableModels(entry: DeviceProviderEntry | undefined): Device
 }
 
 /** Providers worth offering: ready, enabled, and with at least one selectable model or mode. */
-export function selectableProviders(entries: readonly DeviceProviderEntry[]): DeviceProviderEntry[] {
+export function selectableProviders(
+  entries: readonly DeviceProviderEntry[],
+): DeviceProviderEntry[] {
   return entries.filter(
-    (entry) => entry.status === "ready" && entry.enabled && (selectableModels(entry).length > 0 || entry.modes.length > 0),
+    (entry) =>
+      entry.status === "ready" &&
+      entry.enabled &&
+      (selectableModels(entry).length > 0 || entry.modes.length > 0),
   );
 }
 
@@ -52,7 +56,9 @@ export function providerCatalogFailure(
   else if (entries.some((entry) => selectableModels(entry).length > 0)) failed = [];
   else failed = entries.filter((entry) => entry.status === "error");
   if (failed.length === 0) return undefined;
-  return failed.map((entry) => `${entry.label ?? entry.provider}: ${entry.error ?? "unavailable"}`).join(" ");
+  return failed
+    .map((entry) => `${entry.label ?? entry.provider}: ${entry.error ?? "unavailable"}`)
+    .join(" ");
 }
 
 export interface AgentSelection {
@@ -87,7 +93,9 @@ export function changeAgentSelection(
   const sameModel = sameProvider && previousModel !== undefined && previousModel.id === model?.id;
   const thinkingOptions = model?.thinkingOptions ?? [];
   const thinking =
-    (sameModel ? thinkingOptions.find((candidate) => candidate.id === previous.thinkingOptionId) : undefined) ??
+    (sameModel
+      ? thinkingOptions.find((candidate) => candidate.id === previous.thinkingOptionId)
+      : undefined) ??
     thinkingOptions.find((candidate) => candidate.id === model?.defaultThinkingOptionId) ??
     thinkingOptions.find((candidate) => candidate.isDefault) ??
     thinkingOptions[0];

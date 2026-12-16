@@ -5,8 +5,7 @@ import { HighlightedCode } from "./HighlightedCode";
 import { resetHighlighterCacheForTest } from "../highlight/highlighter";
 
 const ATTACK_YAML =
-  'safe: "<script>alert(1)</script>"\n' +
-  'breakout: "</textarea><img src=x onerror=alert(1)>"\n';
+  'safe: "<script>alert(1)</script>"\n' + 'breakout: "</textarea><img src=x onerror=alert(1)>"\n';
 
 afterEach(() => {
   cleanup();

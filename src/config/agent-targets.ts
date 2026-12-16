@@ -30,7 +30,10 @@ export interface AgentValidationTarget {
  * referenced input (`${{ inputs.X }}`). Same resolution as compile.ts uses
  * for the checkout-pr guard.
  */
-export function stepEnvironmentCandidates(trigger: CompiledTrigger, environmentRef: string): string[] {
+export function stepEnvironmentCandidates(
+  trigger: CompiledTrigger,
+  environmentRef: string,
+): string[] {
   if (ROUTING_ENVIRONMENT_REF.test(environmentRef)) {
     return trigger.routing === undefined ? [] : [...trigger.routing.candidates];
   }
@@ -43,7 +46,9 @@ export function stepEnvironmentCandidates(trigger: CompiledTrigger, environmentR
 }
 
 export function agentValidationTargets(config: CompiledConfig): AgentValidationTarget[] {
-  const environmentIndex = new Map(config.environments.map((environment, index) => [environment.name, index]));
+  const environmentIndex = new Map(
+    config.environments.map((environment, index) => [environment.name, index]),
+  );
   const targets: AgentValidationTarget[] = [];
   config.triggers.forEach((trigger, triggerIndex) => {
     trigger.steps.forEach((step, stepIndex) => {
@@ -101,7 +106,7 @@ const DAEMON_FIELD_TO_AGENT_FIELD: Readonly<Record<string, string>> = {
 export function mapDaemonIssuePath(path: readonly (string | number)[]): (string | number)[] {
   const [first, ...rest] = path;
   if (typeof first !== "string") return [];
-  const field = Object.prototype.hasOwnProperty.call(DAEMON_FIELD_TO_AGENT_FIELD, first)
+  const field = Object.hasOwn(DAEMON_FIELD_TO_AGENT_FIELD, first)
     ? DAEMON_FIELD_TO_AGENT_FIELD[first]
     : undefined;
   if (field === undefined) return [];

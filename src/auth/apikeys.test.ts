@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext } from "../../test/helpers";
-import {
-  API_KEY_SCOPES,
-  createApiKey,
-  isApiKeyScope,
-  parseScopes,
-} from "./apikeys";
+import { API_KEY_SCOPES, createApiKey, isApiKeyScope, parseScopes } from "./apikeys";
 
 // Scope handling (spec §1): the scope enum gains the config scopes, but
 // the default/account-page mint stays debug:read only — config scopes

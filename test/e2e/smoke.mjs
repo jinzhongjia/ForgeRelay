@@ -42,7 +42,15 @@
 
 import { spawn } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,7 +117,9 @@ function runCommand(command, args, options = {}) {
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
     });
-    child.once("error", (error) => resolve({ code: -1, stdout, stderr: `${stderr}\n${error.message}` }));
+    child.once("error", (error) =>
+      resolve({ code: -1, stdout, stderr: `${stderr}\n${error.message}` }),
+    );
     child.once("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
   });
 }
@@ -172,7 +182,9 @@ async function main() {
           ``,
         ].join("\n"),
       );
-      wrangler = startWrangler(wranglerPort, persistDir, logs, { vars: { SETUP_TOKEN: setupToken } });
+      wrangler = startWrangler(wranglerPort, persistDir, logs, {
+        vars: { SETUP_TOKEN: setupToken },
+      });
       await waitForHealth(base, wrangler, logs);
     });
 
@@ -194,61 +206,109 @@ async function main() {
     // spec letters): prove anonymous access is refused, run the real
     // setup flow, then the wrong-password / rate-limit and setup-closed
     // gates — all before any panel interaction below.
-    await step("(m) unauthenticated GET /panel/api/overview is 401 JSON (never a redirect)", async () => {
-      const res = await panelGetJson(base, "/panel/api/overview");
-      const text = await res.text();
-      assert(res.status === 401, `expected 401 for anonymous overview, got ${res.status}: ${text.slice(0, 300)}`);
-      assert((res.headers.get("content-type") ?? "").includes("application/json"), "401 must be JSON");
-      assert(res.headers.get("location") === null, "API auth failures must never redirect");
-      const body = JSON.parse(text);
-      assert(body.error?.code === "unauthorized", `expected unauthorized code, got: ${text.slice(0, 300)}`);
-    });
-
-    await step("(setup) first-time setup via SETUP_TOKEN + TOTP establishes the session cookie", async () => {
-      const setup = await setupFirstAccount(base, { setupToken, password: setupPassword });
-      sessionCookie = setup.sessionCookie;
-      nextTotpCode = setup.nextTotpCode;
-      assert(setup.recoveryCodes.length === 10, `expected 10 recovery codes, got ${setup.recoveryCodes.length}`);
-      // Local http PUBLIC_URL: cookie name carries no __Host- prefix.
-      assert(sessionCookie.startsWith("forge_session="), `unexpected session cookie shape: ${sessionCookie.slice(0, 40)}…`);
-    });
-
-    await step("(n) login wrong password -> generic error; 6th rapid attempt from same IP -> 429", async () => {
-      const headers = { "cf-connecting-ip": "203.0.113.42" };
-      for (let attempt = 1; attempt <= 6; attempt += 1) {
-        const res = await panelPostJson(
-          base,
-          "/panel/api/auth/login",
-          { username: "jinzhongjia", password: "wrong-password-e2e-42" },
-          { headers },
-        );
+    await step(
+      "(m) unauthenticated GET /panel/api/overview is 401 JSON (never a redirect)",
+      async () => {
+        const res = await panelGetJson(base, "/panel/api/overview");
         const text = await res.text();
-        if (attempt === 1) {
-          assert(res.status === 401, `attempt 1: expected 401, got ${res.status}: ${text.slice(0, 300)}`);
-          const body = JSON.parse(text);
-          assert(body.error?.code === "invalid_credentials", `attempt 1: unexpected code: ${text.slice(0, 300)}`);
-          assert(
-            body.error?.message === "用户名、密码或验证码错误",
-            `attempt 1: expected the generic credential error, got: ${text.slice(0, 300)}`,
-          );
-        } else if (attempt < 6) {
-          assert(res.status === 401, `attempt ${attempt}: expected 401, got ${res.status}: ${text.slice(0, 300)}`);
-        } else {
-          assert(res.status === 429, `attempt 6: expected 429 (login 5/min/IP), got ${res.status}: ${text.slice(0, 300)}`);
-          assert(JSON.parse(text).error?.code === "rate_limited", `attempt 6: expected rate_limited: ${text.slice(0, 300)}`);
-        }
-      }
-    });
+        assert(
+          res.status === 401,
+          `expected 401 for anonymous overview, got ${res.status}: ${text.slice(0, 300)}`,
+        );
+        assert(
+          (res.headers.get("content-type") ?? "").includes("application/json"),
+          "401 must be JSON",
+        );
+        assert(res.headers.get("location") === null, "API auth failures must never redirect");
+        const body = JSON.parse(text);
+        assert(
+          body.error?.code === "unauthorized",
+          `expected unauthorized code, got: ${text.slice(0, 300)}`,
+        );
+      },
+    );
 
-    await step("(o) setup/start after account exists returns 404 even with the correct token", async () => {
-      const res = await panelPostJson(base, "/panel/api/auth/setup/start", {
-        setupToken,
-        password: setupPassword,
-      });
-      const text = await res.text();
-      assert(res.status === 404, `expected 404 after setup, got ${res.status}: ${text.slice(0, 300)}`);
-      assert(JSON.parse(text).error?.code === "not_found", `expected not_found: ${text.slice(0, 300)}`);
-    });
+    await step(
+      "(setup) first-time setup via SETUP_TOKEN + TOTP establishes the session cookie",
+      async () => {
+        const setup = await setupFirstAccount(base, { setupToken, password: setupPassword });
+        sessionCookie = setup.sessionCookie;
+        nextTotpCode = setup.nextTotpCode;
+        assert(
+          setup.recoveryCodes.length === 10,
+          `expected 10 recovery codes, got ${setup.recoveryCodes.length}`,
+        );
+        // Local http PUBLIC_URL: cookie name carries no __Host- prefix.
+        assert(
+          sessionCookie.startsWith("forge_session="),
+          `unexpected session cookie shape: ${sessionCookie.slice(0, 40)}…`,
+        );
+      },
+    );
+
+    await step(
+      "(n) login wrong password -> generic error; 6th rapid attempt from same IP -> 429",
+      async () => {
+        const headers = { "cf-connecting-ip": "203.0.113.42" };
+        for (let attempt = 1; attempt <= 6; attempt += 1) {
+          const res = await panelPostJson(
+            base,
+            "/panel/api/auth/login",
+            { username: "jinzhongjia", password: "wrong-password-e2e-42" },
+            { headers },
+          );
+          const text = await res.text();
+          if (attempt === 1) {
+            assert(
+              res.status === 401,
+              `attempt 1: expected 401, got ${res.status}: ${text.slice(0, 300)}`,
+            );
+            const body = JSON.parse(text);
+            assert(
+              body.error?.code === "invalid_credentials",
+              `attempt 1: unexpected code: ${text.slice(0, 300)}`,
+            );
+            assert(
+              body.error?.message === "用户名、密码或验证码错误",
+              `attempt 1: expected the generic credential error, got: ${text.slice(0, 300)}`,
+            );
+          } else if (attempt < 6) {
+            assert(
+              res.status === 401,
+              `attempt ${attempt}: expected 401, got ${res.status}: ${text.slice(0, 300)}`,
+            );
+          } else {
+            assert(
+              res.status === 429,
+              `attempt 6: expected 429 (login 5/min/IP), got ${res.status}: ${text.slice(0, 300)}`,
+            );
+            assert(
+              JSON.parse(text).error?.code === "rate_limited",
+              `attempt 6: expected rate_limited: ${text.slice(0, 300)}`,
+            );
+          }
+        }
+      },
+    );
+
+    await step(
+      "(o) setup/start after account exists returns 404 even with the correct token",
+      async () => {
+        const res = await panelPostJson(base, "/panel/api/auth/setup/start", {
+          setupToken,
+          password: setupPassword,
+        });
+        const text = await res.text();
+        assert(
+          res.status === 404,
+          `expected 404 after setup, got ${res.status}: ${text.slice(0, 300)}`,
+        );
+        assert(
+          JSON.parse(text).error?.code === "not_found",
+          `expected not_found: ${text.slice(0, 300)}`,
+        );
+      },
+    );
 
     // (a) ------------------------------------------------------------
     const yaml = [
@@ -293,7 +353,10 @@ async function main() {
       assert(res.ok, `expected 200 after config save, got ${res.status}: ${text.slice(0, 400)}`);
       const saved = JSON.parse(text);
       assert(saved.ok === true, `unexpected save response: ${text.slice(0, 300)}`);
-      assert(typeof saved.projectId === "string" && saved.projectId !== "", `no projectId in save response: ${text.slice(0, 300)}`);
+      assert(
+        typeof saved.projectId === "string" && saved.projectId !== "",
+        `no projectId in save response: ${text.slice(0, 300)}`,
+      );
       assert(saved.version === 1, `expected version 1, got ${text.slice(0, 300)}`);
     });
 
@@ -307,7 +370,12 @@ async function main() {
       // Panel-approved permissions (F10): execute=true approves hub.execute
       // for this pairing code; enrollment grants the intersection with the
       // daemon's requested permissions.
-      const res = await panelPostJson(base, "/panel/api/devices/pairing-keys", { execute: true }, { cookie: sessionCookie });
+      const res = await panelPostJson(
+        base,
+        "/panel/api/devices/pairing-keys",
+        { execute: true },
+        { cookie: sessionCookie },
+      );
       const text = await res.text();
       assert(res.ok, `pairing-key POST failed: ${res.status} ${text.slice(0, 300)}`);
       const pairing = JSON.parse(text);
@@ -376,10 +444,7 @@ async function main() {
         }),
       });
       const enrollBody = await enrollRes.text();
-      assert(
-        enrollRes.ok,
-        `enroll failed: ${enrollRes.status} ${enrollBody.slice(0, 300)}`,
-      );
+      assert(enrollRes.ok, `enroll failed: ${enrollRes.status} ${enrollBody.slice(0, 300)}`);
       const parsed = JSON.parse(enrollBody);
       enrolledSlug = parsed.slug;
       enrolledPermissions = parsed.permissions ?? [];
@@ -450,8 +515,7 @@ async function main() {
             // F5: keep the execution id + completion token for the MCP
             // finish_execution call at the end of the run.
             daemon.executionId = message.idempotencyKey;
-            daemon.completionAuth =
-              message.config?.mcpServers?.hub?.headers?.Authorization ?? null;
+            daemon.completionAuth = message.config?.mcpServers?.hub?.headers?.Authorization ?? null;
             ws.send(
               JSON.stringify({
                 type: "session",
@@ -521,15 +585,19 @@ async function main() {
         };
       });
       // Give the hub a moment to record server_info (connected + features).
-      await waitFor(async () => {
-        const res = await panelGetJson(base, "/panel/api/devices", { cookie: sessionCookie });
-        if (!res.ok) return false;
-        const body = await res.json().catch(() => null);
-        return (
-          Array.isArray(body?.devices) &&
-          body.devices.some((d) => d.slug === "box" && d.connected === true)
-        );
-      }, 10_000, "daemon to appear connected on GET /panel/api/devices");
+      await waitFor(
+        async () => {
+          const res = await panelGetJson(base, "/panel/api/devices", { cookie: sessionCookie });
+          if (!res.ok) return false;
+          const body = await res.json().catch(() => null);
+          return (
+            Array.isArray(body?.devices) &&
+            body.devices.some((d) => d.slug === "box" && d.connected === true)
+          );
+        },
+        10_000,
+        "daemon to appear connected on GET /panel/api/devices",
+      );
       await sleep(300);
     });
 
@@ -577,75 +645,81 @@ async function main() {
     });
 
     // (e) ------------------------------------------------------------
-    await step("(e) create_agent answered, watch sequence, prompt delivered, agent finishes via MCP finish_execution", async () => {
-      await waitFor(
-        () => daemon.createAgentRequests.length >= 1,
-        15_000,
-        "create_agent_request frame",
-      );
-      await waitFor(
-        () => daemon.promptRequests.length >= 1,
-        15_000,
-        "send_agent_message_request frame (after the F4 watch sequence)",
-      );
-      assert(
-        daemon.workspaceTitleFrames.length >= 1 &&
-          daemon.workspaceTitleFrames[0].workspaceId === WORKSPACE_ID,
-        "expected a workspace.title.set.request for the created workspace (F18)",
-      );
-      assert(
-        typeof daemon.completionAuth === "string" && daemon.completionAuth.startsWith("Bearer "),
-        "create_agent_request did not carry the hub MCP completion token",
-      );
-      assert(
-        typeof daemon.executionId === "string" && daemon.executionId !== "",
-        "create_agent_request did not carry an execution idempotencyKey",
-      );
-      const sendUpdate = (status) =>
-        ws.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "agent_update",
-              payload: {
-                kind: "upsert",
-                agent: { id: AGENT_ID, workspaceId: WORKSPACE_ID, status },
-              },
-            },
-          }),
+    await step(
+      "(e) create_agent answered, watch sequence, prompt delivered, agent finishes via MCP finish_execution",
+      async () => {
+        await waitFor(
+          () => daemon.createAgentRequests.length >= 1,
+          15_000,
+          "create_agent_request frame",
         );
-      sendUpdate("running");
-      await sleep(300);
-      // F5: idle no longer finishes an execution. The fake agent calls
-      // the MCP finish_execution tool with the completion token taken
-      // from the create_agent_request mcpServers header.
-      const mcpRes = await fetch(
-        `${base}/agent-executions/${encodeURIComponent(daemon.executionId)}/mcp`,
-        {
-          method: "POST",
-          headers: {
-            authorization: daemon.completionAuth,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: {
-              name: "finish_execution",
-              arguments: { status: "succeeded", summary: "Fixed it in smoke test" },
+        await waitFor(
+          () => daemon.promptRequests.length >= 1,
+          15_000,
+          "send_agent_message_request frame (after the F4 watch sequence)",
+        );
+        assert(
+          daemon.workspaceTitleFrames.length >= 1 &&
+            daemon.workspaceTitleFrames[0].workspaceId === WORKSPACE_ID,
+          "expected a workspace.title.set.request for the created workspace (F18)",
+        );
+        assert(
+          typeof daemon.completionAuth === "string" && daemon.completionAuth.startsWith("Bearer "),
+          "create_agent_request did not carry the hub MCP completion token",
+        );
+        assert(
+          typeof daemon.executionId === "string" && daemon.executionId !== "",
+          "create_agent_request did not carry an execution idempotencyKey",
+        );
+        const sendUpdate = (status) =>
+          ws.send(
+            JSON.stringify({
+              type: "session",
+              message: {
+                type: "agent_update",
+                payload: {
+                  kind: "upsert",
+                  agent: { id: AGENT_ID, workspaceId: WORKSPACE_ID, status },
+                },
+              },
+            }),
+          );
+        sendUpdate("running");
+        await sleep(300);
+        // F5: idle no longer finishes an execution. The fake agent calls
+        // the MCP finish_execution tool with the completion token taken
+        // from the create_agent_request mcpServers header.
+        const mcpRes = await fetch(
+          `${base}/agent-executions/${encodeURIComponent(daemon.executionId)}/mcp`,
+          {
+            method: "POST",
+            headers: {
+              authorization: daemon.completionAuth,
+              "content-type": "application/json",
             },
-          }),
-        },
-      );
-      const mcpText = await mcpRes.text();
-      assert(mcpRes.ok, `finish_execution MCP call failed: ${mcpRes.status} ${mcpText.slice(0, 300)}`);
-      const mcpBody = JSON.parse(mcpText);
-      assert(
-        mcpBody.result?.content?.[0]?.text === "Execution finished",
-        `unexpected finish_execution result: ${mcpText.slice(0, 300)}`,
-      );
-    });
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: {
+                name: "finish_execution",
+                arguments: { status: "succeeded", summary: "Fixed it in smoke test" },
+              },
+            }),
+          },
+        );
+        const mcpText = await mcpRes.text();
+        assert(
+          mcpRes.ok,
+          `finish_execution MCP call failed: ${mcpRes.status} ${mcpText.slice(0, 300)}`,
+        );
+        const mcpBody = JSON.parse(mcpText);
+        assert(
+          mcpBody.result?.content?.[0]?.text === "Execution finished",
+          `unexpected finish_execution result: ${mcpText.slice(0, 300)}`,
+        );
+      },
+    );
 
     // (f) ------------------------------------------------------------
     await step("(f) eyes reaction + completion comment with forge marker", async () => {
@@ -653,9 +727,7 @@ async function main() {
         () =>
           fake.requests.some(
             (r) =>
-              r.method === "POST" &&
-              r.path.includes("/reactions") &&
-              r.body?.content === "eyes",
+              r.method === "POST" && r.path.includes("/reactions") && r.body?.content === "eyes",
           ),
         15_000,
         "eyes reaction on fake GitHub",
@@ -693,18 +765,27 @@ async function main() {
     });
 
     // (h) SPA shell headers ------------------------------------------------
-    await step("(h) GET /panel and /panel/devices serve the SPA shell with CSP + X-Frame-Options DENY", async () => {
-      for (const path of ["/panel", "/panel/devices"]) {
-        const res = await fetch(`${base}${path}`, { redirect: "manual" });
-        const text = await res.text();
-        assert(res.ok, `expected 200 for ${path}, got ${res.status}: ${text.slice(0, 200)}`);
-        assert(text.includes('id="root"'), `${path} did not serve the SPA shell`);
-        const csp = res.headers.get("content-security-policy") ?? "";
-        assert(csp.includes("default-src 'none'"), `${path} CSP missing default-src 'none': ${csp}`);
-        assert(res.headers.get("x-frame-options") === "DENY", `${path} must send X-Frame-Options: DENY`);
-        assert(res.headers.get("cache-control") === "no-store", `${path} shell must be no-store`);
-      }
-    });
+    await step(
+      "(h) GET /panel and /panel/devices serve the SPA shell with CSP + X-Frame-Options DENY",
+      async () => {
+        for (const path of ["/panel", "/panel/devices"]) {
+          const res = await fetch(`${base}${path}`, { redirect: "manual" });
+          const text = await res.text();
+          assert(res.ok, `expected 200 for ${path}, got ${res.status}: ${text.slice(0, 200)}`);
+          assert(text.includes('id="root"'), `${path} did not serve the SPA shell`);
+          const csp = res.headers.get("content-security-policy") ?? "";
+          assert(
+            csp.includes("default-src 'none'"),
+            `${path} CSP missing default-src 'none': ${csp}`,
+          );
+          assert(
+            res.headers.get("x-frame-options") === "DENY",
+            `${path} must send X-Frame-Options: DENY`,
+          );
+          assert(res.headers.get("cache-control") === "no-store", `${path} shell must be no-store`);
+        }
+      },
+    );
 
     // (i) hashed asset immutable -------------------------------------------
     await step("(i) GET /panel/assets/*.js returns 200 with immutable cache-control", async () => {
@@ -714,11 +795,20 @@ async function main() {
       assert(match !== null, "SPA shell references no /panel/assets/*.js bundle");
       const res = await fetch(`${base}${match[0]}`, { redirect: "manual" });
       const text = await res.text();
-      assert(res.status === 200, `expected 200 for ${match[0]}, got ${res.status}: ${text.slice(0, 200)}`);
+      assert(
+        res.status === 200,
+        `expected 200 for ${match[0]}, got ${res.status}: ${text.slice(0, 200)}`,
+      );
       assert(text.length > 0, "asset body was empty");
       const cacheControl = res.headers.get("cache-control") ?? "";
-      assert(cacheControl.includes("immutable"), `asset cache-control must be immutable, got: ${cacheControl}`);
-      assert(cacheControl.includes("max-age=31536000"), `asset cache-control must set max-age=31536000, got: ${cacheControl}`);
+      assert(
+        cacheControl.includes("immutable"),
+        `asset cache-control must be immutable, got: ${cacheControl}`,
+      );
+      assert(
+        cacheControl.includes("max-age=31536000"),
+        `asset cache-control must set max-age=31536000, got: ${cacheControl}`,
+      );
       assert(
         (res.headers.get("content-type") ?? "").includes("javascript"),
         `asset content-type must be JavaScript, got: ${res.headers.get("content-type")}`,
@@ -726,66 +816,90 @@ async function main() {
     });
 
     // (j) traversal + missing assets ----------------------------------------
-    await step("(j) /panel/assets/../wrangler.jsonc and missing.js are 404 and not the shell", async () => {
-      // Raw HTTP request: fetch() would URL-normalize the dot segment away
-      // client-side before the request ever reaches the Worker. (workerd
-      // also collapses it server-side — the wrangler log shows the request
-      // arriving as GET /panel/wrangler.jsonc — so the panel's file-like
-      // path guard answers 404 instead of the shell; observed in P3 runs.)
-      const rawGet = (path) =>
-        new Promise((resolve, reject) => {
-          const req = http.request(
-            { host: "127.0.0.1", port: wranglerPort, path, method: "GET" },
-            (res) => {
-              const chunks = [];
-              res.on("data", (chunk) => chunks.push(chunk));
-              res.on("end", () =>
-                resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }),
-              );
-            },
-          );
-          req.on("error", reject);
-          req.end();
-        });
-      const traversal = await rawGet("/panel/assets/../wrangler.jsonc");
-      assert(
-        traversal.status === 404,
-        `expected 404 for traversal path, got ${traversal.status}: ${traversal.body.slice(0, 200)}`,
-      );
-      assert(!traversal.body.includes('id="root"'), "traversal response must not be the SPA shell");
-      assert(!traversal.body.includes("custom_domain"), "traversal leaked wrangler.jsonc contents");
+    await step(
+      "(j) /panel/assets/../wrangler.jsonc and missing.js are 404 and not the shell",
+      async () => {
+        // Raw HTTP request: fetch() would URL-normalize the dot segment away
+        // client-side before the request ever reaches the Worker. (workerd
+        // also collapses it server-side — the wrangler log shows the request
+        // arriving as GET /panel/wrangler.jsonc — so the panel's file-like
+        // path guard answers 404 instead of the shell; observed in P3 runs.)
+        const rawGet = (path) =>
+          new Promise((resolve, reject) => {
+            const req = http.request(
+              { host: "127.0.0.1", port: wranglerPort, path, method: "GET" },
+              (res) => {
+                const chunks = [];
+                res.on("data", (chunk) => chunks.push(chunk));
+                res.on("end", () =>
+                  resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }),
+                );
+              },
+            );
+            req.on("error", reject);
+            req.end();
+          });
+        const traversal = await rawGet("/panel/assets/../wrangler.jsonc");
+        assert(
+          traversal.status === 404,
+          `expected 404 for traversal path, got ${traversal.status}: ${traversal.body.slice(0, 200)}`,
+        );
+        assert(
+          !traversal.body.includes('id="root"'),
+          "traversal response must not be the SPA shell",
+        );
+        assert(
+          !traversal.body.includes("custom_domain"),
+          "traversal leaked wrangler.jsonc contents",
+        );
 
-      const missing = await fetch(`${base}/panel/assets/missing.js`, { redirect: "manual" });
-      const missingBody = await missing.text();
-      assert(missing.status === 404, `expected 404 for missing asset, got ${missing.status}`);
-      assert(!missingBody.includes('id="root"'), "missing-asset response must not be the SPA shell");
-    });
+        const missing = await fetch(`${base}/panel/assets/missing.js`, { redirect: "manual" });
+        const missingBody = await missing.text();
+        assert(missing.status === 404, `expected 404 for missing asset, got ${missing.status}`);
+        assert(
+          !missingBody.includes('id="root"'),
+          "missing-asset response must not be the SPA shell",
+        );
+      },
+    );
 
     // (k) form-encoded mutation rejected -------------------------------------
     // With the session cookie attached (so the CSRF gate, not the auth
     // gate, is what answers): a form-encoded mutation is 403 csrf_failed.
-    await step("(k) mutation with application/x-www-form-urlencoded is 403 (no key minted)", async () => {
-      const res = await fetch(`${base}/panel/api/devices/pairing-keys`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/x-www-form-urlencoded",
-          "x-forge-csrf": "1",
-          Origin: base,
-          cookie: sessionCookie,
-        },
-        body: "execute=true",
-      });
-      const text = await res.text();
-      assert(res.status === 403, `expected 403 for form-encoded mutation, got ${res.status}: ${text.slice(0, 300)}`);
-      const body = JSON.parse(text);
-      assert(body.error?.code === "csrf_failed", `expected csrf_failed, got: ${text.slice(0, 300)}`);
-    });
+    await step(
+      "(k) mutation with application/x-www-form-urlencoded is 403 (no key minted)",
+      async () => {
+        const res = await fetch(`${base}/panel/api/devices/pairing-keys`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-forge-csrf": "1",
+            Origin: base,
+            cookie: sessionCookie,
+          },
+          body: "execute=true",
+        });
+        const text = await res.text();
+        assert(
+          res.status === 403,
+          `expected 403 for form-encoded mutation, got ${res.status}: ${text.slice(0, 300)}`,
+        );
+        const body = JSON.parse(text);
+        assert(
+          body.error?.code === "csrf_failed",
+          `expected csrf_failed, got: ${text.slice(0, 300)}`,
+        );
+      },
+    );
 
     // (l) webhook + health unchanged -----------------------------------------
     await step("(l) /health and /webhook behave as before", async () => {
       const health = await fetch(`${base}/health`);
       const healthText = await health.text();
-      assert(health.status === 200, `expected 200 from /health, got ${health.status}: ${healthText.slice(0, 200)}`);
+      assert(
+        health.status === 200,
+        `expected 200 from /health, got ${health.status}: ${healthText.slice(0, 200)}`,
+      );
       const healthBody = JSON.parse(healthText);
       assert(healthBody.ok === true, `expected /health ok:true, got ${healthText.slice(0, 200)}`);
 
@@ -795,8 +909,14 @@ async function main() {
         body: "{}",
       });
       const unsignedText = await unsigned.text();
-      assert(unsigned.status === 401, `expected 401 for unsigned webhook, got ${unsigned.status}: ${unsignedText.slice(0, 200)}`);
-      assert(JSON.parse(unsignedText).ok === false, `expected ok:false for unsigned webhook: ${unsignedText.slice(0, 200)}`);
+      assert(
+        unsigned.status === 401,
+        `expected 401 for unsigned webhook, got ${unsigned.status}: ${unsignedText.slice(0, 200)}`,
+      );
+      assert(
+        JSON.parse(unsignedText).ok === false,
+        `expected ok:false for unsigned webhook: ${unsignedText.slice(0, 200)}`,
+      );
 
       const getHook = await fetch(`${base}/webhook`, { redirect: "manual" });
       assert(getHook.status === 405, `expected 405 for GET /webhook, got ${getHook.status}`);
@@ -807,9 +927,19 @@ async function main() {
     // (p) -> (q) -> (s) -> (r): (p)/(q)/(s) mint keys with the session,
     // so logout (r), which revokes that session, runs last.
     const EXCLUDED_TABLES = [
-      "accounts", "recovery_codes", "sessions", "mfa_challenges", "api_keys",
-      "rate_limits", "pending_setup", "pending_totp", "agent_sessions", "enrollment_tokens", "pairing_keys",
-      "token_leases", "installation_token_cache",
+      "accounts",
+      "recovery_codes",
+      "sessions",
+      "mfa_challenges",
+      "api_keys",
+      "rate_limits",
+      "pending_setup",
+      "pending_totp",
+      "agent_sessions",
+      "enrollment_tokens",
+      "pairing_keys",
+      "token_leases",
+      "installation_token_cache",
     ];
     const EXCLUDED_COLUMNS_BY_TABLE = {
       daemons: ["credential_verifier", "idempotency_key", "machine_id"],
@@ -821,61 +951,116 @@ async function main() {
     let debugApiKey = null;
 
     // (p) debug:read API key scope -------------------------------------
-    await step("(p) debug:read API key: 200 on GET /panel/api/debug/tables, 401 on overview + mutation", async () => {
-      assert(sessionCookie !== null && nextTotpCode !== null, "session/TOTP sequencer missing (setup step failed)");
-      const createRes = await panelPostJson(
-        base,
-        "/panel/api/account/api-keys",
-        { name: "e2e-debug-pull", code: await nextTotpCode(), expiresInDays: 7 },
-        { cookie: sessionCookie },
-      );
-      const createText = await createRes.text();
-      assert(createRes.ok, `create API key failed: ${createRes.status} ${createText.slice(0, 300)}`);
-      const created = JSON.parse(createText);
-      assert(typeof created.apiKey === "string" && created.apiKey.startsWith("frk_"), `no frk_ key in create response: ${createText.slice(0, 300)}`);
-      assert(created.scopes?.includes("debug:read"), `expected debug:read scope: ${createText.slice(0, 300)}`);
-      debugApiKey = created.apiKey;
-      const authHeaders = { authorization: `Bearer ${debugApiKey}` };
+    await step(
+      "(p) debug:read API key: 200 on GET /panel/api/debug/tables, 401 on overview + mutation",
+      async () => {
+        assert(
+          sessionCookie !== null && nextTotpCode !== null,
+          "session/TOTP sequencer missing (setup step failed)",
+        );
+        const createRes = await panelPostJson(
+          base,
+          "/panel/api/account/api-keys",
+          { name: "e2e-debug-pull", code: await nextTotpCode(), expiresInDays: 7 },
+          { cookie: sessionCookie },
+        );
+        const createText = await createRes.text();
+        assert(
+          createRes.ok,
+          `create API key failed: ${createRes.status} ${createText.slice(0, 300)}`,
+        );
+        const created = JSON.parse(createText);
+        assert(
+          typeof created.apiKey === "string" && created.apiKey.startsWith("frk_"),
+          `no frk_ key in create response: ${createText.slice(0, 300)}`,
+        );
+        assert(
+          created.scopes?.includes("debug:read"),
+          `expected debug:read scope: ${createText.slice(0, 300)}`,
+        );
+        debugApiKey = created.apiKey;
+        const authHeaders = { authorization: `Bearer ${debugApiKey}` };
 
-      const tablesRes = await panelGetJson(base, "/panel/api/debug/tables", { headers: authHeaders });
-      const tablesText = await tablesRes.text();
-      assert(tablesRes.status === 200, `debug/tables with API key: expected 200, got ${tablesRes.status}: ${tablesText.slice(0, 300)}`);
-      const tables = JSON.parse(tablesText);
-      assert(Array.isArray(tables.tables) && tables.tables.some((t) => t.name === "daemons"), `debug/tables shape unexpected: ${tablesText.slice(0, 300)}`);
-      assert(!tablesText.includes(debugApiKey), "debug/tables echoed the API key");
+        const tablesRes = await panelGetJson(base, "/panel/api/debug/tables", {
+          headers: authHeaders,
+        });
+        const tablesText = await tablesRes.text();
+        assert(
+          tablesRes.status === 200,
+          `debug/tables with API key: expected 200, got ${tablesRes.status}: ${tablesText.slice(0, 300)}`,
+        );
+        const tables = JSON.parse(tablesText);
+        assert(
+          Array.isArray(tables.tables) && tables.tables.some((t) => t.name === "daemons"),
+          `debug/tables shape unexpected: ${tablesText.slice(0, 300)}`,
+        );
+        assert(!tablesText.includes(debugApiKey), "debug/tables echoed the API key");
 
-      const overviewRes = await panelGetJson(base, "/panel/api/overview", { headers: authHeaders });
-      const overviewText = await overviewRes.text();
-      assert(overviewRes.status === 401, `API key on /panel/api/overview: expected 401, got ${overviewRes.status}: ${overviewText.slice(0, 300)}`);
-      assert(JSON.parse(overviewText).error?.code === "unauthorized", `expected unauthorized: ${overviewText.slice(0, 300)}`);
+        const overviewRes = await panelGetJson(base, "/panel/api/overview", {
+          headers: authHeaders,
+        });
+        const overviewText = await overviewRes.text();
+        assert(
+          overviewRes.status === 401,
+          `API key on /panel/api/overview: expected 401, got ${overviewRes.status}: ${overviewText.slice(0, 300)}`,
+        );
+        assert(
+          JSON.parse(overviewText).error?.code === "unauthorized",
+          `expected unauthorized: ${overviewText.slice(0, 300)}`,
+        );
 
-      const mutationRes = await panelPostJson(base, "/panel/api/devices/pairing-keys", { execute: true }, { headers: authHeaders });
-      const mutationText = await mutationRes.text();
-      assert(
-        mutationRes.status === 401 || mutationRes.status === 403,
-        `API key on a POST mutation: expected 401/403, got ${mutationRes.status}: ${mutationText.slice(0, 300)}`,
-      );
-    });
+        const mutationRes = await panelPostJson(
+          base,
+          "/panel/api/devices/pairing-keys",
+          { execute: true },
+          { headers: authHeaders },
+        );
+        const mutationText = await mutationRes.text();
+        assert(
+          mutationRes.status === 401 || mutationRes.status === 403,
+          `API key on a POST mutation: expected 401/403, got ${mutationRes.status}: ${mutationText.slice(0, 300)}`,
+        );
+      },
+    );
 
     // (q) debug snapshot exclusion --------------------------------------
     await step("(q) debug snapshot contains no excluded columns or credential values", async () => {
       assert(debugApiKey !== null, "debug API key missing (step (p) failed)");
       const headers = { authorization: `Bearer ${debugApiKey}` };
-      const verifierCanary = createHash("sha256").update(daemonCredential, "utf8").digest("base64url");
+      const verifierCanary = createHash("sha256")
+        .update(daemonCredential, "utf8")
+        .digest("base64url");
       for (const table of ["daemons", "executions", "pending_rpcs"]) {
-        const res = await panelGetJson(base, `/panel/api/debug/snapshot?table=${table}&limit=100`, { headers });
+        const res = await panelGetJson(base, `/panel/api/debug/snapshot?table=${table}&limit=100`, {
+          headers,
+        });
         const text = await res.text();
-        assert(res.status === 200, `snapshot ${table}: expected 200, got ${res.status}: ${text.slice(0, 300)}`);
+        assert(
+          res.status === 200,
+          `snapshot ${table}: expected 200, got ${res.status}: ${text.slice(0, 300)}`,
+        );
         const body = JSON.parse(text);
         for (const excluded of EXCLUDED_COLUMNS_BY_TABLE[table] ?? []) {
-          assert(!body.columns.includes(excluded), `snapshot ${table} exported excluded column ${excluded}`);
-          assert(!text.includes(excluded), `snapshot ${table} text contains excluded column name ${excluded}`);
+          assert(
+            !body.columns.includes(excluded),
+            `snapshot ${table} exported excluded column ${excluded}`,
+          );
+          assert(
+            !text.includes(excluded),
+            `snapshot ${table} text contains excluded column name ${excluded}`,
+          );
         }
-        assert(!text.includes(verifierCanary), `snapshot ${table} leaked the daemon credential verifier`);
+        assert(
+          !text.includes(verifierCanary),
+          `snapshot ${table} leaked the daemon credential verifier`,
+        );
         assert(!text.includes(daemonCredential), `snapshot ${table} leaked the daemon credential`);
         for (const row of body.rows) {
           for (const key of Object.keys(row)) {
-            assert(body.columns.includes(key), `snapshot ${table} row carries non-allowlisted key ${key}`);
+            assert(
+              body.columns.includes(key),
+              `snapshot ${table} row carries non-allowlisted key ${key}`,
+            );
           }
         }
         if (table === "executions") {
@@ -883,7 +1068,10 @@ async function main() {
           for (const row of body.rows) {
             if (typeof row.launch_intent === "string") {
               const intent = JSON.parse(row.launch_intent);
-              assert(intent.env === undefined, "executions.launch_intent.env must be stripped from the export");
+              assert(
+                intent.env === undefined,
+                "executions.launch_intent.env must be stripped from the export",
+              );
             }
           }
         }
@@ -891,160 +1079,260 @@ async function main() {
     });
 
     // (s) data:pull end-to-end (script in scripts/data-pull.mjs) -------
-    await step("(s) pnpm data:pull with a fresh debug key writes snapshot.json + hub.sqlite free of excluded tables/columns", async () => {
-      assert(sessionCookie !== null && nextTotpCode !== null, "session/TOTP sequencer missing (setup step failed)");
-      const createRes = await panelPostJson(
-        base,
-        "/panel/api/account/api-keys",
-        { name: "e2e-data-pull", code: await nextTotpCode(), expiresInDays: 7 },
-        { cookie: sessionCookie },
-      );
-      const createText = await createRes.text();
-      assert(createRes.ok, `create pull API key failed: ${createRes.status} ${createText.slice(0, 300)}`);
-      const pullApiKey = JSON.parse(createText).apiKey;
-      assert(typeof pullApiKey === "string" && pullApiKey.startsWith("frk_"), "no frk_ pull key returned");
+    await step(
+      "(s) pnpm data:pull with a fresh debug key writes snapshot.json + hub.sqlite free of excluded tables/columns",
+      async () => {
+        assert(
+          sessionCookie !== null && nextTotpCode !== null,
+          "session/TOTP sequencer missing (setup step failed)",
+        );
+        const createRes = await panelPostJson(
+          base,
+          "/panel/api/account/api-keys",
+          { name: "e2e-data-pull", code: await nextTotpCode(), expiresInDays: 7 },
+          { cookie: sessionCookie },
+        );
+        const createText = await createRes.text();
+        assert(
+          createRes.ok,
+          `create pull API key failed: ${createRes.status} ${createText.slice(0, 300)}`,
+        );
+        const pullApiKey = JSON.parse(createText).apiKey;
+        assert(
+          typeof pullApiKey === "string" && pullApiKey.startsWith("frk_"),
+          "no frk_ pull key returned",
+        );
 
-      // Isolated output root via the script's FORGE_DEBUG_DATA_DIR
-      // override (default is <repo>/.debug-data); the developer's real
-      // pulls are never touched by e2e.
-      const pullRoot = mkdtempSync(join(tmpdir(), "forge-data-pull-"));
-      try {
-        const run = await runCommand("pnpm", ["data:pull"], {
-          cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            FORGE_HUB_URL: base,
-            FORGE_DEBUG_API_KEY: pullApiKey,
-            FORGE_DEBUG_DATA_DIR: pullRoot,
-          },
-        });
-        const combined = `${run.stdout}\n${run.stderr}`;
-        assert(run.code === 0, `pnpm data:pull failed (exit ${run.code}): ${combined.slice(-1500)}`);
-        assert(!combined.includes(pullApiKey), "data:pull printed the API key");
-
-        const pullDirs = readdirSync(pullRoot).sort();
-        assert(pullDirs.length >= 1, `data:pull wrote no pull dir under ${pullRoot}: ${combined.slice(-500)}`);
-        const pullDir = join(pullRoot, pullDirs[pullDirs.length - 1]);
-        assert((statSync(pullDir).mode & 0o777) === 0o700, "pull dir mode must be 0700");
-        const snapshotPath = join(pullDir, "snapshot.json");
-        const sqlitePath = join(pullDir, "hub.sqlite");
-        assert(existsSync(snapshotPath), "snapshot.json missing from pull dir");
-        assert(existsSync(sqlitePath), "hub.sqlite missing from pull dir");
-        assert((statSync(snapshotPath).mode & 0o777) === 0o600, "snapshot.json mode must be 0600");
-        assert((statSync(sqlitePath).mode & 0o777) === 0o600, "hub.sqlite mode must be 0600");
-
-        const snapshotText = readFileSync(snapshotPath, "utf8");
-        assert(!snapshotText.includes(pullApiKey), "snapshot.json contains the pull API key");
-        const snapshot = JSON.parse(snapshotText);
-        const snapshotTables = Array.isArray(snapshot.tables) ? snapshot.tables : snapshot.tables?.tables;
-        assert(Array.isArray(snapshotTables), "snapshot.json has no tables list");
-        const snapshotNames = snapshotTables.map((t) => t.name);
-        for (const excluded of EXCLUDED_TABLES) {
-          assert(!snapshotNames.includes(excluded), `snapshot.json contains excluded table ${excluded}`);
-        }
-        let snapshotRows = 0;
-        for (const table of snapshotTables) {
-          for (const excluded of EXCLUDED_COLUMNS_BY_TABLE[table.name] ?? []) {
-            assert(!table.columns.includes(excluded), `snapshot ${table.name} exported excluded column ${excluded}`);
-            // Whole-text check for the credential-shaped names (they must
-            // appear nowhere). `payload` is only excluded for pending_rpcs:
-            // receipts.payload is a legitimately exported column and payload
-            // JSON values contain the word, so it is checked per-table above.
-            if (excluded !== "payload") {
-              assert(!snapshotText.includes(excluded), `snapshot.json text contains excluded column ${excluded}`);
-            }
-          }
-          snapshotRows += Array.isArray(table.rows) ? table.rows.length : 0;
-        }
-        assert(snapshotRows > 0, "snapshot.json contains no rows");
-
-        let db;
+        // Isolated output root via the script's FORGE_DEBUG_DATA_DIR
+        // override (default is <repo>/.debug-data); the developer's real
+        // pulls are never touched by e2e.
+        const pullRoot = mkdtempSync(join(tmpdir(), "forge-data-pull-"));
         try {
-          db = new DatabaseSync(sqlitePath, { readOnly: true });
-        } catch {
-          db = new DatabaseSync(sqlitePath);
-        }
-        try {
-          const tableRows = db
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-            .all();
-          const names = tableRows.map((row) => row.name);
+          const run = await runCommand("pnpm", ["data:pull"], {
+            cwd: REPO_ROOT,
+            env: {
+              ...process.env,
+              FORGE_HUB_URL: base,
+              FORGE_DEBUG_API_KEY: pullApiKey,
+              FORGE_DEBUG_DATA_DIR: pullRoot,
+            },
+          });
+          const combined = `${run.stdout}\n${run.stderr}`;
+          assert(
+            run.code === 0,
+            `pnpm data:pull failed (exit ${run.code}): ${combined.slice(-1500)}`,
+          );
+          assert(!combined.includes(pullApiKey), "data:pull printed the API key");
+
+          const pullDirs = readdirSync(pullRoot).sort();
+          assert(
+            pullDirs.length >= 1,
+            `data:pull wrote no pull dir under ${pullRoot}: ${combined.slice(-500)}`,
+          );
+          const pullDir = join(pullRoot, pullDirs[pullDirs.length - 1]);
+          assert((statSync(pullDir).mode & 0o777) === 0o700, "pull dir mode must be 0700");
+          const snapshotPath = join(pullDir, "snapshot.json");
+          const sqlitePath = join(pullDir, "hub.sqlite");
+          assert(existsSync(snapshotPath), "snapshot.json missing from pull dir");
+          assert(existsSync(sqlitePath), "hub.sqlite missing from pull dir");
+          assert(
+            (statSync(snapshotPath).mode & 0o777) === 0o600,
+            "snapshot.json mode must be 0600",
+          );
+          assert((statSync(sqlitePath).mode & 0o777) === 0o600, "hub.sqlite mode must be 0600");
+
+          const snapshotText = readFileSync(snapshotPath, "utf8");
+          assert(!snapshotText.includes(pullApiKey), "snapshot.json contains the pull API key");
+          const snapshot = JSON.parse(snapshotText);
+          const snapshotTables = Array.isArray(snapshot.tables)
+            ? snapshot.tables
+            : snapshot.tables?.tables;
+          assert(Array.isArray(snapshotTables), "snapshot.json has no tables list");
+          const snapshotNames = snapshotTables.map((t) => t.name);
           for (const excluded of EXCLUDED_TABLES) {
-            assert(!names.includes(excluded), `hub.sqlite contains excluded table ${excluded}`);
+            assert(
+              !snapshotNames.includes(excluded),
+              `snapshot.json contains excluded table ${excluded}`,
+            );
           }
-          let totalRows = 0;
-          const counts = {};
-          for (const name of names) {
-            const cols = db.prepare(`PRAGMA table_info("${name}")`).all().map((row) => row.name);
-            for (const excluded of EXCLUDED_COLUMNS_BY_TABLE[name] ?? []) {
-              assert(!cols.includes(excluded), `hub.sqlite ${name} contains excluded column ${excluded}`);
+          let snapshotRows = 0;
+          for (const table of snapshotTables) {
+            for (const excluded of EXCLUDED_COLUMNS_BY_TABLE[table.name] ?? []) {
+              assert(
+                !table.columns.includes(excluded),
+                `snapshot ${table.name} exported excluded column ${excluded}`,
+              );
+              // Whole-text check for the credential-shaped names (they must
+              // appear nowhere). `payload` is only excluded for pending_rpcs:
+              // receipts.payload is a legitimately exported column and payload
+              // JSON values contain the word, so it is checked per-table above.
+              if (excluded !== "payload") {
+                assert(
+                  !snapshotText.includes(excluded),
+                  `snapshot.json text contains excluded column ${excluded}`,
+                );
+              }
             }
-            const countRow = db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get();
-            counts[name] = Number(countRow.n);
-            totalRows += counts[name];
+            snapshotRows += Array.isArray(table.rows) ? table.rows.length : 0;
           }
-          assert(totalRows > 0, "hub.sqlite contains no rows");
-          assert((counts.daemons ?? 0) >= 1, "hub.sqlite daemons table has no rows");
-          assert((counts.executions ?? 0) >= 1, "hub.sqlite executions table has no rows");
-          assert((counts.projects ?? 0) >= 1, "hub.sqlite projects table has no rows");
-          const daemonRows = db.prepare("SELECT * FROM daemons").all();
-          const daemonDump = JSON.stringify(daemonRows);
-          const verifierCanary = createHash("sha256").update(daemonCredential, "utf8").digest("base64url");
-          assert(!daemonDump.includes(verifierCanary), "hub.sqlite leaked the daemon credential verifier");
-          assert(!daemonDump.includes(daemonCredential), "hub.sqlite leaked the daemon credential");
+          assert(snapshotRows > 0, "snapshot.json contains no rows");
+
+          let db;
+          try {
+            db = new DatabaseSync(sqlitePath, { readOnly: true });
+          } catch {
+            db = new DatabaseSync(sqlitePath);
+          }
+          try {
+            const tableRows = db
+              .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+              )
+              .all();
+            const names = tableRows.map((row) => row.name);
+            for (const excluded of EXCLUDED_TABLES) {
+              assert(!names.includes(excluded), `hub.sqlite contains excluded table ${excluded}`);
+            }
+            let totalRows = 0;
+            const counts = {};
+            for (const name of names) {
+              const cols = db
+                .prepare(`PRAGMA table_info("${name}")`)
+                .all()
+                .map((row) => row.name);
+              for (const excluded of EXCLUDED_COLUMNS_BY_TABLE[name] ?? []) {
+                assert(
+                  !cols.includes(excluded),
+                  `hub.sqlite ${name} contains excluded column ${excluded}`,
+                );
+              }
+              const countRow = db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get();
+              counts[name] = Number(countRow.n);
+              totalRows += counts[name];
+            }
+            assert(totalRows > 0, "hub.sqlite contains no rows");
+            assert((counts.daemons ?? 0) >= 1, "hub.sqlite daemons table has no rows");
+            assert((counts.executions ?? 0) >= 1, "hub.sqlite executions table has no rows");
+            assert((counts.projects ?? 0) >= 1, "hub.sqlite projects table has no rows");
+            const daemonRows = db.prepare("SELECT * FROM daemons").all();
+            const daemonDump = JSON.stringify(daemonRows);
+            const verifierCanary = createHash("sha256")
+              .update(daemonCredential, "utf8")
+              .digest("base64url");
+            assert(
+              !daemonDump.includes(verifierCanary),
+              "hub.sqlite leaked the daemon credential verifier",
+            );
+            assert(
+              !daemonDump.includes(daemonCredential),
+              "hub.sqlite leaked the daemon credential",
+            );
+          } finally {
+            db.close();
+          }
         } finally {
-          db.close();
+          rmSync(pullRoot, { recursive: true, force: true });
         }
-      } finally {
-        rmSync(pullRoot, { recursive: true, force: true });
-      }
-    });
+      },
+    );
 
     // (t) device authorization + agent API gates -------------------------
-    await step("(t) device code issuance, authorization_pending poll, /api/v1/whoami 401 without Bearer", async () => {
-      const codeRes = await fetch(`${base}/api/device/code`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_name: "e2e-agent", scopes: ["config:read"] }),
-      });
-      const codeText = await codeRes.text();
-      assert(codeRes.status === 200, `device code request failed: ${codeRes.status} ${codeText.slice(0, 300)}`);
-      const code = JSON.parse(codeText);
-      assert(typeof code.device_code === "string" && code.device_code.startsWith("frd_"), `no frd_ device_code: ${codeText.slice(0, 300)}`);
-      assert(/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/u.test(code.user_code ?? ""), `unexpected user_code shape: ${codeText.slice(0, 300)}`);
-      assert(code.verification_uri === `${base}/panel/device`, `unexpected verification_uri: ${codeText.slice(0, 300)}`);
-      assert(code.verification_uri_complete === undefined, "device code response must not carry verification_uri_complete");
-      assert(code.expires_in === 600 && code.interval === 5, `unexpected expires_in/interval: ${codeText.slice(0, 300)}`);
-      assert((codeRes.headers.get("cache-control") ?? "").includes("no-store"), "device code response must be no-store");
+    await step(
+      "(t) device code issuance, authorization_pending poll, /api/v1/whoami 401 without Bearer",
+      async () => {
+        const codeRes = await fetch(`${base}/api/device/code`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ client_name: "e2e-agent", scopes: ["config:read"] }),
+        });
+        const codeText = await codeRes.text();
+        assert(
+          codeRes.status === 200,
+          `device code request failed: ${codeRes.status} ${codeText.slice(0, 300)}`,
+        );
+        const code = JSON.parse(codeText);
+        assert(
+          typeof code.device_code === "string" && code.device_code.startsWith("frd_"),
+          `no frd_ device_code: ${codeText.slice(0, 300)}`,
+        );
+        assert(
+          /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/u.test(code.user_code ?? ""),
+          `unexpected user_code shape: ${codeText.slice(0, 300)}`,
+        );
+        assert(
+          code.verification_uri === `${base}/panel/device`,
+          `unexpected verification_uri: ${codeText.slice(0, 300)}`,
+        );
+        assert(
+          code.verification_uri_complete === undefined,
+          "device code response must not carry verification_uri_complete",
+        );
+        assert(
+          code.expires_in === 600 && code.interval === 5,
+          `unexpected expires_in/interval: ${codeText.slice(0, 300)}`,
+        );
+        assert(
+          (codeRes.headers.get("cache-control") ?? "").includes("no-store"),
+          "device code response must be no-store",
+        );
 
-      const pollRes = await fetch(`${base}/api/device/token`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ device_code: code.device_code }),
-      });
-      const pollText = await pollRes.text();
-      assert(pollRes.status === 400, `token poll before approval: expected 400, got ${pollRes.status}: ${pollText.slice(0, 300)}`);
-      assert(JSON.parse(pollText).error === "authorization_pending", `expected authorization_pending: ${pollText.slice(0, 300)}`);
+        const pollRes = await fetch(`${base}/api/device/token`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ device_code: code.device_code }),
+        });
+        const pollText = await pollRes.text();
+        assert(
+          pollRes.status === 400,
+          `token poll before approval: expected 400, got ${pollRes.status}: ${pollText.slice(0, 300)}`,
+        );
+        assert(
+          JSON.parse(pollText).error === "authorization_pending",
+          `expected authorization_pending: ${pollText.slice(0, 300)}`,
+        );
 
-      const anonWhoami = await fetch(`${base}/api/v1/whoami`);
-      const anonText = await anonWhoami.text();
-      assert(anonWhoami.status === 401, `/api/v1/whoami without token: expected 401, got ${anonWhoami.status}: ${anonText.slice(0, 300)}`);
-      assert((anonWhoami.headers.get("www-authenticate") ?? "").includes("Bearer"), "whoami 401 must carry www-authenticate: Bearer");
+        const anonWhoami = await fetch(`${base}/api/v1/whoami`);
+        const anonText = await anonWhoami.text();
+        assert(
+          anonWhoami.status === 401,
+          `/api/v1/whoami without token: expected 401, got ${anonWhoami.status}: ${anonText.slice(0, 300)}`,
+        );
+        assert(
+          (anonWhoami.headers.get("www-authenticate") ?? "").includes("Bearer"),
+          "whoami 401 must carry www-authenticate: Bearer",
+        );
 
-      const cookieWhoami = await fetch(`${base}/api/v1/whoami`, { headers: { cookie: sessionCookie } });
-      const cookieText = await cookieWhoami.text();
-      assert(cookieWhoami.status === 401, `/api/v1/whoami with session cookie only: expected 401 (cookies ignored), got ${cookieWhoami.status}: ${cookieText.slice(0, 300)}`);
-    });
+        const cookieWhoami = await fetch(`${base}/api/v1/whoami`, {
+          headers: { cookie: sessionCookie },
+        });
+        const cookieText = await cookieWhoami.text();
+        assert(
+          cookieWhoami.status === 401,
+          `/api/v1/whoami with session cookie only: expected 401 (cookies ignored), got ${cookieWhoami.status}: ${cookieText.slice(0, 300)}`,
+        );
+      },
+    );
 
     // (r) logout ----------------------------------------------------------
     await step("(r) logout revokes the session cookie", async () => {
-      const res = await panelPostJson(base, "/panel/api/auth/logout", {}, { cookie: sessionCookie });
+      const res = await panelPostJson(
+        base,
+        "/panel/api/auth/logout",
+        {},
+        { cookie: sessionCookie },
+      );
       const text = await res.text();
       assert(res.ok, `logout failed: ${res.status} ${text.slice(0, 300)}`);
       const after = await panelGetJson(base, "/panel/api/overview", { cookie: sessionCookie });
       const afterText = await after.text();
-      assert(after.status === 401, `session cookie after logout: expected 401, got ${after.status}: ${afterText.slice(0, 300)}`);
-      assert(JSON.parse(afterText).error?.code === "unauthorized", `expected unauthorized after logout: ${afterText.slice(0, 300)}`);
+      assert(
+        after.status === 401,
+        `session cookie after logout: expected 401, got ${after.status}: ${afterText.slice(0, 300)}`,
+      );
+      assert(
+        JSON.parse(afterText).error?.code === "unauthorized",
+        `expected unauthorized after logout: ${afterText.slice(0, 300)}`,
+      );
     });
   } catch (error) {
     console.error(`smoke harness error: ${error instanceof Error ? error.message : String(error)}`);

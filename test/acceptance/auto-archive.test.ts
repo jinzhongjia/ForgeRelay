@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildConfigYaml,
-  createHarness,
-  issueCommentPayload,
-  type Harness,
-} from "./harness";
+import { buildConfigYaml, createHarness, issueCommentPayload, type Harness } from "./harness";
 import { handleMcp, handleSessionMcp } from "../../src/executions/mcp";
 
 /** The seeded acceptance config with `auto_archive: true` on the fix step. */
@@ -34,14 +29,10 @@ async function deliver(h: Harness, deliveryId: string, body: string): Promise<vo
   await h.tick();
 }
 
-function mcpInfoFromCreateFrame(
-  h: Harness,
-  executionId: string,
-): { url: string; token: string } {
+function mcpInfoFromCreateFrame(h: Harness, executionId: string): { url: string; token: string } {
   const frames = h.framesOfType("linux", "create_agent_request");
   // Non-continuation keys by executionId; continuation keys by sessionId.
-  const createFrame =
-    frames.find((frame) => frame["idempotencyKey"] === executionId) ?? frames[0];
+  const createFrame = frames.find((frame) => frame["idempotencyKey"] === executionId) ?? frames[0];
   if (createFrame === undefined) throw new Error(`no create_agent frame for ${executionId}`);
   const config = createFrame["config"] as Record<string, unknown>;
   const hub = (config["mcpServers"] as Record<string, Record<string, unknown>>)["hub"]!;
@@ -108,11 +99,7 @@ async function finishStartedExecution(
   expect(response.status).toBe(200);
 }
 
-async function answerWatch(
-  h: Harness,
-  executionId: string,
-  agentId: string,
-): Promise<void> {
+async function answerWatch(h: Harness, executionId: string, agentId: string): Promise<void> {
   for (let i = 0; i < 10; i += 1) {
     let progressed = false;
     for (const kind of ["fetch_agents", "timeline_subscription", "fetch_agent"]) {
@@ -177,12 +164,7 @@ describe("workspace auto-archive (issue #3)", () => {
     await h.tick();
     expect(archiveRequests(h)).toHaveLength(1);
 
-    await h.reply(
-      "linux",
-      requestId,
-      { error: null },
-      "archive_workspace_response",
-    );
+    await h.reply("linux", requestId, { error: null }, "archive_workspace_response");
     expect(executionArchiveState(h, execution.id)).toBe("done");
     await h.tick();
     expect(archiveRequests(h)).toHaveLength(1);
@@ -226,7 +208,10 @@ describe("workspace auto-archive (issue #3)", () => {
   });
 
   it("does not archive when auto_archive is omitted/false", async () => {
-    const h = await createHarness({ connect: ["linux"], yaml: configWithAutoArchive({ autoArchive: false }) });
+    const h = await createHarness({
+      connect: ["linux"],
+      yaml: configWithAutoArchive({ autoArchive: false }),
+    });
     await deliver(h, "d-1", "@forge no archive");
     const execution = h.executions()[0]!;
     await h.completeAgent("linux", execution.id, "agent-plain");
@@ -259,9 +244,7 @@ describe("workspace auto-archive (issue #3)", () => {
     expect(h.runs()[0]?.status).toBe("succeeded");
     expect(h.executions()[0]?.status).toBe("succeeded");
     expect(executionArchiveState(h, execution.id)).toBe("failed");
-    expect(
-      h.fakes.logs.some((entry) => entry.event === "execution.archive_failed"),
-    ).toBe(true);
+    expect(h.fakes.logs.some((entry) => entry.event === "execution.archive_failed")).toBe(true);
     await h.tick();
     expect(archiveRequests(h)).toHaveLength(1);
   });

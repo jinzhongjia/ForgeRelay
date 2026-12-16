@@ -17,7 +17,10 @@ import { usePageTitle } from "./format";
 
 /** Uppercase, strip separators, and render as XXXX-XXXX while typing/pasting. */
 export function normalizeUserCode(value: string): string {
-  const cleaned = value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  const cleaned = value
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 8);
   return cleaned.length > 4 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : cleaned;
 }
 

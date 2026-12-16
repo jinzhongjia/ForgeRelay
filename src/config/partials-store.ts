@@ -213,10 +213,7 @@ function rowToRevision(row: RevisionRow): PromptPartialRevision {
   };
 }
 
-export function listPromptPartialRevisions(
-  sql: Sql,
-  path: string,
-): PromptPartialRevision[] {
+export function listPromptPartialRevisions(sql: Sql, path: string): PromptPartialRevision[] {
   const normalized = validatePromptPartialPath(path);
   return sql
     .all<RevisionRow>(
@@ -373,7 +370,10 @@ async function putPromptPartialCore(
       ok: false,
       kind: "validation",
       errors: [
-        { path: ["path"], message: error instanceof Error ? error.message : "invalid prompt partial path" },
+        {
+          path: ["path"],
+          message: error instanceof Error ? error.message : "invalid prompt partial path",
+        },
       ],
     };
   }
@@ -418,12 +418,8 @@ async function putPromptPartialCore(
         ],
       };
     }
-    const totalBytes = rows.reduce(
-      (sum, row) => sum + promptPartialByteLength(row.content),
-      0,
-    );
-    const replacedBytes =
-      existing === undefined ? 0 : promptPartialByteLength(existing.content);
+    const totalBytes = rows.reduce((sum, row) => sum + promptPartialByteLength(row.content), 0);
+    const replacedBytes = existing === undefined ? 0 : promptPartialByteLength(existing.content);
     if (totalBytes - replacedBytes + bytes > MAX_PROMPT_PARTIAL_TOTAL_BYTES) {
       return {
         ok: false,
@@ -511,12 +507,7 @@ export async function putPromptPartial(
   ctx: HubContext,
   input: PutPromptPartialInput,
 ): Promise<PutPromptPartialResult> {
-  return putPromptPartialCore(
-    { sql: ctx.sql, now: () => ctx.now() },
-    input,
-    "partial.put",
-    {},
-  );
+  return putPromptPartialCore({ sql: ctx.sql, now: () => ctx.now() }, input, "partial.put", {});
 }
 
 /**
@@ -566,7 +557,10 @@ export async function restorePromptPartial(
       ok: false,
       kind: "validation",
       errors: [
-        { path: ["path"], message: error instanceof Error ? error.message : "invalid prompt partial path" },
+        {
+          path: ["path"],
+          message: error instanceof Error ? error.message : "invalid prompt partial path",
+        },
       ],
     };
   }
@@ -639,7 +633,10 @@ export function deletePromptPartial(
       ok: false,
       kind: "validation",
       errors: [
-        { path: ["path"], message: error instanceof Error ? error.message : "invalid prompt partial path" },
+        {
+          path: ["path"],
+          message: error instanceof Error ? error.message : "invalid prompt partial path",
+        },
       ],
     };
   }

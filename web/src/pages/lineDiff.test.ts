@@ -37,8 +37,15 @@ describe("diffLines", () => {
     const lines = diffLines("a\nb\nc", "c\na");
     const kept = lines.filter((l) => l.op === " ").map((l) => l.line);
     expect(kept).toHaveLength(1);
-    expect(lines.filter((l) => l.op === "-" || l.op === " ").map((l) => l.line)).toEqual(["a", "b", "c"]);
-    expect(lines.filter((l) => l.op === "+" || l.op === " ").map((l) => l.line)).toEqual(["c", "a"]);
+    expect(lines.filter((l) => l.op === "-" || l.op === " ").map((l) => l.line)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+    expect(lines.filter((l) => l.op === "+" || l.op === " ").map((l) => l.line)).toEqual([
+      "c",
+      "a",
+    ]);
   });
 
   it("falls back to remove-all/add-all for very large middles", () => {

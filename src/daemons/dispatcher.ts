@@ -6,12 +6,7 @@ import type { CompiledPromptBlock } from "../config/compile";
 import { renderTemplate } from "../config/template";
 import type { WorktreeTarget } from "../config/schema";
 import { getDaemonBySlug, getDaemonRow, rowToDaemon, type DaemonRecord } from "./enrollment";
-import {
-  closeSession,
-  getDaemonFeatures,
-  handleFrame,
-  hasAgentRpcSupport,
-} from "./session";
+import { closeSession, getDaemonFeatures, handleFrame, hasAgentRpcSupport } from "./session";
 import {
   completeWatchFetch,
   continueWatch,
@@ -170,7 +165,7 @@ function buildTemplateVars(
     "event.number":
       context["number"] !== undefined && context["number"] !== null
         ? context["number"]
-        : run.item_number ?? "",
+        : (run.item_number ?? ""),
     "event.title": typeof context["title"] === "string" ? context["title"] : "",
     "event.url": typeof context["url"] === "string" ? context["url"] : "",
     "event.actor": typeof context["actor"] === "string" ? context["actor"] : "",
@@ -235,10 +230,7 @@ function renderWorktree(
   }
 }
 
-export function isSocketConnected(
-  ctx: HubContext,
-  daemon: DaemonRecord,
-): boolean {
+export function isSocketConnected(ctx: HubContext, daemon: DaemonRecord): boolean {
   const socket = ctx.sockets.connected(daemon.id);
   if (socket === undefined) return false;
   if (daemon.generation !== 0 && socket.generation !== daemon.generation) return false;
@@ -348,8 +340,7 @@ async function failBeforeSend(
   reason: string,
   promptPartials?: string | null,
 ): Promise<DispatchOutcome> {
-  const executionId =
-    stepRun.execution_id !== "" ? stepRun.execution_id : ctx.uuid();
+  const executionId = stepRun.execution_id !== "" ? stepRun.execution_id : ctx.uuid();
   await insertExecutionRow(ctx, {
     executionId,
     runId: run.id,
@@ -368,10 +359,7 @@ async function failBeforeSend(
   return "failed";
 }
 
-export async function tryDispatchRun(
-  ctx: HubContext,
-  runId: string,
-): Promise<DispatchOutcome> {
+export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<DispatchOutcome> {
   const run = loadRun(ctx, runId);
   if (run === undefined) return "failed";
   if (
@@ -437,12 +425,10 @@ export async function tryDispatchRun(
   // before that transaction is the stateless completion-hash precompute
   // (a pure function of executionId), so the loser of a race observes the
   // winner's inserted execution and returns "queued".
-  const executionId =
-    stepRun.execution_id !== "" ? stepRun.execution_id : ctx.uuid();
+  const executionId = stepRun.execution_id !== "" ? stepRun.execution_id : ctx.uuid();
 
   const vars = buildTemplateVars(ctx, run, inputs, decision, environmentName, daemon.slug);
-  const title =
-    step.title !== undefined ? renderTemplate(step.title, vars) : undefined;
+  const title = step.title !== undefined ? renderTemplate(step.title, vars) : undefined;
   // Prompt blocks render exactly like upstream (engine.ts): text blocks
   // and partial content are template-rendered with the same vars and
   // joined with "\n\n". Deviation: partial content is read LIVE from the
@@ -496,8 +482,7 @@ export async function tryDispatchRun(
     );
   }
   const prompt = renderedBlocks.join("\n\n");
-  const promptPartialsJson =
-    usedPartials.length > 0 ? JSON.stringify(usedPartials) : null;
+  const promptPartialsJson = usedPartials.length > 0 ? JSON.stringify(usedPartials) : null;
   const authoredEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(step.env ?? {})) {
     authoredEnv[key] = renderTemplate(value, vars);
@@ -552,9 +537,7 @@ export async function tryDispatchRun(
       ? null
       : await deriveSessionId(run.project_id, continuationKey, executionId);
   const newSessionCapabilityHash =
-    newSessionId === null
-      ? null
-      : (await deriveSessionCapability(ctx, newSessionId)).hash;
+    newSessionId === null ? null : (await deriveSessionCapability(ctx, newSessionId)).hash;
 
   const now = ctx.now();
   const hardDeadlineAt = Math.min(now + step.maxRuntimeMs, run.deadline_at);
@@ -665,8 +648,7 @@ export async function tryDispatchRun(
         if (currentSession !== undefined) {
           const activeIds = sessionActiveExecutionIds(ctx, currentSession.id);
           const daemonChanged = currentSession.daemonId !== fresh.id;
-          const settingsChanged =
-            currentSession.compatibility !== continuationCompatibility;
+          const settingsChanged = currentSession.compatibility !== continuationCompatibility;
           if (settingsChanged || daemonChanged) {
             if (activeIds.length > 0) {
               // An agent is still running under the old settings: never
@@ -714,7 +696,11 @@ export async function tryDispatchRun(
         }
         if (createNew) {
           sessionId = newSessionId;
-          if (sessionId === null || continuationCompatibility === null || newSessionCapabilityHash === null) {
+          if (
+            sessionId === null ||
+            continuationCompatibility === null ||
+            newSessionCapabilityHash === null
+          ) {
             return "failed";
           }
           createAgentSession(ctx, {
@@ -786,13 +772,7 @@ export async function tryDispatchRun(
   if (claim === "queued") return "queued";
   if (claim === "failed") return "failed";
   if (claim === "continuation_mismatch") {
-    return await failBeforeSend(
-      ctx,
-      run,
-      stepRun,
-      daemon.id,
-      "continuation_settings_mismatch",
-    );
+    return await failBeforeSend(ctx, run, stepRun, daemon.id, "continuation_settings_mismatch");
   }
 
   if (supersededExecutions.length > 0) {
@@ -930,9 +910,7 @@ export async function tryDispatchRun(
         current === undefined ||
         isTerminalExecutionStatus(current.status) ||
         runNow === undefined ||
-        (runNow.status !== "accepted" &&
-          runNow.status !== "queued" &&
-          runNow.status !== "running")
+        (runNow.status !== "accepted" && runNow.status !== "queued" && runNow.status !== "running")
       ) {
         return "failed";
       }
@@ -1167,7 +1145,7 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
   for (const entry of spawningDaemons) {
     const daemonRow = getDaemonRow(ctx, entry.daemon_id);
     if (daemonRow === undefined) continue;
-      if (!isDaemonDispatchable(ctx, rowToDaemon(daemonRow))) continue;
+    if (!isDaemonDispatchable(ctx, rowToDaemon(daemonRow))) continue;
     await resendSpawningExecutions(ctx, entry.daemon_id);
   }
 

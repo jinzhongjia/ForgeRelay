@@ -39,7 +39,9 @@ describe("ingest", () => {
       sender_login: string;
       action: string;
       received_at: number;
-    }>("SELECT status, installation_id, repository_id, repository_full_name, sender_login, action, received_at FROM receipts");
+    }>(
+      "SELECT status, installation_id, repository_id, repository_full_name, sender_login, action, received_at FROM receipts",
+    );
     expect(receipt).toMatchObject({
       status: "received",
       installation_id: 42,

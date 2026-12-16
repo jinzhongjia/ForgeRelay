@@ -89,7 +89,11 @@ export function makeFormalClient(
         new Request(`${ctx.publicUrl}${path}`, {
           method,
           headers,
-          body: mutating ? (typeof body === "string" ? body : JSON.stringify(body ?? {})) : undefined,
+          body: mutating
+            ? typeof body === "string"
+              ? body
+              : JSON.stringify(body ?? {})
+            : undefined,
         }),
       );
     },
@@ -161,7 +165,8 @@ export async function runFormalSetup(client: FormalClient, ctx: TestContext): Pr
     password: FORMAL_PASSWORD,
   });
   const startText = await startRes.text();
-  if (startRes.status !== 200) throw new Error(`setup/start failed ${startRes.status}: ${startText}`);
+  if (startRes.status !== 200)
+    throw new Error(`setup/start failed ${startRes.status}: ${startText}`);
   const secret = (JSON.parse(startText) as { secret: string }).secret;
   const pending = ctx.sql.one<{ password_hash: string; totp_secret_ciphertext: string }>(
     "SELECT password_hash, totp_secret_ciphertext FROM pending_setup LIMIT 1",
@@ -169,7 +174,8 @@ export async function runFormalSetup(client: FormalClient, ctx: TestContext): Pr
   const code = await totpFor(secret, ctx.now());
   const finishRes = await client.request("POST", "/panel/api/auth/setup/finish", { code });
   const finishText = await finishRes.text();
-  if (finishRes.status !== 200) throw new Error(`setup/finish failed ${finishRes.status}: ${finishText}`);
+  if (finishRes.status !== 200)
+    throw new Error(`setup/finish failed ${finishRes.status}: ${finishText}`);
   const recoveryCodes = (JSON.parse(finishText) as { recoveryCodes: string[] }).recoveryCodes;
   const sessionCookie = sessionCookieFrom(finishRes, ctx.publicUrl);
   if (sessionCookie === null) throw new Error("setup/finish did not set a session cookie");
@@ -271,7 +277,10 @@ export interface PrincipalSet {
   accountId: string;
 }
 
-export async function makePrincipals(client: FormalClient, ctx: TestContext): Promise<PrincipalSet> {
+export async function makePrincipals(
+  client: FormalClient,
+  ctx: TestContext,
+): Promise<PrincipalSet> {
   const setup = await runFormalSetup(client, ctx);
   const accountId = setup.accountId;
   const now = ctx.now();
@@ -321,7 +330,11 @@ export async function makePrincipals(client: FormalClient, ctx: TestContext): Pr
   const keyWrongScope = await mkKey();
   // Only one real scope exists (debug:read); simulate a wrong-scope key with
   // a different scope string in the row — the router must still refuse it.
-  ctx.sql.run("UPDATE api_keys SET scopes = ? WHERE id = ?", JSON.stringify(["debug:write"]), keyWrongScope.id);
+  ctx.sql.run(
+    "UPDATE api_keys SET scopes = ? WHERE id = ?",
+    JSON.stringify(["debug:write"]),
+    keyWrongScope.id,
+  );
 
   const principals: Record<PrincipalName, Principal> = {
     none: { name: "none", category: "anonymous", ip: ipFor(0) },
@@ -435,7 +448,8 @@ function templateFromCondition(area: string, cond: string | null): string {
   const lenNeq = /rest\.length !== 1/.exec(cond);
   const total = lenMatch !== null ? Number(lenMatch[1]) : lenNeq !== null ? 1 : 1;
   const literals = new Map<string, string>();
-  for (const m of cond.matchAll(/([abcd]) === "([^"]+)"/g)) literals.set(m[1] as string, m[2] as string);
+  for (const m of cond.matchAll(/([abcd]) === "([^"]+)"/g))
+    literals.set(m[1] as string, m[2] as string);
   const segments: string[] = [area];
   const vars = ["a", "b", "c", "d"];
   for (let i = 1; i < total; i += 1) {
@@ -464,7 +478,27 @@ export function parseRouterRoutes(routerPath?: string): ParsedRoute[] {
   const dispatchEnd = source.indexOf("function unauthorized", dispatchStart);
   if (dispatchStart < 0 || dispatchEnd < 0) throw new Error("router dispatch() not found");
   const body = source.slice(dispatchStart, dispatchEnd);
-  const lines = body.split("\n");
+  // The formatter wraps long statements, so first rebuild logical lines:
+  // an `if (` whose parentheses span several physical lines is joined, and a
+  // brace-less `if (...)` is joined with its `return ...` continuation line.
+  const parenBalance = (text: string): number =>
+    (text.match(/\(/g) ?? []).length - (text.match(/\)/g) ?? []).length;
+  const lines: string[] = [];
+  let open = 0;
+  for (const raw of body.split("\n")) {
+    const prev = lines[lines.length - 1];
+    if (prev !== undefined && open > 0) {
+      lines[lines.length - 1] = `${prev.trimEnd()} ${raw.trim()}`
+        .replace(/\(\s+/g, "(")
+        .replace(/\s+\)/g, ")");
+      open += parenBalance(raw);
+    } else if (prev !== undefined && /^\s*if \(.+\)$/.test(prev) && /^\s*return\b/.test(raw)) {
+      lines[lines.length - 1] = `${prev.trimEnd()} ${raw.trim()}`;
+    } else {
+      lines.push(raw);
+      open = /^\s*if \(/.test(raw) ? parenBalance(raw) : 0;
+    }
+  }
 
   interface Frame {
     cond: string | null;
@@ -499,7 +533,9 @@ export function parseRouterRoutes(routerPath?: string): ParsedRoute[] {
 
     // Single-line method-check return (api-keys GET branch): the enclosing
     // if on the stack supplies the template.
-    const methodReturn = /request\.method\.toUpperCase\(\) === "([A-Z]+)".*return handle/.exec(line);
+    const methodReturn = /request\.method\.toUpperCase\(\) === "([A-Z]+)".*return handle/.exec(
+      line,
+    );
     if (methodReturn !== null) {
       const cond = stack.length > 0 ? (stack[stack.length - 1] as Frame).cond : null;
       add(templateFromCondition(area, cond), methodReturn[1] as string);
@@ -554,11 +590,11 @@ const PARAM_VALUES: Record<string, string> = {
 };
 
 /** Substitute concrete param values into a template (overridable per param). */
-export function concretize(
-  template: string,
-  overrides: Record<string, string> = {},
-): string {
-  return template.replace(/:([A-Za-z]+)/g, (_m, name: string) => overrides[name] ?? PARAM_VALUES[name] ?? "x");
+export function concretize(template: string, overrides: Record<string, string> = {}): string {
+  return template.replace(
+    /:([A-Za-z]+)/g,
+    (_m, name: string) => overrides[name] ?? PARAM_VALUES[name] ?? "x",
+  );
 }
 
 /** Response body + headers as one searchable string (headers incl. set-cookie). */
