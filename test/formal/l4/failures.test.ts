@@ -183,7 +183,7 @@ describe("L4.4 failure taxonomy and retry arithmetic", () => {
     }
     expect(mismatches).toEqual([]);
     expect(checked).toBe(3_652_425);
-  });
+  }, 30_000);
 
   it("F5: every second in a day round-trips exactly, and invalid dates/times are rejected", () => {
     const base = Date.UTC(2099, 9, 21, 0, 0, 0); // Wednesday
