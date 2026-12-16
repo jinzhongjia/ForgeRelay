@@ -32,7 +32,7 @@ export const DEBUG_NEVER_TABLES: ReadonlySet<string> = new Set([
   "pairing_keys",
   "token_leases",
   "installation_token_cache",
-  // v11 inbound webhooks: secret verifier and the idempotency ledger
+  // v12 inbound webhooks: secret verifier and the idempotency ledger
   // (internal state; the public endpoint list is a panel endpoint).
   "trigger_webhooks",
   "webhook_requests",

@@ -52,6 +52,7 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
   "failed",
   "timed_out",
   "rejected",
+  "cancelled",
 ]);
 
 /**

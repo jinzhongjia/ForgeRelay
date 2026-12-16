@@ -36,6 +36,7 @@ import {
   sessionHasTemporaryCredentials,
 } from "../executions/sessions";
 import {
+  clearSupersededRunReactions,
   expireDueExecutions,
   expireRunDeadlines,
   failExecution,
@@ -43,6 +44,8 @@ import {
   isTerminalExecutionStatus,
   nextExecutionTimerAt,
   nextRunDeadlineAt,
+  supersedeLiveExecutionsInTransaction,
+  type SupersededExecution,
 } from "../executions/lifecycle";
 
 // Dispatcher (implementation plan §7): resolves the daemon for the next
@@ -331,7 +334,7 @@ function insertExecutionRowSync(
     now,
   );
   ctx.sql.run(
-    "UPDATE step_runs SET status = CASE WHEN status IN ('succeeded', 'failed') THEN status ELSE 'spawning' END, updated_at = ? WHERE id = ?",
+    "UPDATE step_runs SET status = CASE WHEN status IN ('succeeded', 'failed', 'cancelled') THEN status ELSE 'spawning' END, updated_at = ? WHERE id = ?",
     now,
     input.stepRunId,
   );
@@ -375,7 +378,8 @@ export async function tryDispatchRun(
     run.status === "succeeded" ||
     run.status === "failed" ||
     run.status === "timed_out" ||
-    run.status === "rejected"
+    run.status === "rejected" ||
+    run.status === "cancelled"
   ) {
     return "failed";
   }
@@ -614,6 +618,7 @@ export async function tryDispatchRun(
   };
   let effectiveHardDeadlineAt = hardDeadlineAt;
   let effectiveStartupDeadlineAt = startupDeadlineAt;
+  let supersededExecutions: SupersededExecution[] = [];
 
   // F7: atomic claim — re-validate daemon state, count live executions,
   // check for an active execution on this run, claim the step, and insert
@@ -653,6 +658,7 @@ export async function tryDispatchRun(
       let reused = false;
       let sessionAgentId: string | null = null;
       let sessionWorkspaceId: string | null = null;
+      let supersedeIds: string[] = [];
       if (continuationKey !== null) {
         const currentSession = getAgentSessionByKey(ctx, run.project_id, continuationKey);
         let createNew = true;
@@ -682,6 +688,12 @@ export async function tryDispatchRun(
           } else if (activeIds.length > 0) {
             createNew = false;
             reused = true;
+            // Steering a live continuation: only the newest message owns
+            // the agent. Older live executions are cancelled atomically
+            // below once deadlines are inherited. If the agent is still
+            // being created (agentId null), the create_agent response
+            // handler supersedes older waiters after the agent exists.
+            if (currentSession.agentId !== null) supersedeIds = activeIds;
           } else if (currentSession.agentId === null) {
             // A previous creation failed or was abandoned before an agent
             // was attached; start a fresh session.
@@ -731,6 +743,9 @@ export async function tryDispatchRun(
             effectiveHardDeadlineAt,
           );
         }
+        if (supersedeIds.length > 0) {
+          supersededExecutions = supersedeLiveExecutionsInTransaction(ctx, supersedeIds);
+        }
       }
 
       if (stepNow.execution_id === "") {
@@ -778,6 +793,19 @@ export async function tryDispatchRun(
       daemon.id,
       "continuation_settings_mismatch",
     );
+  }
+
+  if (supersededExecutions.length > 0) {
+    await clearSupersededRunReactions(ctx, supersededExecutions);
+    for (const item of supersededExecutions) {
+      if (item.runTransitioned) {
+        ctx.log("info", "dispatcher.continuation_superseded", {
+          runId: run.id,
+          supersededRunId: item.runId,
+          supersededExecutionId: item.executionId,
+        });
+      }
+    }
   }
 
   // Mint the scoped GitHub token and record its lease BEFORE the token can
@@ -861,7 +889,7 @@ export async function tryDispatchRun(
         // of resending create_agent without a GitHub token.
         ctx.sql.transaction(() => {
           ctx.sql.run(
-            "DELETE FROM executions WHERE id = ? AND status NOT IN ('succeeded', 'failed')",
+            "DELETE FROM executions WHERE id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')",
             executionId,
           );
           ctx.sql.run(
@@ -918,7 +946,7 @@ export async function tryDispatchRun(
 
   ctx.sql.transaction(() => {
     ctx.sql.run(
-      "UPDATE trigger_runs SET status = 'running', updated_at = ? WHERE id = ? AND status NOT IN ('succeeded', 'failed', 'timed_out', 'rejected')",
+      "UPDATE trigger_runs SET status = 'running', updated_at = ? WHERE id = ? AND status NOT IN ('succeeded', 'failed', 'timed_out', 'rejected', 'cancelled')",
       ctx.now(),
       run.id,
     );

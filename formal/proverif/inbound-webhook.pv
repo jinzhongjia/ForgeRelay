@@ -1,7 +1,7 @@
 (* =====================================================================
  * inbound-webhook.pv — inbound webhook endpoint Bearer-secret auth (L3)
  * Code: src/webhooks/inbound.ts (handleInboundWebhook, hashWebhookSecret,
- *       timingSafeEqual) + src/db/schema.ts v11 trigger_webhooks; issue #7.
+ *       timingSafeEqual) + src/db/schema.ts v12 trigger_webhooks; issue #7.
  *
  * Protocol (modelled):
  *   Panel creates an endpoint: endpoint id (public `whk_...`) and a fresh

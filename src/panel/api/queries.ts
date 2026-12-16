@@ -248,7 +248,7 @@ export function getOverviewData(sql: Sql, services: PanelServices, now: number):
 
 // --- Activity -------------------------------------------------------------------------
 
-export const RUN_STATUSES = ["accepted", "queued", "running", "succeeded", "failed", "timed_out", "rejected"] as const;
+export const RUN_STATUSES = ["accepted", "queued", "running", "succeeded", "failed", "timed_out", "rejected", "cancelled"] as const;
 
 export function listRunRows(
   sql: Sql,

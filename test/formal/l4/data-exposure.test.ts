@@ -250,7 +250,7 @@ const EXPECTED: Record<string, TableSpec> = {
     api: ["client_name", "scopes", "client_ip", "created_at", "expires_at"],
     debug: [],
   },
-  // v11 inbound webhook endpoints: GET /panel/api/webhooks exposes the
+  // v12 inbound webhook endpoints: GET /panel/api/webhooks exposes the
   // endpoint id, project/trigger association, enabled flag, last use and
   // timestamps. secret_hash and the per-endpoint rate window counters are
   // never returned or debug-exported (the table is a DEBUG_NEVER_TABLES).
@@ -522,7 +522,7 @@ async function seedCanaries(ctx: TestContext): Promise<{
   ins(ctx, "delivery_checks", { delivery_guid: C("delivery_checks", "delivery_guid"), checked_at: N("delivery_checks", "checked_at") });
   ins(ctx, "audit_log", { at: N("audit_log", "at"), actor: C("audit_log", "actor"), action: C("audit_log", "action"), target: C("audit_log", "target"), detail: JSON.stringify({ x: C("audit_log", "detail") }) });
 
-  // v11 inbound webhooks: public view fields are classified api; the
+  // v12 inbound webhooks: public view fields are classified api; the
   // secret verifier / rate windows stay hidden and the ledger is internal.
   ins(ctx, "trigger_webhooks", {
     endpoint_id: C("trigger_webhooks", "endpoint_id"),
