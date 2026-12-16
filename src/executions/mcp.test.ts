@@ -10,6 +10,7 @@ import {
 } from "./completion";
 import { createDispatcher } from "../daemons/dispatcher";
 import type { Dispatcher } from "../daemons/types";
+import { UpstreamFailure } from "../failures";
 
 describe("completion tokens", () => {
   it("derives deterministically, hashes for storage, and verifies in constant time", async () => {
@@ -341,6 +342,73 @@ describe("execution MCP endpoint", () => {
     expect(sixth.isError).toBe(true);
     expect(sixth.text).toContain("limit");
     expect(ctx.fakes.github.calls.filter((c) => c.method === "createComment")).toHaveLength(5);
+  });
+
+  it("reply delivery failure logs and returns the same redacted correlation reference", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const secret = "ghp_0123456789abcdefABCDEF0123";
+    ctx.fakes.github.createComment = async () => {
+      throw new UpstreamFailure(`GitHub token ${secret} was rejected`, "network");
+    };
+
+    const response = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "reply", arguments: { body: "working on it" } },
+      }),
+    );
+    const json = (await response.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    const text = json.result.content[0]?.text ?? "";
+    expect(json.result.isError).toBe(true);
+    expect(text).toContain("Output delivery failed because GitHub could not be reached.");
+    const reference = /quote reference ([0-9a-f]{16}) when reporting it\./u.exec(text)?.[1];
+    expect(reference).toBeDefined();
+    expect(text).not.toContain(secret);
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "execution_mcp.reply_failed");
+    expect(log).toBeDefined();
+    expect(log?.level).toBe("error");
+    expect(log?.fields?.["reference"]).toBe(reference);
+    expect(log?.fields?.["failureKind"]).toBe("network");
+    expect(log?.fields?.["executionId"]).toBe(executionId);
+    expect(JSON.stringify(log?.fields)).not.toContain(secret);
+  });
+
+  it("reply permission failure has clear fixed copy and no correlation reference", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    ctx.fakes.github.createComment = async () => {
+      throw new UpstreamFailure("permission denied by GitHub", "forbidden");
+    };
+
+    const response = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "reply", arguments: { body: "working on it" } },
+      }),
+    );
+    const json = (await response.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    const text = json.result.content[0]?.text ?? "";
+    expect(text).toBe(
+      "Output delivery failed because the GitHub App does not have permission to comment on this issue or pull request.",
+    );
+    expect(text).not.toContain("reference");
+    const log = ctx.fakes.logs.find((entry) => entry.event === "execution_mcp.reply_failed");
+    expect(log?.level).toBe("warn");
+    expect(log?.fields?.["failureKind"]).toBe("forbidden");
   });
 
   it("finish_execution with status failed fails the run with the summary as reason", async () => {

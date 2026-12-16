@@ -17,6 +17,7 @@ import { nextSent } from "../../../test/daemon-providers";
 import { responseCookieValue } from "./http";
 import { PANEL_CONTENT_SECURITY_POLICY } from "../security-headers";
 import type { PanelDeps, PanelServices } from "../services";
+import { UpstreamFailure } from "../../failures";
 
 // Panel JSON API tests (docs/panel-spa-plan.md §2/§3): every endpoint's
 // happy path through the real router wiring (Access check -> API), plus
@@ -1012,6 +1013,55 @@ describe("panel API: github", () => {
     expect(actions).toContain("github.sync");
     expect(actions).toContain("github.repository.enabled.set");
     expect(actions).toContain("receipt.replay");
+  });
+
+  it("unexpected handler failure returns a correlated redacted internal error", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const secret = "ghp_0123456789abcdefABCDEF0123";
+    services.syncGitHub = async () => {
+      throw new Error(`SQL UPDATE secrets SET token='${secret}' failed`);
+    };
+    const deps = makeDeps(ctx, services);
+
+    const response = await api(postJson("/panel/api/github/sync", {}), deps);
+    expect(response.status).toBe(500);
+    const body = await jsonBody(response);
+    expect(body.error.code).toBe("internal_error");
+    expect(body.error.reference).toMatch(/^[0-9a-f]{16}$/u);
+    expect(body.error.message).toContain(`quote reference ${body.error.reference}`);
+    expect(JSON.stringify(body)).not.toContain(secret);
+    expect(JSON.stringify(body)).not.toContain("SQL UPDATE");
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "panel_api.handler_error");
+    expect(log).toBeDefined();
+    expect(log?.level).toBe("error");
+    expect(log?.fields?.["reference"]).toBe(body.error.reference);
+    expect(log?.fields?.["failureKind"]).toBe("internal");
+    expect(log?.fields?.["path"]).toBe("/panel/api/github/sync");
+    expect(JSON.stringify(log?.fields)).not.toContain(secret);
+  });
+
+  it("unexpected forbidden failure has fixed copy and no user-facing reference", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    services.syncGitHub = async () => {
+      throw new UpstreamFailure("permission denied by GitHub", "forbidden");
+    };
+    const deps = makeDeps(ctx, services);
+
+    const response = await api(postJson("/panel/api/github/sync", {}), deps);
+    expect(response.status).toBe(500);
+    const body = await jsonBody(response);
+    expect(body.error).toEqual({
+      code: "internal_error",
+      message: "upstream permission denied",
+    });
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "panel_api.handler_error");
+    expect(log?.level).toBe("warn");
+    expect(log?.fields?.["failureKind"]).toBe("forbidden");
+    expect(typeof log?.fields?.["reference"]).toBe("string");
   });
 });
 

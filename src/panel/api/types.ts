@@ -38,6 +38,8 @@ export interface ApiErrorBody {
     code: string;
     message: string;
     details?: unknown;
+    /** Log-correlation id for unexpected retryable/internal failures. */
+    reference?: string;
   };
 }
 

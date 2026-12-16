@@ -1,5 +1,12 @@
 import type { HubContext } from "../hub/context";
 import { formatHubComment } from "../hub/comment-format";
+import {
+  failureReference,
+  reportFailure,
+  shouldCorrelateFailure,
+  withReference,
+  type FailureKind,
+} from "../failures";
 import { verifyCompletionToken } from "./completion";
 import { getAgentSessionById } from "./sessions";
 import { finishExecution, getExecution, isTerminalExecutionStatus } from "./lifecycle";
@@ -97,6 +104,46 @@ function toolSuccess(text: string): Record<string, unknown> {
 
 function toolFailure(text: string): Record<string, unknown> {
   return { content: [{ type: "text", text }], isError: true };
+}
+
+/** Fixed user-visible copy for reply delivery; never upstream text or stack. */
+function replyFailureMessage(kind: FailureKind, reference: string): string {
+  let message: string;
+  switch (kind) {
+    case "authentication":
+      message = "Output delivery failed because GitHub authentication failed.";
+      break;
+    case "forbidden":
+      message =
+        "Output delivery failed because the GitHub App does not have permission to comment on this issue or pull request.";
+      break;
+    case "notFound":
+      message = "Output delivery failed because the target issue or pull request was not found.";
+      break;
+    case "conflict":
+      message =
+        "Output delivery failed because GitHub reports a conflicting state for this issue or pull request.";
+      break;
+    case "validation":
+      message = "Output delivery failed because GitHub rejected the comment.";
+      break;
+    case "rateLimited":
+      message = "Output delivery failed because GitHub rate limited the request.";
+      break;
+    case "network":
+      message = "Output delivery failed because GitHub could not be reached.";
+      break;
+    case "timeout":
+      message = "Output delivery failed because the GitHub request timed out.";
+      break;
+    case "upstreamUnavailable":
+      message = "Output delivery failed because GitHub is unavailable.";
+      break;
+    case "internal":
+      message = "Output delivery failed.";
+      break;
+  }
+  return shouldCorrelateFailure(kind) ? withReference(message, reference) : message;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -293,8 +340,15 @@ async function callTool(
           publicUrl: ctx.publicUrl,
         }),
       );
-    } catch {
-      return toolFailure("Output delivery failed.");
+    } catch (error) {
+      const reference = failureReference(ctx.randomBytes);
+      const report = reportFailure(error, {
+        log: ctx.log,
+        event: "execution_mcp.reply_failed",
+        reference,
+        fields: { executionId, runId: run.id },
+      });
+      return toolFailure(replyFailureMessage(report.kind, report.reference));
     }
     // Count only replies that were actually posted (F22).
     const merged = { ...execution.launchIntent, _replyCount: replyCount + 1 };
