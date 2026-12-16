@@ -2,6 +2,13 @@ import { authenticateApiKey, parseScopes } from "../../auth/apikeys";
 import { clientIp } from "../../auth/ratelimit";
 import { getSessionByToken, sessionTokenFromRequest, touchSession } from "../../auth/sessions";
 import { getAccountById } from "../../auth/setup";
+import {
+  failureReference,
+  reportFailure,
+  shouldCorrelateFailure,
+  withReference,
+  type FailureKind,
+} from "../../failures";
 import type { PanelDeps, PanelSecretFlags } from "../services";
 import {
   ApiError,
@@ -579,6 +586,32 @@ async function resolvePrincipal(
   return { kind: "anonymous" };
 }
 
+/** Fixed copy for an unexpected handler failure; never exception text. */
+function panelFailureMessage(kind: FailureKind): string {
+  switch (kind) {
+    case "authentication":
+      return "upstream authentication failed";
+    case "forbidden":
+      return "upstream permission denied";
+    case "notFound":
+      return "upstream resource not found";
+    case "conflict":
+      return "upstream conflict";
+    case "validation":
+      return "upstream request validation failed";
+    case "rateLimited":
+      return "upstream rate limit";
+    case "network":
+      return "upstream network error";
+    case "timeout":
+      return "upstream timeout";
+    case "upstreamUnavailable":
+      return "upstream service unavailable";
+    case "internal":
+      return "internal error";
+  }
+}
+
 export async function handlePanelApi(request: Request, deps: PanelApiDeps): Promise<Response> {
   let url: URL;
   try {
@@ -589,46 +622,57 @@ export async function handlePanelApi(request: Request, deps: PanelApiDeps): Prom
   const { ctx } = deps;
   const env = deps.env ?? {};
 
-  const principal = await resolvePrincipal(request, deps, url);
-  if (principal instanceof Response) return principal;
-
-  // Authorization gate (§5): public auth endpoints run anonymously;
-  // debug accepts session or API key; everything else needs a session.
-  if (!isPublicAuthRoute(request.method, url.pathname)) {
-    if (isDebugRoute(url.pathname)) {
-      if (principal.kind === "anonymous") return unauthorized();
-    } else if (principal.kind !== "session") {
-      ctx.log("warn", "panel.auth_required", { path: url.pathname });
-      return unauthorized();
-    }
-  }
-
-  const username =
-    principal.kind === "apikey"
-      ? `apikey:${principal.prefix}`
-      : principal.kind === "session"
-        ? principal.username
-        : "";
-
-  const ac: PanelApiContext = {
-    ctx,
-    services: deps.services,
-    env,
-    principal,
-    username,
-    setupToken: deps.setupToken ?? "",
-    passwordIterations: deps.passwordIterations,
-    secretFlags: deps.secretFlags ?? resolveSecretFlags(deps),
-    url,
-    request,
-  };
-
   try {
+    const principal = await resolvePrincipal(request, deps, url);
+    if (principal instanceof Response) return principal;
+
+    // Authorization gate (§5): public auth endpoints run anonymously;
+    // debug accepts session or API key; everything else needs a session.
+    if (!isPublicAuthRoute(request.method, url.pathname)) {
+      if (isDebugRoute(url.pathname)) {
+        if (principal.kind === "anonymous") return unauthorized();
+      } else if (principal.kind !== "session") {
+        ctx.log("warn", "panel.auth_required", { path: url.pathname });
+        return unauthorized();
+      }
+    }
+
+    const username =
+      principal.kind === "apikey"
+        ? `apikey:${principal.prefix}`
+        : principal.kind === "session"
+          ? principal.username
+          : "";
+
+    const ac: PanelApiContext = {
+      ctx,
+      services: deps.services,
+      env,
+      principal,
+      username,
+      setupToken: deps.setupToken ?? "",
+      passwordIterations: deps.passwordIterations,
+      secretFlags: deps.secretFlags ?? resolveSecretFlags(deps),
+      url,
+      request,
+    };
+
     return await dispatch(ac);
   } catch (error) {
     if (error instanceof ApiError) return errorResponse(error);
-    const detail = error instanceof Error ? error.message : "internal error";
-    ctx.log("error", "panel_api.handler_error", { path: url.pathname, message: detail });
-    return jsonResponse(errorBody("internal_error", "internal error"), 500);
+    const reference = failureReference(ctx.randomBytes);
+    const report = reportFailure(error, {
+      log: ctx.log,
+      event: "panel_api.handler_error",
+      reference,
+      fields: { path: url.pathname },
+    });
+    const message = panelFailureMessage(report.kind);
+    const visible = shouldCorrelateFailure(report.kind)
+      ? withReference(message, report.reference)
+      : message;
+    const body = errorBody("internal_error", visible);
+    if (shouldCorrelateFailure(report.kind)) body.error.reference = report.reference;
+    return jsonResponse(body, 500);
   }
 }

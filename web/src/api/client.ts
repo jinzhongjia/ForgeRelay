@@ -451,10 +451,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post(`/receipts/${seg(receiptId)}/replay`, {}),
 
     webhooks: (): Promise<WebhooksResponse> => get("/webhooks"),
-    createWebhook: (
-      projectId: string,
-      triggerName: string,
-    ): Promise<WebhookSecretResponse> => {
+    createWebhook: (projectId: string, triggerName: string): Promise<WebhookSecretResponse> => {
       const body: CreateWebhookEndpointRequest = { projectId, triggerName };
       return post("/webhooks", body);
     },

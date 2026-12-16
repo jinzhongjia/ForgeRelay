@@ -138,11 +138,7 @@ function daemonIdForSlug(ctx: HubContext, slug: string): string | null {
   return row?.id ?? null;
 }
 
-function ensureWakeup(
-  ctx: HubContext,
-  runId: string,
-  decision: RoutingDecision,
-): void {
+function ensureWakeup(ctx: HubContext, runId: string, decision: RoutingDecision): void {
   const now = ctx.now();
   const waitingForDaemonId = daemonIdForSlug(ctx, decision.daemonSlug);
   ctx.sql.run(
@@ -172,7 +168,8 @@ export async function processWebhookReceipt(
   }
   const config = active.config;
   const trigger: CompiledTrigger | undefined = config.triggers.find(
-    (candidate) => candidate.name === payload.triggerName && candidate.on === WEBHOOK_RECEIVED_EVENT,
+    (candidate) =>
+      candidate.name === payload.triggerName && candidate.on === WEBHOOK_RECEIVED_EVENT,
   );
   if (trigger === undefined) {
     dropReceipt(ctx, receiptId, "no_match");

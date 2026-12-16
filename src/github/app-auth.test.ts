@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { createAppJwt, GitHubApiError, InstallationTokens } from "./app-auth";
+import { createAppJwt, GitHubApiError, InstallationTokens, githubFetchJson } from "./app-auth";
+import { UpstreamFailure, retryAdvice } from "../failures";
 import type { FetchLike } from "./app-auth";
 import { base64urlDecode, decryptToken } from "../security/crypto";
 import { migrate } from "../db/schema";
@@ -290,5 +291,263 @@ describe("InstallationTokens", () => {
     expect(failure).toBeInstanceOf(GitHubApiError);
     expect((failure as GitHubApiError).status).toBe(500);
     expect((failure as GitHubApiError).message).toContain("boom from github");
+  });
+});
+
+async function githubFetchFailure(response: Response): Promise<unknown> {
+  const recorded: RecordedRequest[] = [];
+  const fetchFn = makeFakeFetch(() => response, recorded);
+  return githubFetchJson({
+    fetchFn,
+    url: "https://api.github.test/example",
+    token: "test-token-never-logged",
+  }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+}
+
+async function githubThrowFailure(thrown: unknown): Promise<unknown> {
+  const recorded: RecordedRequest[] = [];
+  const fetchFn = makeFakeFetch(() => {
+    throw thrown;
+  }, recorded);
+  return githubFetchJson({
+    fetchFn,
+    url: "https://api.github.test/example",
+    token: "test-token-never-logged",
+  }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+}
+
+describe("githubFetchJson failure classification", () => {
+  it.each([
+    [401, "authentication"],
+    [404, "notFound"],
+    [410, "notFound"],
+    [409, "conflict"],
+    [422, "validation"],
+    [500, "upstreamUnavailable"],
+    [503, "upstreamUnavailable"],
+  ] as const)("GitHub status %i becomes kind %s", async (status, kind) => {
+    const failure = await githubFetchFailure(
+      Response.json({ message: "github failure" }, { status }),
+    );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    expect((failure as GitHubApiError).kind).toBe(kind);
+    expect((failure as GitHubApiError).status).toBe(status);
+    expect((failure as GitHubApiError).statusCode).toBe(status);
+  });
+
+  it("classifies a rate-limit-shaped 403 as rateLimited and converts x-ratelimit-reset", async () => {
+    const resetSeconds = Math.floor((NOW + 90_000) / 1000);
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "API rate limit exceeded" },
+        {
+          status: 403,
+          headers: {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(resetSeconds),
+          },
+        },
+      ),
+    );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    const apiError = failure as GitHubApiError;
+    expect(apiError.kind).toBe("rateLimited");
+    expect(apiError.retryAtMs).toBe(resetSeconds * 1000);
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 90_000 });
+  });
+
+  it("classifies a plain 403 as forbidden even when ordinary rate-limit headers exist", async () => {
+    const resetSeconds = Math.floor((NOW + 90_000) / 1000);
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "Resource not accessible by integration" },
+        {
+          status: 403,
+          headers: {
+            "x-ratelimit-remaining": "4999",
+            "x-ratelimit-reset": String(resetSeconds),
+          },
+        },
+      ),
+    );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    const apiError = failure as GitHubApiError;
+    expect(apiError.kind).toBe("forbidden");
+    expect(apiError.retryAtMs).toBeUndefined();
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: false });
+  });
+
+  it("parses Retry-After delta seconds on a secondary-rate-limit 403", async () => {
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "You have exceeded a secondary rate limit" },
+        { status: 403, headers: { "retry-after": "60" } },
+      ),
+    );
+    const apiError = failure as GitHubApiError;
+    expect(apiError.kind).toBe("rateLimited");
+    expect(apiError.retryAfterMs).toBe(60_000);
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 60_000 });
+    const wrapped = new Error("outer wrapper", { cause: apiError });
+    expect(retryAdvice(wrapped, NOW)).toEqual({ retryable: true, retryAfterMs: 60_000 });
+  });
+
+  it("does not use the primary reset window as a secondary-rate-limit retry bound", async () => {
+    const resetSeconds = Math.floor((NOW + 3_600_000) / 1000);
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "You have exceeded a secondary rate limit" },
+        {
+          status: 403,
+          headers: {
+            "retry-after": "60",
+            "x-ratelimit-remaining": "4999",
+            "x-ratelimit-reset": String(resetSeconds),
+          },
+        },
+      ),
+    );
+    const apiError = failure as GitHubApiError;
+    expect(apiError.kind).toBe("rateLimited");
+    expect(apiError.retryAfterMs).toBe(60_000);
+    expect(apiError.retryAtMs).toBeUndefined();
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 60_000 });
+  });
+
+  it("parses Retry-After HTTP dates on a secondary-rate-limit 403", async () => {
+    const retryAt = NOW + 120_000;
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "You have exceeded a secondary rate limit" },
+        { status: 403, headers: { "retry-after": new Date(retryAt).toUTCString() } },
+      ),
+    );
+    const apiError = failure as GitHubApiError;
+    expect(apiError.kind).toBe("rateLimited");
+    expect(apiError.retryAtMs).toBe(retryAt);
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 120_000 });
+  });
+
+  it("classifies 429 as rateLimited without requiring proof headers", async () => {
+    const failure = await githubFetchFailure(
+      Response.json({ message: "too many requests" }, { status: 429 }),
+    );
+    expect((failure as GitHubApiError).kind).toBe("rateLimited");
+  });
+
+  it("keeps Retry-After timing on retryable upstream 5xx failures", async () => {
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "service unavailable" },
+        { status: 503, headers: { "retry-after": "30" } },
+      ),
+    );
+    const apiError = failure as GitHubApiError;
+    expect(apiError.kind).toBe("upstreamUnavailable");
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 30_000 });
+  });
+
+  it("uses the later of Retry-After and x-ratelimit-reset", async () => {
+    const resetSeconds = Math.floor((NOW + 90_000) / 1000);
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "too many requests" },
+        {
+          status: 429,
+          headers: {
+            "retry-after": "60",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(resetSeconds),
+          },
+        },
+      ),
+    );
+    const apiError = failure as GitHubApiError;
+    expect(apiError.retryAfterMs).toBe(60_000);
+    expect(apiError.retryAtMs).toBe(resetSeconds * 1000);
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 90_000 });
+  });
+
+  it("invalid and expired retry metadata never yields negative or NaN advice", async () => {
+    const failure = await githubFetchFailure(
+      Response.json(
+        { message: "too many requests" },
+        {
+          status: 429,
+          headers: {
+            "retry-after": "not-a-timeout",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": "invalid",
+          },
+        },
+      ),
+    );
+    const apiError = failure as GitHubApiError;
+    expect(apiError.retryAfterMs).toBeUndefined();
+    expect(apiError.retryAtMs).toBeUndefined();
+    expect(retryAdvice(apiError, NOW)).toEqual({ retryable: true, retryAfterMs: 0 });
+
+    const expired = await githubFetchFailure(
+      Response.json(
+        { message: "too many requests" },
+        {
+          status: 429,
+          headers: {
+            "retry-after": new Date(NOW - 1_000).toUTCString(),
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor((NOW - 1_000) / 1000)),
+          },
+        },
+      ),
+    );
+    const advice = retryAdvice(expired as GitHubApiError, NOW);
+    expect(advice).toEqual({ retryable: true, retryAfterMs: 0 });
+    if (advice.retryable) {
+      expect(Number.isNaN(advice.retryAfterMs)).toBe(false);
+      expect(advice.retryAfterMs).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("converts connection failure to network and preserves the original cause", async () => {
+    const cause = Object.assign(new TypeError("connect failed"), { code: "ECONNRESET" });
+    const failure = await githubThrowFailure(cause);
+    expect(failure).toBeInstanceOf(UpstreamFailure);
+    const upstream = failure as UpstreamFailure;
+    expect(upstream.kind).toBe("network");
+    expect(upstream.cause).toBe(cause);
+    expect(retryAdvice(upstream, NOW)).toEqual({ retryable: true, retryAfterMs: 0 });
+  });
+
+  it("converts fetch timeout errors to timeout and preserves the original cause", async () => {
+    const cause = new DOMException("The operation timed out", "TimeoutError");
+    const failure = await githubThrowFailure(cause);
+    expect(failure).toBeInstanceOf(UpstreamFailure);
+    const upstream = failure as UpstreamFailure;
+    expect(upstream.kind).toBe("timeout");
+    expect(upstream.cause).toBe(cause);
+    expect(retryAdvice(upstream, NOW)).toEqual({ retryable: true, retryAfterMs: 0 });
+  });
+
+  it("converts response body read failures to network failures with a cause", async () => {
+    const cause = Object.assign(new TypeError("stream reset"), { code: "ECONNRESET" });
+    const response = {
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      text: async () => {
+        throw cause;
+      },
+    } as unknown as Response;
+    const failure = await githubFetchFailure(response);
+    expect(failure).toBeInstanceOf(UpstreamFailure);
+    const upstream = failure as UpstreamFailure;
+    expect(upstream.kind).toBe("network");
+    expect(upstream.cause).toBe(cause);
   });
 });

@@ -247,12 +247,17 @@ describe("L4 canary: no secret leaves its channel", () => {
     ctx.sql.run(
       "INSERT INTO trigger_webhooks (endpoint_id, project_id, trigger_name, secret_hash, enabled, rate_window_start, rate_window_count, last_used_at, created_at, updated_at) " +
         "VALUES ('whk_canaryendpoint000000', ?, 'canary-hook', ?, 1, 0, 0, ?, ?, ?)",
-      h.projectId, seedCanary("CANARY_webhook_secret_hash_x9f27"), ctx.now(), ctx.now(), ctx.now(),
+      h.projectId,
+      seedCanary("CANARY_webhook_secret_hash_x9f27"),
+      ctx.now(),
+      ctx.now(),
+      ctx.now(),
     );
     ctx.sql.run(
       "INSERT INTO webhook_requests (endpoint_id, idempotency_key, request_hash, run_id, receipt_id, created_at) " +
         "VALUES ('whk_canaryendpoint000000', 'canary-idem', ?, 'canary-run', 'canary-receipt', ?)",
-      seedCanary("CANARY_webhook_request_hash_x9f27"), ctx.now(),
+      seedCanary("CANARY_webhook_request_hash_x9f27"),
+      ctx.now(),
     );
     ctx.sql.run(
       "INSERT INTO daemons (id, slug, machine_id, name, hostname, platform, version, permissions, credential_verifier, idempotency_key, status, generation, max_concurrent, connected, last_seen_at, created_at) " +
@@ -369,7 +374,10 @@ describe("L4 canary: no secret leaves its channel", () => {
     );
     const webhookCreateText = await record("webhooks/create", webhookCreateRes);
     expect(webhookCreateRes.status).toBe(201);
-    const createdHook = JSON.parse(webhookCreateText) as { secret: string; endpoint: { endpointId: string } };
+    const createdHook = JSON.parse(webhookCreateText) as {
+      secret: string;
+      endpoint: { endpointId: string };
+    };
     addCanary(createdHook.secret, "webhook secret (create)");
     recorded[recorded.length - 1]?.allowed.add(createdHook.secret);
     const storedHash = ctx.sql.one<{ secret_hash: string }>(

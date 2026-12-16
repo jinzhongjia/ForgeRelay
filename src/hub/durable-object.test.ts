@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class DurableObject {
@@ -21,6 +21,28 @@ import { HubDO } from "./durable-object";
 
 interface FakeControl {
   failMigrate: boolean;
+  alarmAt: number | null;
+  setAlarmCalls: number[];
+  deleteAlarmCalls: number;
+  getAlarmCalls: number;
+  failSetAlarm: boolean;
+  failDeleteAlarm: boolean;
+  failGetAlarm: boolean;
+  setAlarmHook?: () => Promise<void>;
+}
+
+function makeControl(overrides: Partial<FakeControl> = {}): FakeControl {
+  return {
+    failMigrate: false,
+    alarmAt: null,
+    setAlarmCalls: [],
+    deleteAlarmCalls: 0,
+    getAlarmCalls: 0,
+    failSetAlarm: false,
+    failDeleteAlarm: false,
+    failGetAlarm: false,
+    ...overrides,
+  };
 }
 
 function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
@@ -34,7 +56,7 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function makeFakeState(control: FakeControl): unknown {
+function makeFakeState(control: FakeControl) {
   const db = new DatabaseSync(":memory:");
   let depth = 0;
 
@@ -91,8 +113,22 @@ function makeFakeState(control: FakeControl): unknown {
       }
       return fn();
     },
-    setAlarm: async (): Promise<void> => undefined,
-    deleteAlarm: async (): Promise<void> => undefined,
+    setAlarm: async (at: number): Promise<void> => {
+      control.setAlarmCalls.push(at);
+      if (control.setAlarmHook !== undefined) await control.setAlarmHook();
+      if (control.failSetAlarm) throw new Error("transient setAlarm failure");
+      control.alarmAt = at;
+    },
+    deleteAlarm: async (): Promise<void> => {
+      control.deleteAlarmCalls += 1;
+      if (control.failDeleteAlarm) throw new Error("transient deleteAlarm failure");
+      control.alarmAt = null;
+    },
+    getAlarm: async (): Promise<number | null> => {
+      control.getAlarmCalls += 1;
+      if (control.failGetAlarm) throw new Error("transient getAlarm failure");
+      return control.alarmAt;
+    },
   };
 
   return {
@@ -103,18 +139,110 @@ function makeFakeState(control: FakeControl): unknown {
   };
 }
 
-describe("HubDO migrate gate (R7)", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+type FakeState = ReturnType<typeof makeFakeState>;
+
+interface HubInternals {
+  alarmWriteQueue: Promise<void>;
+  alarmMemory: unknown;
+  migrateError: unknown;
+  armAlarm(): Promise<void>;
+}
+
+function internals(hub: HubDO): HubInternals {
+  return hub as unknown as HubInternals;
+}
+
+async function flushAlarmWrites(hub: HubDO): Promise<void> {
+  await internals(hub).alarmWriteQueue;
+}
+
+function seedNextAlarmAt(state: FakeState, at: number): void {
+  for (const key of ["next_reconcile_at", "next_github_sync_at", "next_retention_at"]) {
+    state.storage.sql.exec(
+      "INSERT INTO meta (key, value) VALUES (?, ?) " +
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      key,
+      String(at),
+    );
+  }
+}
+
+function seedAttachedDaemon(state: FakeState, now: number): void {
+  state.storage.sql.exec(
+    "INSERT INTO daemons (" +
+      "id, slug, name, permissions, credential_verifier, status, generation, " +
+      "max_concurrent, connected, created_at" +
+      ") VALUES ('daemon-1', 'daemon-1', 'Daemon 1', '[]', 'test-verifier', 'active', 1, 1, 1, ?)",
+    now,
+  );
+}
+
+function resetAlarmCounts(control: FakeControl): void {
+  control.setAlarmCalls.length = 0;
+  control.deleteAlarmCalls = 0;
+  control.getAlarmCalls = 0;
+}
+
+function mockNow(start = 1_700_000_000_000): { value: number; advance(ms: number): void } {
+  const clock = {
+    value: start,
+    advance(ms: number): void {
+      clock.value += ms;
+    },
+  };
+  vi.spyOn(Date, "now").mockImplementation(() => clock.value);
+  return clock;
+}
+
+function makeHub(control: FakeControl): { hub: HubDO; state: FakeState } {
+  const state = makeFakeState(control);
+  const hub = new HubDO(state as never, {} as never);
+  return { hub, state };
+}
+
+const unattachedWs = {
+  deserializeAttachment: (): null => null,
+};
+
+const attachedWs = {
+  deserializeAttachment: (): unknown => ({
+    daemonId: "daemon-1",
+    generation: 1,
+    sessionProtocol: "session-v1",
+  }),
+};
+
+async function sendFrame(hub: HubDO): Promise<void> {
+  await hub.webSocketMessage(unattachedWs as never, "{}");
+}
+
+async function sendAgentStreamFrame(hub: HubDO): Promise<void> {
+  await hub.webSocketMessage(
+    attachedWs as never,
+    JSON.stringify({
+      type: "agent_stream",
+      agentId: "agent-with-no-live-execution",
+      event: { type: "timeline" },
+    }),
+  );
+}
+
+let logs: string[] = [];
+
+beforeEach(() => {
+  logs = [];
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    logs.push(args.map(String).join(" "));
   });
+});
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("HubDO migrate gate (R7)", () => {
   it("gates every entry point while migrate fails, then recovers on retry", async () => {
-    const control: FakeControl = { failMigrate: true };
-    const logs: string[] = [];
-    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
-      logs.push(args.map(String).join(" "));
-    });
-
+    const control = makeControl({ failMigrate: true });
     const hub = new HubDO(makeFakeState(control) as never, {} as never);
 
     // fetch -> 503 hub_unavailable (loudly logged, no routing attempted).
@@ -141,9 +269,206 @@ describe("HubDO migrate gate (R7)", () => {
   });
 
   it("serves normally when the constructor migrate succeeds", async () => {
-    vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const hub = new HubDO(makeFakeState({ failMigrate: false }) as never, {} as never);
+    const hub = new HubDO(makeFakeState(makeControl()) as never, {} as never);
     const res = await hub.fetch(new Request("https://hub.test/__nope"));
     expect(res.status).toBe(404);
+  });
+});
+
+describe("HubDO alarm write dedupe", () => {
+  it("writes once for 100 frames when the trigger time does not change", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const target = clock.value + 60_000;
+    seedNextAlarmAt(state, target);
+    seedAttachedDaemon(state, clock.value);
+    resetAlarmCounts(control);
+
+    for (let i = 0; i < 100; i += 1) {
+      await sendAgentStreamFrame(hub);
+    }
+
+    expect(control.setAlarmCalls).toEqual([target]);
+    expect(control.alarmAt).toBe(target);
+  });
+
+  it("moves the alarm earlier for earlier work and still follows later targets", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const target = clock.value + 60_000;
+    const earlier = clock.value + 30_000;
+    seedNextAlarmAt(state, target);
+    resetAlarmCounts(control);
+
+    await sendFrame(hub);
+    seedNextAlarmAt(state, earlier);
+    await sendFrame(hub);
+    seedNextAlarmAt(state, target);
+    await sendFrame(hub);
+
+    expect(control.setAlarmCalls).toEqual([target, earlier, target]);
+    expect(control.alarmAt).toBe(target);
+  });
+
+  it("re-arms after the alarm fires even when the new target is identical", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const target = clock.value + 60_000;
+    seedNextAlarmAt(state, target);
+    resetAlarmCounts(control);
+    await sendFrame(hub);
+
+    // The runtime consumes a non-repeating alarm before invoking alarm().
+    control.alarmAt = null;
+    await hub.alarm();
+
+    expect(control.setAlarmCalls).toEqual([target, target]);
+    expect(control.alarmAt).toBe(target);
+  });
+
+  it("re-arms after alarm() fails migration even when the target is identical", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const target = clock.value + 60_000;
+    seedNextAlarmAt(state, target);
+    resetAlarmCounts(control);
+    await sendFrame(hub);
+
+    control.alarmAt = null;
+    control.failMigrate = true;
+    internals(hub).migrateError = new Error("transient migrate failure");
+    await expect(hub.alarm()).rejects.toThrow("transient migrate failure");
+
+    control.failMigrate = false;
+    await sendFrame(hub);
+
+    expect(control.setAlarmCalls).toEqual([target, target]);
+    expect(control.alarmAt).toBe(target);
+  });
+
+  it("does not repeatedly move an already pending alarm for overdue work", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    seedNextAlarmAt(state, clock.value - 1_000);
+    const firstTarget = clock.value + 50;
+    // The constructor's bootstrap arm is already this same clamped target.
+    expect(control.setAlarmCalls).toEqual([firstTarget]);
+
+    for (let i = 0; i < 10; i += 1) {
+      clock.advance(5);
+      await sendFrame(hub);
+    }
+
+    expect(control.setAlarmCalls).toEqual([firstTarget]);
+    expect(control.alarmAt).toBe(firstTarget);
+  });
+
+  it("reads back an existing alarm after DO reconstruction instead of writing again", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const target = clock.value + 60_000;
+    seedNextAlarmAt(state, target);
+    await sendFrame(hub);
+    resetAlarmCounts(control);
+
+    const rebuilt = new HubDO(state as never, {} as never);
+    await flushAlarmWrites(rebuilt);
+
+    expect(control.getAlarmCalls).toBeGreaterThan(0);
+    expect(control.setAlarmCalls).toEqual([]);
+    expect(control.alarmAt).toBe(target);
+  });
+
+  it("sets the alarm after DO reconstruction when storage has none", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const target = clock.value + 60_000;
+    seedNextAlarmAt(state, target);
+    await sendFrame(hub);
+    control.alarmAt = null;
+    resetAlarmCounts(control);
+
+    const rebuilt = new HubDO(state as never, {} as never);
+    await flushAlarmWrites(rebuilt);
+
+    expect(control.setAlarmCalls).toEqual([target]);
+    expect(control.alarmAt).toBe(target);
+  });
+
+  it("retries setAlarm after a write failure", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const target = clock.value + 60_000;
+    seedNextAlarmAt(state, target);
+    resetAlarmCounts(control);
+
+    control.failSetAlarm = true;
+    await sendFrame(hub);
+    expect(control.setAlarmCalls).toEqual([target]);
+    // The failed write must not destroy the previously armed bootstrap alarm.
+    expect(control.alarmAt).toBe(clock.value + 50);
+
+    control.failSetAlarm = false;
+    await sendFrame(hub);
+    expect(control.setAlarmCalls).toEqual([target, target]);
+    expect(control.alarmAt).toBe(target);
+  });
+
+  it("serializes concurrent armAlarm calls and mirrors the last successful write", async () => {
+    const clock = mockNow();
+    const control = makeControl();
+    const { hub, state } = makeHub(control);
+    await flushAlarmWrites(hub);
+
+    const firstTarget = clock.value + 60_000;
+    const secondTarget = clock.value + 30_000;
+    seedNextAlarmAt(state, firstTarget);
+    resetAlarmCounts(control);
+
+    let releaseFirst!: () => void;
+    control.setAlarmHook = () => {
+      control.setAlarmHook = undefined;
+      return new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    };
+
+    const first = internals(hub).armAlarm();
+    await vi.waitFor(() => {
+      expect(control.setAlarmCalls).toEqual([firstTarget]);
+    });
+
+    seedNextAlarmAt(state, secondTarget);
+    const second = internals(hub).armAlarm();
+    releaseFirst();
+    await Promise.all([first, second]);
+
+    expect(control.setAlarmCalls).toEqual([firstTarget, secondTarget]);
+    expect(control.alarmAt).toBe(secondTarget);
+    expect(internals(hub).alarmMemory).toEqual({ state: "set", at: secondTarget });
   });
 });

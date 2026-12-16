@@ -55,9 +55,7 @@ describe("schema", () => {
     migrate(sql);
     migrate(sql);
 
-    const meta = sql.one<{ value: string }>(
-      "SELECT value FROM meta WHERE key = 'schema_version'",
-    );
+    const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
     expect(meta?.value).toBe("12");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.

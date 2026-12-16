@@ -7,6 +7,7 @@ import { sessionCookieName } from "../../../src/auth/sessions";
 import { compileConfig } from "../../../src/config/compile";
 import { buildConfigYaml } from "../../acceptance/harness";
 import { handlePanelApi, type PanelApiDeps } from "../../../src/panel/api/router";
+import type { RunDetailResponse } from "../../../src/panel/api/types";
 import { makeStubServices } from "../../auth-panel";
 import type { PanelDeps } from "../../../src/panel/services";
 
@@ -567,15 +568,38 @@ const EXPECTED: Record<string, TableSpec> = {
   // never returned or debug-exported (the table is a DEBUG_NEVER_TABLES).
   trigger_webhooks: {
     columns: [
-      "endpoint_id", "project_id", "trigger_name", "secret_hash", "enabled",
-      "rate_window_start", "rate_window_count", "last_used_at", "created_at", "updated_at",
+      "endpoint_id",
+      "project_id",
+      "trigger_name",
+      "secret_hash",
+      "enabled",
+      "rate_window_start",
+      "rate_window_count",
+      "last_used_at",
+      "created_at",
+      "updated_at",
     ],
-    api: ["endpoint_id", "project_id", "trigger_name", "enabled", "last_used_at", "created_at", "updated_at"],
+    api: [
+      "endpoint_id",
+      "project_id",
+      "trigger_name",
+      "enabled",
+      "last_used_at",
+      "created_at",
+      "updated_at",
+    ],
     debug: [],
   },
   // Idempotency-Key ledger: internal only (request hash, run/receipt ids).
   webhook_requests: {
-    columns: ["endpoint_id", "idempotency_key", "request_hash", "run_id", "receipt_id", "created_at"],
+    columns: [
+      "endpoint_id",
+      "idempotency_key",
+      "request_hash",
+      "run_id",
+      "receipt_id",
+      "created_at",
+    ],
     api: [],
     debug: [],
   },
@@ -660,6 +684,13 @@ const PRESENCE_TOKEN: Record<string, { panel?: string; debug?: string }> = {
 };
 /** Columns seeded NULL (or otherwise unobservable) — presence checks skipped. */
 const SKIP_PRESENCE = new Set(["sessions.revoked_at", "recovery_codes.used_at", "audit_log.id"]);
+
+const LAUNCH_AGENT_PROVIDER_CANARY = "CANARY_launch_intent_agent_provider_x9f27";
+const LAUNCH_AGENT_MODEL_CANARY = "CANARY_launch_intent_agent_model_x9f27";
+const LAUNCH_AGENT_MODE_CANARY = "CANARY_launch_intent_agent_mode_x9f27";
+const LAUNCH_AGENT_THINKING_CANARY = "CANARY_launch_intent_agent_thinking_x9f27";
+const LAUNCH_ENV_CANARY = "CANARY_executions_launch_intent_env_x9f27";
+const LAUNCH_OPTIONS_CANARY = "CANARY_executions_launch_intent_options_x9f27";
 
 function ins(ctx: TestContext, table: string, row: Record<string, string | number | null>): void {
   const cols = Object.keys(row);
@@ -903,7 +934,6 @@ async function seedCanaries(ctx: TestContext): Promise<{
     waiting_for_daemon_id: C("daemons", "id"),
   });
 
-  const launchEnvCanary = "CANARY_executions_launch_intent_env_x9f27";
   ins(ctx, "executions", {
     id: C("executions", "id"),
     run_id: C("trigger_runs", "id"),
@@ -914,8 +944,15 @@ async function seedCanaries(ctx: TestContext): Promise<{
     workspace_id: C("executions", "workspace_id"),
     agent_session_id: C("executions", "agent_session_id"),
     launch_intent: JSON.stringify({
-      agent: C("executions", "launch_intent"),
-      env: { TOKEN: launchEnvCanary },
+      agent: {
+        provider: LAUNCH_AGENT_PROVIDER_CANARY,
+        model: LAUNCH_AGENT_MODEL_CANARY,
+        mode: LAUNCH_AGENT_MODE_CANARY,
+        thinkingOptionId: LAUNCH_AGENT_THINKING_CANARY,
+        options: { secret: LAUNCH_OPTIONS_CANARY },
+      },
+      env: { TOKEN: LAUNCH_ENV_CANARY },
+      plainField: C("executions", "launch_intent"),
     }),
     completion_token_hash: C("executions", "completion_token_hash"),
     startup_deadline_at: N("executions", "startup_deadline_at"),
@@ -1117,9 +1154,13 @@ describe("L4 data exposure: behavioural sweep", () => {
       "/panel/api/audit",
     ];
     const panelBodies: string[] = [];
+    const runDetailPath = `/panel/api/runs/${ids.runId}`;
+    let runDetail: RunDetailResponse | undefined;
     for (const path of panelPaths) {
       const res = await call(path, sessionCookie);
-      panelBodies.push(await res.text());
+      const text = await res.text();
+      panelBodies.push(text);
+      if (path === runDetailPath) runDetail = JSON.parse(text) as RunDetailResponse;
     }
     // Device lookup is a POST panel endpoint (not in the GET sweep
     // above): include it so the device_authorizations api/debug
@@ -1168,9 +1209,30 @@ describe("L4 data exposure: behavioural sweep", () => {
     );
     const logsText = JSON.stringify(ctx.fakes.logs);
 
+    // launch_intent projection: only the four whitelisted agent selection
+    // fields may reach the panel run detail; env/options canaries never do.
+    expect(runDetail?.executions[0]?.agent).toEqual({
+      provider: LAUNCH_AGENT_PROVIDER_CANARY,
+      model: LAUNCH_AGENT_MODEL_CANARY,
+      mode: LAUNCH_AGENT_MODE_CANARY,
+      thinkingOptionId: LAUNCH_AGENT_THINKING_CANARY,
+    });
+    expect(panelText, "launch_intent env canary leaked into panel API").not.toContain(
+      LAUNCH_ENV_CANARY,
+    );
+    expect(panelText, "launch_intent agent.options canary leaked into panel API").not.toContain(
+      LAUNCH_OPTIONS_CANARY,
+    );
+    expect(logsText, "launch_intent env canary leaked into ctx.log").not.toContain(
+      LAUNCH_ENV_CANARY,
+    );
+    expect(logsText, "launch_intent agent.options canary leaked into ctx.log").not.toContain(
+      LAUNCH_OPTIONS_CANARY,
+    );
+
     // launch_intent.env sanitization (column exported, env values stripped).
     expect(debugText, "launch_intent env canary must be stripped from debug export").not.toContain(
-      "CANARY_executions_launch_intent_env_x9f27",
+      LAUNCH_ENV_CANARY,
     );
     expect(panelText, "launch_intent must not appear in panel API").not.toContain(
       C("executions", "launch_intent"),

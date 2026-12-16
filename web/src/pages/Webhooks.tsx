@@ -165,7 +165,9 @@ export function WebhooksPage() {
                           <strong>{endpoint.triggerName}</strong>
                           <span class="muted">{endpoint.repo ?? endpoint.projectId}</span>
                           <Show when={!endpoint.triggerActive}>
-                            <span class="muted">（当前激活配置中无此 webhook.received 触发器）</span>
+                            <span class="muted">
+                              （当前激活配置中无此 webhook.received 触发器）
+                            </span>
                           </Show>
                         </span>
                       </td>
@@ -187,7 +189,10 @@ export function WebhooksPage() {
                         </span>
                       </td>
                       <td>
-                        <Show when={endpoint.lastUsedAt !== null} fallback={<span class="muted">从未使用</span>}>
+                        <Show
+                          when={endpoint.lastUsedAt !== null}
+                          fallback={<span class="muted">从未使用</span>}
+                        >
                           <RelativeTime time={endpoint.lastUsedAt as number} />
                         </Show>
                       </td>
@@ -226,17 +231,14 @@ export function WebhooksPage() {
                 when={pendingTriggers().length > 0}
                 fallback={
                   <p class="muted">
-                    没有待创建的 webhook.received 触发器。请在配置页添加 on: webhook.received 的触发器并激活后刷新本页。
+                    没有待创建的 webhook.received 触发器。请在配置页添加 on: webhook.received
+                    的触发器并激活后刷新本页。
                   </p>
                 }
               >
                 <Table
                   caption="待创建的 webhook 触发器"
-                  columns={[
-                    { label: "项目" },
-                    { label: "触发器" },
-                    { label: "操作" },
-                  ]}
+                  columns={[{ label: "项目" }, { label: "触发器" }, { label: "操作" }]}
                 >
                   <For each={pendingTriggers()}>
                     {(trigger) => (
@@ -247,9 +249,13 @@ export function WebhooksPage() {
                           <Button
                             variant="primary"
                             size="sm"
-                            loading={busyKey() === `create:${trigger.projectId}:${trigger.triggerName}`}
+                            loading={
+                              busyKey() === `create:${trigger.projectId}:${trigger.triggerName}`
+                            }
                             disabled={busyKey() !== null}
-                            onClick={() => void createEndpoint(trigger.projectId, trigger.triggerName)}
+                            onClick={() =>
+                              void createEndpoint(trigger.projectId, trigger.triggerName)
+                            }
                           >
                             <Plus size={14} />
                             生成 Endpoint 与 secret
@@ -289,8 +295,8 @@ export function WebhooksPage() {
                 <CodeBlock code={curlExample(current().endpoint, current().secret)} wrap />
               </div>
               <p class="muted">
-                请求体为 JSON：<code>prompt</code>、<code>title</code>、<code>inputs</code>、<code>context</code>，
-                大小上限 64 KiB。支持 <code>Idempotency-Key</code> 幂等键。
+                请求体为 JSON：<code>prompt</code>、<code>title</code>、<code>inputs</code>、
+                <code>context</code>， 大小上限 64 KiB。支持 <code>Idempotency-Key</code> 幂等键。
               </p>
             </div>
           )}

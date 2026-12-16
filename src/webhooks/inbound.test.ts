@@ -130,9 +130,7 @@ describe("inbound webhook endpoints: secrets and admin", () => {
       "SELECT secret_hash FROM trigger_webhooks WHERE endpoint_id = ?",
       created.endpoint.endpointId,
     );
-    expect(row?.secret_hash).toBe(
-      await hashWebhookSecret(h.ctx.secrets.pepper, created.secret),
-    );
+    expect(row?.secret_hash).toBe(await hashWebhookSecret(h.ctx.secrets.pepper, created.secret));
     expect(row?.secret_hash).not.toContain(created.secret);
 
     // Every table dump, audit row, log entry and public view is secret-free.
@@ -181,7 +179,9 @@ describe("inbound webhook endpoints: secrets and admin", () => {
     await newRes.text();
 
     // Disable / enable / delete lifecycle.
-    expect(setWebhookEnabled(h.ctx, created.endpoint.endpointId, false, "tester")?.enabled).toBe(false);
+    expect(setWebhookEnabled(h.ctx, created.endpoint.endpointId, false, "tester")?.enabled).toBe(
+      false,
+    );
     const disabledRes = await handleInboundWebhook(
       h.ctx,
       hookRequest(created.endpoint.endpointId, { secret: rotated.secret }),
@@ -189,7 +189,9 @@ describe("inbound webhook endpoints: secrets and admin", () => {
     );
     expect(disabledRes.status).toBe(403);
     await expect(disabledRes.json()).resolves.toMatchObject({ error: "endpoint_disabled" });
-    expect(setWebhookEnabled(h.ctx, created.endpoint.endpointId, true, "tester")?.enabled).toBe(true);
+    expect(setWebhookEnabled(h.ctx, created.endpoint.endpointId, true, "tester")?.enabled).toBe(
+      true,
+    );
     expect(deleteWebhookEndpoint(h.ctx, created.endpoint.endpointId, "tester")).toBe(true);
     const goneRes = await handleInboundWebhook(
       h.ctx,
@@ -210,7 +212,9 @@ describe("inbound webhook endpoints: secrets and admin", () => {
       ctx.sql.run(
         "INSERT INTO accounts (id, username, password_hash, totp_secret_ciphertext, totp_last_counter, failed_logins, locked_until, password_changed_at, created_at) " +
           "VALUES (?, 'tester', 'hash', 'cipher', 0, 0, NULL, ?, ?)",
-        id, ctx.now(), ctx.now(),
+        id,
+        ctx.now(),
+        ctx.now(),
       );
       return { accountId: id, username: "tester" };
     })();
@@ -248,7 +252,10 @@ describe("inbound webhook endpoints: secrets and admin", () => {
       triggerName: "hook",
     });
     expect(createRes.status).toBe(201);
-    const created = (await createRes.json()) as { secret: string; endpoint: { endpointId: string } };
+    const created = (await createRes.json()) as {
+      secret: string;
+      endpoint: { endpointId: string };
+    };
     expect(created.secret.startsWith(WEBHOOK_SECRET_PREFIX)).toBe(true);
     const listRes = await call("GET", "/panel/api/webhooks");
     const listText = await listRes.text();
@@ -371,13 +378,16 @@ describe("inbound webhook request handling", () => {
     const intent = JSON.parse(intentRow!.launch_intent) as Record<string, unknown>;
     expect(intent["installationId"]).toBe(0);
     expect(intent["prompt"]).toContain(
-      "P=deploy now T=Deploy prod N=hello C=" + JSON.stringify({ ref: "abc", sha: "deadbeef" }, null, 2),
+      "P=deploy now T=Deploy prod N=hello C=" +
+        JSON.stringify({ ref: "abc", sha: "deadbeef" }, null, 2),
     );
     const githubSideEffects = () =>
       h.fakes.github.calls
         .map((call) => call.method)
         .filter((method) =>
-          ["mintScopedToken", "addReaction", "createComment", "listPullRequestFiles"].includes(method),
+          ["mintScopedToken", "addReaction", "createComment", "listPullRequestFiles"].includes(
+            method,
+          ),
         );
     expect(githubSideEffects()).toEqual([]);
 
@@ -385,8 +395,10 @@ describe("inbound webhook request handling", () => {
     await h.completeAgent(linux, exec.id, "agent-hook-1");
     await h.tick();
     expect(
-      h.ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", firstBody.runId)
-        ?.status,
+      h.ctx.sql.one<{ status: string }>(
+        "SELECT status FROM trigger_runs WHERE id = ?",
+        firstBody.runId,
+      )?.status,
     ).toBe("succeeded");
     // Still no GitHub feedback/token calls: webhook runs never touch GitHub.
     expect(githubSideEffects()).toEqual([]);
@@ -410,15 +422,27 @@ describe("inbound webhook request handling", () => {
     );
     expect(conflict.status).toBe(409);
     await expect(conflict.json()).resolves.toMatchObject({ error: "idempotency_key_reused" });
-    const replay = await handleInboundWebhook(h.ctx, req("k1", { prompt: "one" }), endpoint.endpointId);
+    const replay = await handleInboundWebhook(
+      h.ctx,
+      req("k1", { prompt: "one" }),
+      endpoint.endpointId,
+    );
     expect(replay.status).toBe(200);
     await expect(replay.json()).resolves.toMatchObject({ runId: aId });
 
-    const b = await handleInboundWebhook(h.ctx, req(undefined, { prompt: "one" }), endpoint.endpointId);
+    const b = await handleInboundWebhook(
+      h.ctx,
+      req(undefined, { prompt: "one" }),
+      endpoint.endpointId,
+    );
     const bId = ((await b.json()) as { runId: string }).runId;
     expect(b.status).toBe(202);
     expect(bId).not.toBe(aId);
-    const c = await handleInboundWebhook(h.ctx, req(undefined, { prompt: "one" }), endpoint.endpointId);
+    const c = await handleInboundWebhook(
+      h.ctx,
+      req(undefined, { prompt: "one" }),
+      endpoint.endpointId,
+    );
     const cId = ((await c.json()) as { runId: string }).runId;
     expect(c.status).toBe(202);
     expect(cId).not.toBe(bId);
@@ -539,9 +563,7 @@ describe("inbound webhook request handling", () => {
       }),
     );
     expect(wrongType.status).toBe(415);
-    const invalidJson = await call(
-      hookRequest(endpoint.endpointId, { secret, body: "{nope" }),
-    );
+    const invalidJson = await call(hookRequest(endpoint.endpointId, { secret, body: "{nope" }));
     expect(invalidJson.status).toBe(400);
     const unknownKey = await call(
       hookRequest(endpoint.endpointId, { secret, json: { propt: "typo" } }),
@@ -628,9 +650,7 @@ describe("inbound webhook request handling", () => {
     const saved = saveConfig(h.ctx, {
       yaml: stringify({
         repo: "owner/repo",
-        environments: [
-          { name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" },
-        ],
+        environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
         triggers: [
           {
             name: "other",
@@ -669,9 +689,7 @@ describe("webhook.received config compilation", () => {
   function yamlWith(trigger: Record<string, unknown>): string {
     return stringify({
       repo: "owner/repo",
-      environments: [
-        { name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" },
-      ],
+      environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
       triggers: [
         {
           name: "hook",
@@ -695,9 +713,7 @@ describe("webhook.received config compilation", () => {
   it("compiles without a sender allowlist; rejects GitHub-only filters and github steps", () => {
     const ok = compileConfig(yamlWith({}));
     expect(ok.ok).toBe(true);
-    const filters = compileConfig(
-      yamlWith({ filters: { from_users: ["someone"] } }),
-    );
+    const filters = compileConfig(yamlWith({ filters: { from_users: ["someone"] } }));
     expect(filters.ok).toBe(false);
     const pattern = compileConfig(yamlWith({ filters: { pattern: "deploy" } }));
     expect(pattern.ok).toBe(false);

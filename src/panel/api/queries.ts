@@ -14,7 +14,7 @@ import {
 import { getLastGitHubSync } from "../../hub/github-sync";
 import { formatInt, formatTime, hasExecutePermission, parsePermissions, setText } from "./shared";
 import type { PanelEnv, PanelSecretFlags, PanelServices } from "../services";
-import type { ChecklistItem, DeviceSummary, RunSummary } from "./types";
+import type { AgentSelection, ChecklistItem, DeviceSummary, RunSummary } from "./types";
 import type { CursorPosition } from "./pagination";
 
 // Shared panel queries (§3): every SQL read the JSON API handlers need
@@ -384,6 +384,79 @@ export function listExecutions(sql: Sql, runId: string): ExecutionRow[] {
       "hard_deadline_at, summary, error, created_at, updated_at FROM executions WHERE run_id = ? ORDER BY created_at ASC",
     runId,
   );
+}
+
+export interface RunReceiptInfoRow {
+  event_name: string;
+  action: string | null;
+  sender_login: string | null;
+  received_at: number;
+}
+
+export function getRunReceiptInfo(sql: Sql, receiptId: string): RunReceiptInfoRow | undefined {
+  return sql.one<RunReceiptInfoRow>(
+    "SELECT event_name, action, sender_login, received_at FROM receipts WHERE id = ?",
+    receiptId,
+  );
+}
+
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/**
+ * Whitelist the agent fields safe to show in the activity detail. Free-form
+ * `options` and every other launch-intent field (prompt, env, MCP URLs,
+ * flags) are intentionally dropped.
+ */
+export function parseAgentSelection(value: unknown): AgentSelection | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const selection: AgentSelection = {
+    provider: optionalString(record["provider"]),
+    model: optionalString(record["model"]),
+    mode: optionalString(record["mode"]),
+    thinkingOptionId: optionalString(record["thinkingOptionId"]),
+  };
+  if (
+    selection.provider === null &&
+    selection.model === null &&
+    selection.mode === null &&
+    selection.thinkingOptionId === null
+  ) {
+    return null;
+  }
+  return selection;
+}
+
+interface ExecutionIntentRow {
+  id: string;
+  launch_intent: string;
+}
+
+/**
+ * Extract the whitelisted `launch_intent.agent` selection per execution.
+ * `launch_intent` is read here only to parse `agent` through
+ * parseAgentSelection; no other field ever leaves this function.
+ */
+export function getExecutionAgentSelections(sql: Sql, runId: string): Map<string, AgentSelection> {
+  const rows = sql.all<ExecutionIntentRow>(
+    "SELECT id, launch_intent FROM executions WHERE run_id = ? ORDER BY created_at ASC",
+    runId,
+  );
+  const selections = new Map<string, AgentSelection>();
+  for (const row of rows) {
+    let intent: unknown;
+    try {
+      intent = JSON.parse(row.launch_intent);
+    } catch {
+      continue;
+    }
+    if (typeof intent !== "object" || intent === null || Array.isArray(intent)) continue;
+    const agent = parseAgentSelection((intent as Record<string, unknown>)["agent"]);
+    if (agent !== null) selections.set(row.id, agent);
+  }
+  return selections;
 }
 
 // --- GitHub -----------------------------------------------------------------------------

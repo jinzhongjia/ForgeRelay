@@ -5,12 +5,7 @@ import { checkRateLimit, clientIp } from "../auth/ratelimit";
 import { getActiveConfig, getProject } from "../config/store";
 import { WEBHOOK_RECEIVED_EVENT, type CompiledTrigger } from "../config/compile";
 import type { JsonPrimitive } from "../github/invocation";
-import {
-  base64urlEncode,
-  hmacSha256Hex,
-  sha256Hex,
-  timingSafeEqual,
-} from "../security/crypto";
+import { base64urlEncode, hmacSha256Hex, sha256Hex, timingSafeEqual } from "../security/crypto";
 
 // Inbound webhook triggers (`webhook.received`, upstream hub 0.12 PR
 // #223/#241): `POST /webhooks/:endpointId` with `Authorization: Bearer
@@ -201,10 +196,7 @@ export function listWebhookTriggers(ctx: HubContext): WebhookTriggerCandidate[] 
 }
 
 export type WebhookAdminError =
-  | "pepper_unconfigured"
-  | "trigger_not_found"
-  | "endpoint_exists"
-  | "endpoint_not_found";
+  "pepper_unconfigured" | "trigger_not_found" | "endpoint_exists" | "endpoint_not_found";
 
 export type WebhookSecretResult =
   | { ok: true; endpoint: WebhookEndpointView; secret: string }
@@ -292,7 +284,13 @@ export function setWebhookEnabled(
       endpointId,
     );
     if (result.changes === 0) return undefined;
-    audit(ctx, actor, enabled ? "webhook.endpoint_enabled" : "webhook.endpoint_disabled", endpointId, null);
+    audit(
+      ctx,
+      actor,
+      enabled ? "webhook.endpoint_enabled" : "webhook.endpoint_disabled",
+      endpointId,
+      null,
+    );
     return toView(ctx, getEndpointRow(ctx, endpointId)!);
   });
 }
@@ -348,7 +346,12 @@ export interface WebhookReceiptPayload {
 
 export type BodyParseResult =
   | { ok: true; body: WebhookBody }
-  | { ok: false; status: 400 | 415; error: string; issues?: Array<{ path: (string | number)[]; message: string }> };
+  | {
+      ok: false;
+      status: 400 | 415;
+      error: string;
+      issues?: Array<{ path: (string | number)[]; message: string }>;
+    };
 
 export function parseWebhookBody(contentType: string | null, text: string): BodyParseResult {
   if (text.trim() === "") return { ok: true, body: {} };
@@ -412,7 +415,10 @@ export function resolveWebhookInputs(
     if (value === null || typeof value !== definition.type) {
       return { ok: false, error: "invalid_type", inputName: name };
     }
-    if (definition.choices !== undefined && !definition.choices.some((choice) => choice === value)) {
+    if (
+      definition.choices !== undefined &&
+      !definition.choices.some((choice) => choice === value)
+    ) {
       return { ok: false, error: "invalid_choice", inputName: name };
     }
     out[name] = value;
@@ -571,7 +577,11 @@ export async function handleInboundWebhook(
   const parsed = parseWebhookBody(request.headers.get("content-type"), text);
   if (!parsed.ok) {
     return json(
-      { ok: false, error: parsed.error, ...(parsed.issues !== undefined ? { issues: parsed.issues } : {}) },
+      {
+        ok: false,
+        error: parsed.error,
+        ...(parsed.issues !== undefined ? { issues: parsed.issues } : {}),
+      },
       parsed.status,
     );
   }

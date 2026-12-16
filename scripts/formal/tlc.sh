@@ -1,7 +1,8 @@
 #!/bin/sh
-# L2 TLA+ runner: model-checks formal/tla/Auth.tla and Dispatch.tla with
-# TLC, then asserts every deliberately broken variant FAILS with its named
-# invariant violated (non-vacuity). Exit non-zero if any expectation fails.
+# L2 TLA+ runner: model-checks formal/tla/Auth.tla, Dispatch.tla,
+# InboundWebhook.tla and AlarmDedupe.tla with TLC, then asserts every deliberately broken variant
+# FAILS with its named invariant violated (non-vacuity). Exit non-zero if
+# any expectation fails.
 #
 # Tool: TLA+ tools v1.8.0
 #   Source: https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0
@@ -119,6 +120,7 @@ echo
 run_model "Auth" "$TLA_DIR/Auth.tla" "$TLA_DIR/Auth.cfg" pass ""
 run_model "Dispatch" "$TLA_DIR/Dispatch.tla" "$TLA_DIR/Dispatch.cfg" pass ""
 run_model "InboundWebhook" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhook.cfg" pass ""
+run_model "AlarmDedupe" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupe.cfg" pass ""
 
 run_model "AuthBrokenTotp" "$TLA_DIR/Auth.tla" "$TLA_DIR/AuthBrokenTotp.cfg" fail "TotpCounterAcceptedAtMostOnce"
 run_model "AuthBrokenRecovery" "$TLA_DIR/Auth.tla" "$TLA_DIR/AuthBrokenRecovery.cfg" fail "RecoveryCodeAcceptedAtMostOnce"
@@ -141,10 +143,14 @@ run_model "InboundWebhookBrokenRotate" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/I
 run_model "InboundWebhookBrokenRateLimit" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenRateLimit.cfg" fail "RateBounded"
 run_model "InboundWebhookBrokenIdempotency" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenIdempotency.cfg" fail "LedgerAtMostOneRunPerKey"
 run_model "InboundWebhookBrokenKeyConflict" "$TLA_DIR/InboundWebhook.tla" "$TLA_DIR/InboundWebhookBrokenKeyConflict.cfg" fail "KeyReuseRejected"
+run_model "AlarmDedupeBrokenNoInvalidate" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupeBrokenNoInvalidate.cfg" fail "MemoryAccurate"
+run_model "AlarmDedupeBrokenLooseSkip" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupeBrokenLooseSkip.cfg" fail "SkipDecisionSound"
+run_model "AlarmDedupeBrokenFailureNotUnknown" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupeBrokenFailureNotUnknown.cfg" fail "FailureStateUnknown|MemoryAccurate"
+run_model "AlarmDedupeBrokenAlwaysWrite" "$TLA_DIR/AlarmDedupe.tla" "$TLA_DIR/AlarmDedupeBrokenAlwaysWrite.cfg" fail "StableWritesBounded"
 
 echo
 if [ "$failures" -ne 0 ]; then
     echo "tlc.sh: FAILED ($failures of $runs runs did not meet expectations)" >&2
     exit 1
 fi
-echo "tlc.sh: OK ($runs runs: 3 real models pass, 19 broken variants fail as required)"
+echo "tlc.sh: OK ($runs runs: 4 real models pass, 23 broken variants fail as required)"

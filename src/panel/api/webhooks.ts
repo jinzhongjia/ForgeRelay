@@ -49,7 +49,10 @@ function adminError(error: WebhookAdminError): never {
   }
 }
 
-function requireSecret(result: WebhookSecretResult): { endpoint: WebhookSecretResponse["endpoint"]; secret: string } {
+function requireSecret(result: WebhookSecretResult): {
+  endpoint: WebhookSecretResponse["endpoint"];
+  secret: string;
+} {
   if (!result.ok) adminError(result.error);
   return { endpoint: result.endpoint, secret: result.secret };
 }
@@ -62,7 +65,10 @@ export function handleListWebhooks(ac: PanelApiContext): Response {
   return jsonResponse(body);
 }
 
-export async function handleCreateWebhook(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
+export async function handleCreateWebhook(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
   const input = parseWith(createSchema, rawBody);
   const created = await createWebhookEndpoint(ac.ctx, {
     projectId: input.projectId,

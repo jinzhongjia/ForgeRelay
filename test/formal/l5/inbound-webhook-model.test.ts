@@ -39,9 +39,7 @@ const MAX_COMMANDS = 16;
 
 const HOOK_YAML = stringify({
   repo: "owner/repo",
-  environments: [
-    { name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" },
-  ],
+  environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
   triggers: [
     {
       name: "hook",
@@ -153,14 +151,19 @@ async function runSequence(commands: Command[]): Promise<void> {
     }
     const explicitRows = rows.filter((row) => !row.idempotency_key.startsWith("auto:"));
     if (explicitRows.length !== ledger.size) {
-      throw new Error(`${phase}: explicit ledger rows=${explicitRows.length} != model=${ledger.size}`);
+      throw new Error(
+        `${phase}: explicit ledger rows=${explicitRows.length} != model=${ledger.size}`,
+      );
     }
     const dbRunIds = new Set<string>();
     for (const row of explicitRows) {
       const expected = ledger.get(row.idempotency_key);
-      if (expected === undefined) throw new Error(`${phase}: unexpected ledger key ${row.idempotency_key}`);
+      if (expected === undefined)
+        throw new Error(`${phase}: unexpected ledger key ${row.idempotency_key}`);
       if (row.run_id !== expected.runId) {
-        throw new Error(`${phase}: key ${row.idempotency_key} runId ${row.run_id} != ${expected.runId}`);
+        throw new Error(
+          `${phase}: key ${row.idempotency_key} runId ${row.run_id} != ${expected.runId}`,
+        );
       }
     }
     for (const row of rows) {
@@ -168,8 +171,13 @@ async function runSequence(commands: Command[]): Promise<void> {
       dbRunIds.add(row.run_id);
     }
     // Each ledger key maps to at most one runId (set size == row count).
-    if (dbRunIds.size !== rows.length) throw new Error(`${phase}: LedgerAtMostOneRunPerKey violated`);
-    if (ctx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM receipts WHERE event_name = 'webhook.received'")?.n !== acceptedNew) {
+    if (dbRunIds.size !== rows.length)
+      throw new Error(`${phase}: LedgerAtMostOneRunPerKey violated`);
+    if (
+      ctx.sql.one<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM receipts WHERE event_name = 'webhook.received'",
+      )?.n !== acceptedNew
+    ) {
       throw new Error(`${phase}: non-webhook receipt mixed in`);
     }
   };
@@ -239,7 +247,9 @@ async function runSequence(commands: Command[]): Promise<void> {
     const authenticated = !deleted && presented !== null && presented === currentSecret;
     if (!authenticated) {
       if (res.status !== 401 || json["error"] !== "unauthorized") {
-        throw new Error(`cred=${command.cred} deleted=${deleted}: expected 401, got ${res.status} ${JSON.stringify(json)}`);
+        throw new Error(
+          `cred=${command.cred} deleted=${deleted}: expected 401, got ${res.status} ${JSON.stringify(json)}`,
+        );
       }
       if (countReceipts() !== beforeReceipts) throw new Error("401 wrote a receipt");
     } else if (!enabled) {
@@ -251,7 +261,9 @@ async function runSequence(commands: Command[]): Promise<void> {
       const entry = ledger.get(key)!;
       if (entry.body === body) {
         if (res.status !== 200 || json["runId"] !== entry.runId) {
-          throw new Error(`duplicate key ${key}: expected 200 runId ${entry.runId}, got ${res.status} ${JSON.stringify(json)}`);
+          throw new Error(
+            `duplicate key ${key}: expected 200 runId ${entry.runId}, got ${res.status} ${JSON.stringify(json)}`,
+          );
         }
         if (countReceipts() !== beforeReceipts) throw new Error("200 duplicate wrote a receipt");
       } else {
@@ -303,9 +315,12 @@ describe("L5 inbound webhook model (fast-check)", () => {
   it("random webhook command sequences preserve the InboundWebhook.tla invariants", async () => {
     const started = Date.now();
     await fc.assert(
-      fc.asyncProperty(fc.array(commandArb, { minLength: 1, maxLength: MAX_COMMANDS }), async (commands) => {
-        await runSequence(commands);
-      }),
+      fc.asyncProperty(
+        fc.array(commandArb, { minLength: 1, maxLength: MAX_COMMANDS }),
+        async (commands) => {
+          await runSequence(commands);
+        },
+      ),
       { seed: SEED, numRuns: NUM_RUNS },
     );
     console.log(
