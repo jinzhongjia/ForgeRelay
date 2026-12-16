@@ -3,6 +3,7 @@ import type { ReactionTarget } from "../github/types";
 import type { RoutingDecision } from "./routing";
 import { formatInvocationRejection, type InvocationRejection } from "../github/invocation";
 import { HUB_REPLY_MARKER, formatHubComment } from "./comment-format";
+import { enqueueTerminalNotifications, processDueNotifications } from "./notifications";
 
 // GitHub feedback (design §3.5, plan §7). Every comment ends with the hidden
 // marker; process.ts drops events whose text contains it before matching, so
@@ -117,25 +118,11 @@ interface RunReactionRow {
 }
 
 /**
- * Terminal-state reaction for a run (upstream provider.ts
- * `reactToLifecycle` / `deletePreviousReaction`, ported): delete the stored
- * 👀 (when there is one) and post `content` ("+1" on success, "-1" on every
- * non-success terminal outcome), storing the new reaction id.
- *
- * Deviation from upstream (intentional): upstream reacts per agent
- * execution (completed / failed / machine terminated); ForgeRelay reacts
- * once, on the run's terminal state. A multi-step run therefore does not
- * show 👍 while later steps are still running — only the run's final
- * outcome is reflected. Callers invoke this when the run itself becomes
- * terminal (succeeded / failed / timed_out / rejected), not per step.
- * Cancelled (superseded) runs use clearRunReaction instead: no 👎.
- *
- * Idempotent: the terminal content is claimed atomically on the run row
- * (`reaction_content` NULL/'eyes' -> '+1'/'-1') before any GitHub call, so a
- * run that already carries 👍/👎 never gets duplicate reactions even if a
- * terminal path runs twice (or concurrently). Reaction failures are logged
- * at warn and swallowed (same as `acknowledge`); they never change or block
- * the run outcome. Only the run's own repo/installation/target are used.
+ * Compatibility helper for terminal-state reactions. Production terminal
+ * transitions enqueue their reaction in the transition transaction; this
+ * helper exists for repair/legacy callers and simply enqueues the durable
+ * task now, then processes due work. It never uses the old claim-first
+ * `reaction_content` optimization, so an API failure remains retryable.
  */
 export async function reactToRunOutcome(
   ctx: HubContext,
@@ -143,67 +130,8 @@ export async function reactToRunOutcome(
   content: "+1" | "-1",
 ): Promise<void> {
   try {
-    const run = ctx.sql.one<RunReactionRow>(
-      "SELECT id, repo_full_name, installation_id, item_number, comment_id, " +
-        "comment_kind, reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
-      runId,
-    );
-    if (run === undefined) return;
-    if (run.reaction_content === "+1" || run.reaction_content === "-1") return;
-    const target = reactionTargetFor({
-      installationId: run.installation_id,
-      repo: run.repo_full_name,
-      issueNumber: run.item_number,
-      commentId: run.comment_id,
-      commentKind: run.comment_kind === "review_comment" ? "review_comment" : "comment",
-    });
-    if (target === null) return;
-
-    const claimed = ctx.sql.run(
-      "UPDATE trigger_runs SET reaction_content = ?, reaction_id = NULL, updated_at = ? " +
-        "WHERE id = ? AND (reaction_content IS NULL OR reaction_content = 'eyes')",
-      content,
-      ctx.now(),
-      runId,
-    );
-    if (claimed.changes === 0) return;
-
-    const previousReactionId = reactionIdOrNull(run.reaction_id);
-    if (previousReactionId !== null && typeof ctx.github.deleteReaction === "function") {
-      try {
-        await ctx.github.deleteReaction(
-          run.installation_id,
-          run.repo_full_name,
-          target,
-          previousReactionId,
-        );
-      } catch (error) {
-        logFailure(ctx, "reply_delete_reaction_failed", error);
-      }
-    }
-
-    let newReactionId: number | null = null;
-    try {
-      newReactionId = reactionIdOrNull(
-        await ctx.github.addReaction(run.installation_id, run.repo_full_name, target, content),
-      );
-    } catch (error) {
-      logFailure(ctx, "reply_reaction_failed", error);
-      return;
-    }
-    if (newReactionId !== null) {
-      try {
-        ctx.sql.run(
-          "UPDATE trigger_runs SET reaction_id = ?, updated_at = ? WHERE id = ? AND reaction_content = ?",
-          newReactionId,
-          ctx.now(),
-          runId,
-          content,
-        );
-      } catch (error) {
-        logFailure(ctx, "reply_reaction_persist_failed", error);
-      }
-    }
+    enqueueTerminalNotifications(ctx, runId, { reaction: content });
+    await processDueNotifications(ctx);
   } catch (error) {
     logFailure(ctx, "reply_reaction_failed", error);
   }
@@ -374,17 +302,17 @@ export interface StartupTimeoutNoticeInput extends ReplyTarget {
   reason?: string;
 }
 
-export async function startupTimeoutNotice(
-  ctx: HubContext,
-  input: StartupTimeoutNoticeInput,
-): Promise<void> {
+export function startupTimeoutMessage(input: StartupTimeoutNoticeInput): string {
   const device = input.daemonSlug ?? input.device ?? input.environment;
   const deviceText = device !== undefined ? `（${device}）` : "";
   const reasonText =
     input.reason !== undefined && input.reason.length > 0 ? ` ${input.reason}` : "";
-  await postComment(
-    ctx,
-    input,
-    `启动超时${deviceText}：设备未在时限内开始执行，已取消。${reasonText}\nStartup timed out${deviceText}: the device did not start in time; cancelled.${reasonText}`,
-  );
+  return `启动超时${deviceText}：设备未在时限内开始执行，已取消。${reasonText}\nStartup timed out${deviceText}: the device did not start in time; cancelled.${reasonText}`;
+}
+
+export async function startupTimeoutNotice(
+  ctx: HubContext,
+  input: StartupTimeoutNoticeInput,
+): Promise<void> {
+  await postComment(ctx, input, startupTimeoutMessage(input));
 }

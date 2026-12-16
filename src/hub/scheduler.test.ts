@@ -193,17 +193,69 @@ describe("scheduler: wakeup dispatch outcomes", () => {
     );
     expect(reactions).toEqual([
       { method: "addReaction", args: [42, "owner/repo", { kind: "comment", id: 99 }, "eyes"] },
+      { method: "addReaction", args: [42, "owner/repo", { kind: "comment", id: 99 }, "-1"] },
       {
         method: "deleteReaction",
         args: [42, "owner/repo", { kind: "comment", id: 99 }, 1000],
       },
-      { method: "addReaction", args: [42, "owner/repo", { kind: "comment", id: 99 }, "-1"] },
     ]);
     const reacted = ctx.sql.one<{ reaction_id: number | null; reaction_content: string | null }>(
       "SELECT reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
       runId,
     );
     expect(reacted).toEqual({ reaction_id: 1001, reaction_content: "-1" });
+  });
+
+  it("startup-timeout comment survives a first GitHub failure and is retried by the alarm pass", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    const originalCreate = ctx.github.createComment;
+    let failed = false;
+    ctx.github.createComment = async (installationId, repo, issueNumber, body) => {
+      if (!failed) {
+        failed = true;
+        ctx.fakes.github.calls.push({
+          method: "createComment",
+          args: [installationId, repo, issueNumber, body],
+        });
+        throw new TypeError("temporary network failure");
+      }
+      return originalCreate(installationId, repo, issueNumber, body);
+    };
+
+    ctx.clock.advance(31 * 60_000);
+    await runDue(ctx);
+
+    expect(
+      ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)
+        ?.status,
+    ).toBe("timed_out");
+    const pending = ctx.sql.one<{ status: string; next_attempt_at: number }>(
+      "SELECT status, next_attempt_at FROM pending_notifications WHERE run_id = ? AND type = 'final_comment'",
+      runId,
+    );
+    expect(pending?.status).toBe("pending");
+    expect(
+      ctx.fakes.github.results.issueComments.some((comment) =>
+        comment.body.includes("Startup timed out"),
+      ),
+    ).toBe(false);
+
+    ctx.clock.set(pending!.next_attempt_at);
+    await runDue(ctx);
+
+    expect(
+      ctx.sql.one<{ status: string }>(
+        "SELECT status FROM pending_notifications WHERE run_id = ? AND type = 'final_comment'",
+        runId,
+      )?.status,
+    ).toBe("delivered");
+    const timeoutComments = ctx.fakes.github.results.issueComments.filter((comment) =>
+      comment.body.includes("Startup timed out"),
+    );
+    expect(timeoutComments).toHaveLength(1);
   });
 
   it("processes due pending work on runDue", async () => {
@@ -260,6 +312,33 @@ describe("nextAlarmAt", () => {
 
     // GitHub sync participates in the minimum too.
     setMeta(ctx, "next_github_sync_at", now + 2_000);
+    expect(nextAlarmAt(ctx)).toBe(now + 2_000);
+  });
+
+  it("includes pending notification retry and lease times in the alarm minimum", () => {
+    const ctx = makeTestContext();
+    const now = ctx.now();
+    // Keep all periodic passes and dispatcher timers out of the way.
+    setMeta(ctx, "next_reconcile_at", now + 10 * 60_000);
+    setMeta(ctx, "next_retention_at", now + 10 * 60_000);
+    setMeta(ctx, "next_github_sync_at", now + 10 * 60_000);
+    ctx.fakes.dispatcher.nextTimer = null;
+
+    ctx.sql.run(
+      "INSERT INTO pending_notifications (id, run_id, type, payload, attempts, next_attempt_at, " +
+        "status, created_at, updated_at) VALUES ('n-alarm', 'run-alarm', 'final_comment', '{}', " +
+        "1, ?, 'pending', ?, ?)",
+      now + 5_000,
+      now,
+      now,
+    );
+    expect(nextAlarmAt(ctx)).toBe(now + 5_000);
+
+    // While an attempt is claimed, the lease is the recovery deadline.
+    ctx.sql.run(
+      "UPDATE pending_notifications SET lease_expires_at = ? WHERE id = 'n-alarm'",
+      now + 2_000,
+    );
     expect(nextAlarmAt(ctx)).toBe(now + 2_000);
   });
 });
@@ -407,6 +486,27 @@ describe("runRetention", () => {
     );
   }
 
+  function insertNotification(
+    ctx: TestContext,
+    id: string,
+    runId: string,
+    type: "final_comment" | "terminal_reaction",
+    status: "pending" | "delivered" | "abandoned",
+    updatedAt: number,
+  ): void {
+    ctx.sql.run(
+      "INSERT INTO pending_notifications (id, run_id, type, payload, attempts, next_attempt_at, " +
+        "status, created_at, updated_at) VALUES (?, ?, ?, '{}', 1, ?, ?, ?, ?)",
+      id,
+      runId,
+      type,
+      updatedAt,
+      status,
+      updatedAt,
+      updatedAt,
+    );
+  }
+
   it("deletes stale receipts, finished runs, checks and tokens per policy", async () => {
     const ctx = makeTestContext();
     const now = ctx.now();
@@ -436,6 +536,41 @@ describe("runRetention", () => {
     );
     // Unfinished old run -> kept (not finished).
     insertRun(ctx, "run-stuck", "r-recent", "running", now - 91 * DAY_MS);
+    // Terminal-notification retention (issue #21): delivered/abandoned rows
+    // age out, rows of a deleted run go with it, and rows belonging to live
+    // or unfinished runs are not collateral damage.
+    insertNotification(
+      ctx,
+      "notification-old-delivered",
+      "run-old",
+      "final_comment",
+      "delivered",
+      now - 91 * DAY_MS,
+    );
+    insertNotification(
+      ctx,
+      "notification-old-abandoned",
+      "run-old",
+      "terminal_reaction",
+      "abandoned",
+      now - 91 * DAY_MS,
+    );
+    insertNotification(
+      ctx,
+      "notification-recent",
+      "run-recent",
+      "final_comment",
+      "delivered",
+      now - 1 * DAY_MS,
+    );
+    insertNotification(
+      ctx,
+      "notification-stuck",
+      "run-stuck",
+      "final_comment",
+      "pending",
+      now - 91 * DAY_MS,
+    );
 
     ctx.sql.run(
       "INSERT INTO delivery_checks (delivery_guid, checked_at) VALUES ('old-check', ?)",
@@ -471,6 +606,11 @@ describe("runRetention", () => {
     expect(
       ctx.sql.one("SELECT run_id FROM routing_decisions WHERE run_id = 'run-old'"),
     ).toBeUndefined();
+    expect(
+      ctx.sql
+        .all<{ id: string }>("SELECT id FROM pending_notifications ORDER BY id ASC")
+        .map((row) => row.id),
+    ).toEqual(["notification-recent", "notification-stuck"]);
 
     expect(
       ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'old-check'"),

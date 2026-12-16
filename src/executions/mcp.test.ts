@@ -75,6 +75,14 @@ async function seedLiveExecution(
   return { executionId, token };
 }
 
+function storedFinalCommentBody(ctx: TestContext): string {
+  const row = ctx.sql.one<{ payload: string }>(
+    "SELECT payload FROM pending_notifications WHERE run_id = 'run-mcp' AND type = 'final_comment'",
+  );
+  if (row === undefined) throw new Error("final-comment notification missing");
+  return (JSON.parse(row.payload) as { body: string }).body;
+}
+
 function rpcRequest(token: string | undefined, body: unknown): Request {
   return new Request("https://hub.test/agent-executions/exec-live-1/mcp", {
     method: "POST",
@@ -362,14 +370,9 @@ describe("execution MCP endpoint", () => {
     const finalComment = ctx.fakes.github.calls
       .filter((call) => call.method === "createComment")
       .at(-1)?.args[3];
-    expect(finalComment).toBe(
-      formatHubComment("done and dusted", {
-        kind: "completed",
-        runId: "run-mcp",
-        executionId,
-        publicUrl: ctx.publicUrl,
-      }),
-    );
+    expect(finalComment).toBe(storedFinalCommentBody(ctx));
+    expect(String(finalComment)).toContain("done and dusted");
+    expect(String(finalComment)).toContain(`[运行 run-mcp]`);
 
     // Terminal executions refuse further tool calls with a tool error.
     const afterTerminal = await handleMcp(
@@ -409,14 +412,9 @@ describe("execution MCP endpoint", () => {
     expect(json.result.content[0]?.text).toBe("Execution finished");
     const comment = ctx.fakes.github.calls.filter((call) => call.method === "createComment").at(-1)
       ?.args[3];
-    expect(comment).toBe(
-      formatHubComment("Execution failed: could not reproduce", {
-        kind: "failed",
-        runId: "run-mcp",
-        executionId,
-        publicUrl: ctx.publicUrl,
-      }),
-    );
+    expect(comment).toBe(storedFinalCommentBody(ctx));
+    expect(String(comment)).toContain("Execution failed: could not reproduce");
+    expect(String(comment)).toContain(`[运行 run-mcp]`);
   });
 
   it("reply limits: 20,000 chars max per body and 5 replies per execution (F22)", async () => {

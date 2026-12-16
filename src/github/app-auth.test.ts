@@ -429,6 +429,112 @@ describe("InstallationTokens", () => {
     expect((failure as GitHubApiError).status).toBe(500);
     expect((failure as GitHubApiError).message).toContain("boom from github");
   });
+
+  it("attaches Retry-After metadata to a 429 rate-limit error", async () => {
+    const recorded: RecordedRequest[] = [];
+    const fetchFn = makeFakeFetch(
+      () =>
+        Response.json(
+          { message: "API rate limit exceeded" },
+          { status: 429, headers: { "Retry-After": "37" } },
+        ),
+      recorded,
+    );
+    const tokens = new InstallationTokens({
+      appId: "12345",
+      privateKeyPem: keyPair.pem,
+      fetch: fetchFn,
+      now: () => NOW,
+    });
+
+    const failure = await tokens.get(1).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    expect(failure).toMatchObject({
+      status: 429,
+      rateLimited: true,
+      retryAfterMs: 37_000,
+      retryAfterAt: NOW + 37_000,
+    });
+  });
+
+  it("interprets Retry-After from the injected response-time clock, not the request start time", async () => {
+    let nowMs = NOW;
+    const recorded: RecordedRequest[] = [];
+    const fetchFn = makeFakeFetch(() => {
+      nowMs += 5_000; // network/response latency
+      return Response.json(
+        { message: "API rate limit exceeded" },
+        { status: 429, headers: { "Retry-After": "10" } },
+      );
+    }, recorded);
+    const tokens = new InstallationTokens({
+      appId: "12345",
+      privateKeyPem: keyPair.pem,
+      fetch: fetchFn,
+      now: () => nowMs,
+    });
+
+    const failure = await tokens.get(1).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({
+      rateLimited: true,
+      retryAfterMs: 10_000,
+      retryAfterAt: NOW + 15_000,
+    });
+  });
+
+  it("treats GitHub 403 rate-limit responses as retryable metadata, unlike ordinary forbidden errors", async () => {
+    const recorded: RecordedRequest[] = [];
+    const resetAt = NOW + 120_000;
+    const fetchFn = makeFakeFetch((request) => {
+      if (new URL(request.url).pathname.endsWith("/142/access_tokens")) {
+        return Response.json(
+          { message: "You have exceeded a secondary rate limit" },
+          {
+            status: 403,
+            headers: {
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(resetAt / 1000)),
+            },
+          },
+        );
+      }
+      return Response.json({ message: "Forbidden" }, { status: 403 });
+    }, recorded);
+    const tokens = new InstallationTokens({
+      appId: "12345",
+      privateKeyPem: keyPair.pem,
+      fetch: fetchFn,
+      now: () => NOW,
+    });
+
+    const limited = await tokens.get(142).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(limited).toBeInstanceOf(GitHubApiError);
+    expect(limited).toMatchObject({
+      status: 403,
+      rateLimited: true,
+      retryAtMs: resetAt,
+      retryAfterAt: resetAt,
+      rateLimitResetAt: resetAt,
+    });
+    expect((limited as GitHubApiError).retryAfterMs).toBeUndefined();
+
+    const forbidden = await tokens.get(143).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(forbidden).toBeInstanceOf(GitHubApiError);
+    expect(forbidden).toMatchObject({ status: 403, rateLimited: false });
+    expect((forbidden as GitHubApiError).retryAfterAt).toBeUndefined();
+  });
 });
 
 async function githubFetchFailure(response: Response): Promise<unknown> {

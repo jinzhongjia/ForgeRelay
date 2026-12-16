@@ -3,7 +3,9 @@ import type { HubContext } from "./context";
 // Data retention (design §5): receipts 7 days, runs 90 days, delivery
 // checks 3 days, expired enrollment tokens. F17 adds: executions and
 // pending_rpcs belonging to deleted runs, answered/lost/timed_out
-// pending_rpcs older than 7 days, and token_leases past expires_at. Runs
+// pending_rpcs older than 7 days, and token_leases past expires_at. Issue #21
+// adds terminal-notification rows: delivered/abandoned rows age out with the
+// 90-day run retention, and rows belonging to deleted runs go with them. Runs
 // the once-a-day cleanup pass and re-arms meta.next_retention_at.
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -24,9 +26,19 @@ export async function runRetention(ctx: HubContext): Promise<void> {
 
   ctx.sql.transaction(() => {
     // Finished runs older than 90 days go first (with their executions,
-    // those executions' pending RPCs, step runs, routing decisions and
-    // any stale wakeup), fully before receipts so a receipt referenced
-    // only by such a run becomes collectable below. (F17)
+    // those executions' pending RPCs, step runs, routing decisions,
+    // terminal-notification rows and any stale wakeup), fully before receipts
+    // so a receipt referenced only by such a run becomes collectable below. (F17)
+    ctx.sql.run(
+      "DELETE FROM pending_notifications WHERE status IN ('delivered', 'abandoned') AND updated_at < ?",
+      runCutoff,
+    );
+    ctx.sql.run(
+      "DELETE FROM pending_notifications WHERE run_id IN (" +
+        `SELECT id FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?` +
+        ")",
+      runCutoff,
+    );
     ctx.sql.run(
       "DELETE FROM pending_rpcs WHERE execution_id IN (" +
         "SELECT e.id FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +

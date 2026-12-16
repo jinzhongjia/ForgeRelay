@@ -6,7 +6,7 @@ import { migrate } from "../db/schema";
 import { ingest, type IngestInput, type IngestResult } from "./ingest";
 import { replayReceipt } from "./process";
 import { runDue, nextAlarmAt } from "./scheduler";
-import { reactToRunOutcome } from "./replies";
+import { processDueNotifications } from "./notifications";
 import { simulate } from "./simulate";
 import { createGitHubClient } from "../github/client";
 import { createWorkersAiClassifier, type WorkersAiLike } from "../ai/classifier";
@@ -694,8 +694,9 @@ export class HubDO extends DurableObject<Env> {
       },
       cancelQueuedRun: async (runId, actor) => {
         const cancelled = cancelQueuedRun(hub, runId, actor);
-        // Panel-cancelled runs are terminal (rejected): replace 👀 with 👎.
-        if (cancelled) await reactToRunOutcome(hub, runId, "-1");
+        // Panel-cancelled runs are terminal (rejected): deliver the 👎 that
+        // cancelQueuedRun enqueued atomically; failures stay pending.
+        if (cancelled) await processDueNotifications(hub);
       },
       replayReceipt: async (receiptId) => {
         replayReceipt(hub, receiptId);

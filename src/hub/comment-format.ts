@@ -4,6 +4,7 @@
 // tell final answers, in-progress replies, failures, and system notices apart.
 
 export const HUB_REPLY_MARKER = "<!-- forge:reply -->";
+export const HUB_NOTIFICATION_MARKER_PREFIX = "<!-- forge:notification:";
 
 export type HubCommentKind = "completed" | "failed" | "in_progress" | "notice";
 
@@ -19,6 +20,13 @@ export interface HubCommentMeta {
   runId?: string;
   executionId?: string;
   publicUrl?: string;
+  /** Durable terminal-notification id; embedded as its own hidden marker. */
+  notificationId?: string;
+}
+
+/** Hidden per-notification marker used for retry de-duplication. */
+export function hubNotificationMarker(notificationId: string): string {
+  return `${HUB_NOTIFICATION_MARKER_PREFIX}${notificationId} -->`;
 }
 
 function panelBaseUrl(publicUrl: string | undefined): string | null {
@@ -53,5 +61,7 @@ export function formatHubComment(body: string, meta: HubCommentMeta): string {
   const reference = runReference(meta);
   const footer = `🤖 ForgeRelay · ${KIND_LABELS[meta.kind]}${reference === null ? "" : ` · ${reference}`}`;
   const lead = text.length > 0 ? `${text}\n\n---\n\n` : "";
-  return `${lead}${footer}\n\n${HUB_REPLY_MARKER}`;
+  const notification =
+    meta.notificationId === undefined ? "" : `${hubNotificationMarker(meta.notificationId)}\n`;
+  return `${lead}${footer}\n\n${notification}${HUB_REPLY_MARKER}`;
 }

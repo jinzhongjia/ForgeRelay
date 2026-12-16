@@ -136,12 +136,17 @@ describe("reactions and comments", () => {
     expect(requestsTo(recorded, "/repos/owner/repo/issues/comments/77/reactions")).toHaveLength(0);
   });
 
-  it("addReaction swallows 404 as a no-op returning null", async () => {
+  it("addReaction surfaces 404 so notification retry classification can treat it as permanent", async () => {
     const { fetchFn } = makeFetch(() => Response.json({ message: "Not Found" }, { status: 404 }));
     const client = makeClient(fetchFn);
-    await expect(
-      client.addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes"),
-    ).resolves.toBeNull();
+    const failure = await client
+      .addReaction(9, "owner/repo", { kind: "issue", number: 7 }, "eyes")
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    expect((failure as GitHubApiError).status).toBe(404);
   });
 
   it("addReaction returns null when the response carries no reaction id", async () => {
@@ -223,6 +228,41 @@ describe("reactions and comments", () => {
     });
     const calls = requestsTo(recorded, "/repos/owner/repo/issues/7/comments");
     expect(calls[0]?.body).toEqual({ body: "hello there" });
+  });
+
+  it("listIssueComments maps authors and follows Link pagination", async () => {
+    const { fetchFn, recorded } = makeFetch((request) => {
+      const url = new URL(request.url);
+      if (url.searchParams.get("page") === "2") {
+        return Response.json([
+          { id: 2, body: "second", user: { login: "forge-relay[bot]", type: "Bot" } },
+        ]);
+      }
+      return Response.json([{ id: 1, body: "first", user: { login: "octocat", type: "User" } }], {
+        headers: {
+          Link: '<https://api.github.com/repos/owner/repo/issues/7/comments?page=2&per_page=100>; rel="next"',
+        },
+      });
+    });
+    const client = makeClient(fetchFn);
+
+    await expect(client.listIssueComments(9, "owner/repo", 7)).resolves.toEqual([
+      { id: 1, body: "first", authorLogin: "octocat", authorType: "User" },
+      { id: 2, body: "second", authorLogin: "forge-relay[bot]", authorType: "Bot" },
+    ]);
+    expect(requestsTo(recorded, "/repos/owner/repo/issues/7/comments")).toHaveLength(2);
+  });
+
+  it("getAppBotLogin derives <slug>[bot] from GET /app and caches successful lookups", async () => {
+    const { fetchFn, recorded } = makeFetch(() => Response.json({ slug: "forge-relay" }));
+    const client = makeClient(fetchFn);
+
+    await expect(client.getAppBotLogin()).resolves.toBe("forge-relay[bot]");
+    await expect(client.getAppBotLogin()).resolves.toBe("forge-relay[bot]");
+    const calls = requestsTo(recorded, "/app");
+    expect(calls).toHaveLength(1);
+    const auth = calls[0]?.headers.get("authorization") ?? "";
+    expect(auth.slice("Bearer ".length).split(".")).toHaveLength(3);
   });
 });
 

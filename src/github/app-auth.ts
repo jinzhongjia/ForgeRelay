@@ -6,8 +6,6 @@
 import { base64urlDecode, base64urlEncode, decryptToken, encryptToken } from "../security/crypto";
 import type { Sql } from "../db/sql";
 import type { GitHubAppBotIdentity } from "./types";
-
-export type { GitHubAppBotIdentity } from "./types";
 import {
   UpstreamFailure,
   classifyFailure,
@@ -20,10 +18,20 @@ import {
   type RetryTiming,
 } from "../failures";
 
+export type { GitHubAppBotIdentity } from "./types";
+
 export interface GitHubApiErrorOptions {
   kind?: FailureKind;
+  /** Milliseconds the upstream asked the client to wait, measured at response time. */
   retryAfterMs?: number;
+  /** Absolute epoch milliseconds after which the upstream accepts a retry. */
   retryAtMs?: number;
+  /** Legacy absolute form of the same retry lower bound. */
+  retryAfterAt?: number;
+  /** Absolute epoch milliseconds from an applicable x-ratelimit-reset. */
+  rateLimitResetAt?: number;
+  /** True for 429 and for GitHub's 403 primary/secondary rate-limit responses. */
+  rateLimited?: boolean;
   cause?: unknown;
 }
 
@@ -31,9 +39,14 @@ export class GitHubApiError extends UpstreamFailure {
   readonly status: number;
   /** Alias for `status` (some callers use the statusCode name). */
   readonly statusCode: number;
+  readonly retryAfterAt: number | undefined;
+  readonly rateLimitResetAt: number | undefined;
+  readonly rateLimited: boolean;
 
   constructor(status: number, message: string, options: GitHubApiErrorOptions = {}) {
-    const kind = options.kind ?? classifyHttpStatus(status) ?? "internal";
+    const rateLimited =
+      options.rateLimited === true || status === 429 || options.kind === "rateLimited";
+    const kind = options.kind ?? classifyHttpStatus(status, rateLimited) ?? "internal";
     super(message, kind, {
       retryAfterMs: options.retryAfterMs,
       retryAtMs: options.retryAtMs,
@@ -42,6 +55,9 @@ export class GitHubApiError extends UpstreamFailure {
     this.name = "GitHubApiError";
     this.status = status;
     this.statusCode = status;
+    this.retryAfterAt = options.retryAfterAt;
+    this.rateLimitResetAt = options.rateLimitResetAt;
+    this.rateLimited = rateLimited;
   }
 }
 
@@ -179,7 +195,7 @@ export interface GitHubFetchOptions {
   method?: string;
   token: string;
   body?: unknown;
-  /** Clock used only when parsing clock-relative obsolete HTTP-date forms. */
+  /** Injected response-time clock used to interpret retry and rate-limit headers. */
   now?: NowOption;
 }
 
@@ -233,6 +249,36 @@ function messageFromBody(data: unknown, status: number): string {
   return `GitHub API request failed with status ${status}`;
 }
 
+export interface GitHubRateLimitMetadata {
+  retryAfterMs: number | undefined;
+  retryAfterAt: number | undefined;
+  rateLimitResetAt: number | undefined;
+  rateLimited: boolean;
+}
+
+/**
+ * Extract retry metadata in the legacy shape used by the durable-notification
+ * scheduler. The underlying classification lives below so the absolute
+ * `retryAtMs` form and this compatibility form cannot disagree.
+ */
+export function gitHubRateLimitMetadata(
+  status: number,
+  message: string,
+  headers: unknown,
+  nowMs: number,
+): GitHubRateLimitMetadata {
+  return legacyRateLimitMetadata(classifyGitHubHttpError(status, headers, message, nowMs));
+}
+
+function legacyRateLimitMetadata(classified: GitHubErrorClassification): GitHubRateLimitMetadata {
+  return {
+    retryAfterMs: classified.timing.retryAfterMs,
+    retryAfterAt: classified.retryAfterAt,
+    rateLimitResetAt: classified.rateLimitResetAt,
+    rateLimited: classified.rateLimited,
+  };
+}
+
 async function readResponseBody(response: Response): Promise<unknown> {
   const anyResponse = response as unknown as {
     text?: () => Promise<string>;
@@ -265,6 +311,9 @@ const RATE_LIMIT_MESSAGE = /rate[ -]?limit|secondary rate/iu;
 interface GitHubErrorClassification {
   kind: FailureKind;
   timing: RetryTiming;
+  rateLimited: boolean;
+  retryAfterAt: number | undefined;
+  rateLimitResetAt: number | undefined;
 }
 
 function hasRetryTiming(timing: RetryTiming): boolean {
@@ -293,14 +342,26 @@ function classifyGitHubHttpError(
     (status === 403 &&
       (remaining === 0 || hasRetryTiming(retryAfter) || RATE_LIMIT_MESSAGE.test(message)));
   const kind = classifyHttpStatus(status, rateLimitSignal) ?? "internal";
-  const primaryRateLimitEvidence = remaining === 0;
+  const primaryResetAtMs = kind === "rateLimited" && remaining === 0 ? resetAtMs : undefined;
   const timing = mergeRetryTiming(
     retryAfter,
-    kind === "rateLimited" && primaryRateLimitEvidence && resetAtMs !== undefined
-      ? { retryAtMs: resetAtMs }
-      : {},
+    primaryResetAtMs !== undefined ? { retryAtMs: primaryResetAtMs } : {},
   );
-  return { kind, timing };
+  let retryAfterAt: number | undefined;
+  if (timing.retryAfterMs !== undefined) {
+    retryAfterAt = Math.min(Number.MAX_SAFE_INTEGER, nowMs + timing.retryAfterMs);
+  }
+  if (timing.retryAtMs !== undefined) {
+    retryAfterAt =
+      retryAfterAt === undefined ? timing.retryAtMs : Math.max(retryAfterAt, timing.retryAtMs);
+  }
+  return {
+    kind,
+    timing,
+    rateLimited: kind === "rateLimited",
+    retryAfterAt,
+    rateLimitResetAt: primaryResetAtMs,
+  };
 }
 
 function transportFailure(error: unknown): UpstreamFailure {
@@ -352,16 +413,16 @@ export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitH
   const ok = status >= 200 && status < 300;
   if (!ok) {
     const message = messageFromBody(data, status);
-    const classified = classifyGitHubHttpError(
-      status,
-      response.headers,
-      message,
-      resolveNow(options.now),
-    );
+    const responseAt = resolveNow(options.now);
+    const classified = classifyGitHubHttpError(status, response.headers, message, responseAt);
+    const legacy = legacyRateLimitMetadata(classified);
     throw new GitHubApiError(status, message, {
       kind: classified.kind,
-      retryAfterMs: classified.timing.retryAfterMs,
+      retryAfterMs: legacy.retryAfterMs,
       retryAtMs: classified.timing.retryAtMs,
+      retryAfterAt: legacy.retryAfterAt,
+      rateLimitResetAt: legacy.rateLimitResetAt,
+      rateLimited: legacy.rateLimited,
     });
   }
   return { data, status, headers: response.headers };
@@ -572,7 +633,7 @@ export class InstallationTokens {
       url: `${this.apiBase}/installation/token`,
       method: "DELETE",
       token,
-      now: this.now,
+      now: () => this.nowMs(),
     });
   }
 
@@ -642,7 +703,7 @@ export class InstallationTokens {
       method: "POST",
       token: jwt,
       body,
-      now: this.now,
+      now: () => this.nowMs(),
     });
     const data = (result.data ?? {}) as {
       token?: unknown;

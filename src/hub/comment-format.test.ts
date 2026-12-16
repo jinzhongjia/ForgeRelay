@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HUB_REPLY_MARKER, formatHubComment } from "./comment-format";
+import { HUB_REPLY_MARKER, formatHubComment, hubNotificationMarker } from "./comment-format";
 
 describe("formatHubComment", () => {
   it("adds the completed footer, run link and hidden marker", () => {
@@ -31,6 +31,17 @@ describe("formatHubComment", () => {
     expect(formatHubComment("queued", { kind: "notice" })).toBe(
       `queued\n\n---\n\n🤖 ForgeRelay · ⚙️ 系统通知\n\n${HUB_REPLY_MARKER}`,
     );
+  });
+
+  it("embeds the per-notification marker immediately before the retained loop-guard marker", () => {
+    const formatted = formatHubComment("done", {
+      kind: "completed",
+      runId: "run-1",
+      notificationId: "notification-1",
+    });
+    const marker = hubNotificationMarker("notification-1");
+    expect(formatted.endsWith(`${marker}\n${HUB_REPLY_MARKER}`)).toBe(true);
+    expect(formatted).toContain(HUB_REPLY_MARKER);
   });
 
   it("removes a trailing marker before appending the canonical footer once", () => {

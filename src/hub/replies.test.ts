@@ -117,7 +117,7 @@ describe("acknowledge (eyes) reaction persistence", () => {
 });
 
 describe("reactToRunOutcome", () => {
-  it("deletes the stored 👀 on the review-comment endpoint and adds the outcome", async () => {
+  it("adds the outcome on the review-comment endpoint and removes the stored 👀", async () => {
     const ctx = makeTestContext();
     const runId = seedRun(ctx, { commentId: 77, commentKind: "review_comment" });
     ctx.sql.run(
@@ -129,12 +129,12 @@ describe("reactToRunOutcome", () => {
 
     expect(ctx.fakes.github.calls).toEqual([
       {
-        method: "deleteReaction",
-        args: [42, "owner/repo", { kind: "review_comment", id: 77 }, 900],
-      },
-      {
         method: "addReaction",
         args: [42, "owner/repo", { kind: "review_comment", id: 77 }, "-1"],
+      },
+      {
+        method: "deleteReaction",
+        args: [42, "owner/repo", { kind: "review_comment", id: 77 }, 900],
       },
     ]);
     expect(reactionState(ctx, runId)).toEqual({
@@ -155,14 +155,42 @@ describe("reactToRunOutcome", () => {
 
     expect(ctx.fakes.github.calls).toEqual([
       {
-        method: "deleteReaction",
-        args: [42, "owner/repo", { kind: "issue", number: 7 }, 900],
-      },
-      {
         method: "addReaction",
         args: [42, "owner/repo", { kind: "issue", number: 7 }, "+1"],
       },
+      {
+        method: "deleteReaction",
+        args: [42, "owner/repo", { kind: "issue", number: 7 }, 900],
+      },
     ]);
+  });
+
+  it("re-verifies and repairs a legacy claim-first terminal reaction remotely", async () => {
+    const ctx = makeTestContext();
+    const runId = seedRun(ctx);
+    // Pre-fix shape: the local row was marked +1 before the GitHub call, so a
+    // failure could leave the stored 👀 id in place with no remote +1.
+    ctx.sql.run(
+      "UPDATE trigger_runs SET reaction_id = 900, reaction_content = '+1' WHERE id = ?",
+      runId,
+    );
+
+    await reactToRunOutcome(ctx, runId, "+1");
+
+    expect(ctx.fakes.github.calls).toEqual([
+      {
+        method: "addReaction",
+        args: [42, "owner/repo", { kind: "comment", id: 99 }, "+1"],
+      },
+      {
+        method: "deleteReaction",
+        args: [42, "owner/repo", { kind: "comment", id: 99 }, 900],
+      },
+    ]);
+    expect(reactionState(ctx, runId)).toEqual({
+      reaction_id: 1000,
+      reaction_content: "+1",
+    });
   });
 
   it("is a no-op for missing runs and runs without any reaction target", async () => {

@@ -22,11 +22,11 @@ import {
 import {
   HUB_REPLY_MARKER,
   acknowledge,
-  reactToRunOutcome,
   rejectionNotice,
   routingNotice,
   supersededNotice,
 } from "./replies";
+import { enqueueTerminalNotifications, processDueNotifications } from "./notifications";
 import { WEBHOOK_RECEIVED_EVENT } from "../config/compile";
 import { processWebhookReceipt } from "../webhooks/process";
 
@@ -472,7 +472,6 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       const prompt = classified.text;
 
       let supersededCount = 0;
-      const supersededRunIds: string[] = [];
       const inserted = ctx.sql.transaction((): boolean => {
         const runInsert = ctx.sql.run(
           "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
@@ -563,8 +562,10 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
               old.id,
             );
             ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", old.id);
+            // The old run becomes terminal here, so its terminal reaction is
+            // persisted in this same accept/cancel transaction (issue #21).
+            enqueueTerminalNotifications(ctx, old.id, { reaction: "-1" });
             supersededCount += 1;
-            supersededRunIds.push(old.id);
           }
         }
         return true;
@@ -599,11 +600,9 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       }
       if (supersededCount > 0) {
         await supersededNotice(ctx, target);
-        // Superseded runs are terminal (rejected/cancelled): replace their
-        // stored 👀 with 👎 (idempotent helper; failures swallowed there).
-        for (const supersededRunId of supersededRunIds) {
-          await reactToRunOutcome(ctx, supersededRunId, "-1");
-        }
+        // Deliver the terminal reactions that were atomically enqueued with
+        // the superseded runs above. Failures remain pending for the alarm.
+        await processDueNotifications(ctx);
       }
     }
 

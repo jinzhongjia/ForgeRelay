@@ -1,5 +1,6 @@
 import type { HubContext } from "../hub/context";
 import { audit } from "../hub/audit";
+import { enqueueTerminalNotifications } from "../hub/notifications";
 import {
   getDaemonById,
   getDaemonRow,
@@ -192,6 +193,9 @@ export function cancelQueuedRun(ctx: HubContext, runId: string, actor: string): 
       now,
       runId,
     );
+    // Panel cancellation is a terminal outcome for this queued run; persist
+    // its 👎 atomically with that transition (issue #21).
+    enqueueTerminalNotifications(ctx, runId, { reaction: "-1" });
     audit(ctx, actor, "run.cancel_queued", runId, {});
   });
   return true;
