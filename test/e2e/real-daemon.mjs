@@ -188,7 +188,7 @@ function paseoEnv() {
  */
 async function runPaseo(args, options = {}) {
   const maskedKey = args.find((arg, i) => arg === "--api-key" && typeof args[i + 1] === "string")
-    ? args[args.findIndex((arg) => arg === "--api-key") + 1]
+    ? args[args.indexOf("--api-key") + 1]
     : null;
   const allArgs = [...args, "--home", DAEMON_HOME];
   const result = await runCommand("paseo", allArgs, {
@@ -211,14 +211,16 @@ function parseJsonFromStdout(stdout, label) {
 /** Normalize `paseo hub ... --json` tabular output to {state, hubOrigin, permissions, daemonId}. */
 function normalizeHubStatus(parsed) {
   const row = Array.isArray(parsed)
-    ? parsed[0] ?? {}
+    ? (parsed[0] ?? {})
     : parsed && typeof parsed === "object" && parsed.status && typeof parsed.status === "object"
       ? parsed.status
-      : parsed ?? {};
+      : (parsed ?? {});
   const rawPermissions = row.permissions ?? [];
   const permissions = Array.isArray(rawPermissions)
     ? rawPermissions.filter((entry) => typeof entry === "string")
-    : String(rawPermissions).split(/[,\s]+/u).filter(Boolean);
+    : String(rawPermissions)
+        .split(/[,\s]+/u)
+        .filter(Boolean);
   return {
     state: typeof row.state === "string" ? row.state : null,
     daemonId: row.daemonId ?? null,
@@ -241,7 +243,10 @@ async function hubStatus() {
 
 async function git(args) {
   const result = await runCommand("git", args, { cwd: REPO_DIR, timeoutMs: 30_000 });
-  assert(result.code === 0, `git ${args.join(" ")} failed (exit ${result.code}): ${result.stderr.slice(0, 500)}`);
+  assert(
+    result.code === 0,
+    `git ${args.join(" ")} failed (exit ${result.code}): ${result.stderr.slice(0, 500)}`,
+  );
   return result;
 }
 
@@ -272,7 +277,10 @@ async function initFreshRepo() {
     "init",
   ]);
   assert(existsSync(join(REPO_DIR, ".git")), "fresh repo has no .git directory");
-  assert(!existsSync(join(REPO_DIR, "HELLO.txt")), "HELLO.txt must not pre-exist in the fresh repo");
+  assert(
+    !existsSync(join(REPO_DIR, "HELLO.txt")),
+    "HELLO.txt must not pre-exist in the fresh repo",
+  );
 }
 
 const WALK_SKIP_DIRS = new Set([
@@ -375,10 +383,14 @@ async function main() {
     const wranglerLines = logs
       .join("")
       .split(/\r?\n/u)
-      .filter((line) => !line.includes("GET /panel/api/runs") && !line.includes("GET /panel/activity"));
+      .filter(
+        (line) => !line.includes("GET /panel/api/runs") && !line.includes("GET /panel/activity"),
+      );
     const wranglerTail = tailLines(wranglerLines.join("\n"), 80);
     if (wranglerTail.trim() !== "") {
-      console.error(`--- wrangler logs (last 80 lines, activity polls filtered) ---\n${wranglerTail}`);
+      console.error(
+        `--- wrangler logs (last 80 lines, activity polls filtered) ---\n${wranglerTail}`,
+      );
     }
     try {
       if (existsSync(DAEMON_LOG)) {
@@ -403,165 +415,216 @@ async function main() {
       const summary = fake.requests
         .map((r) => {
           const snippet =
-            typeof r.body?.body === "string" ? ` body=${JSON.stringify(r.body.body.slice(0, 200))}` : "";
+            typeof r.body?.body === "string"
+              ? ` body=${JSON.stringify(r.body.body.slice(0, 200))}`
+              : "";
           return `${r.method} ${r.path}${r.body?.content ? ` content=${r.body.content}` : ""}${snippet}`;
         })
         .slice(-40);
-      if (summary.length > 0) console.error(`--- fake GitHub requests (last 40) ---\n${summary.join("\n")}`);
+      if (summary.length > 0)
+        console.error(`--- fake GitHub requests (last 40) ---\n${summary.join("\n")}`);
     }
   };
 
   try {
     // (1) ------------------------------------------------------------
-    await step("(1) fake GitHub API + wrangler dev --local, PUBLIC_URL set, fresh git repo, daemon pre-check", async () => {
-      assert(existsSync(DAEMON_HOME), `real daemon home ${DAEMON_HOME} does not exist`);
-      fake = await startFakeGitHub();
-      writeFileSync(
-        DEV_VARS,
-        [
-          `WEBHOOK_SECRET=${webhookSecret}`,
-          `PEPPER=${pepper}`,
-          `COMPLETION_SECRET=${completionSecret}`,
-          `GITHUB_APP_ID=1`,
-          `GITHUB_APP_PRIVATE_KEY=${JSON.stringify(privateKeyPem)}`,
-          `GITHUB_API_BASE=http://127.0.0.1:${fake.port}`,
-          `SETUP_TOKEN=${setupToken}`,
-          `PUBLIC_URL=${base}`,
-          ``,
-        ].join("\n"),
-      );
-      wrangler = startWrangler(wranglerPort, persistDir, logs, { vars: { SETUP_TOKEN: setupToken } });
-      await waitForHealth(base, wrangler, logs);
+    await step(
+      "(1) fake GitHub API + wrangler dev --local, PUBLIC_URL set, fresh git repo, daemon pre-check",
+      async () => {
+        assert(existsSync(DAEMON_HOME), `real daemon home ${DAEMON_HOME} does not exist`);
+        fake = await startFakeGitHub();
+        writeFileSync(
+          DEV_VARS,
+          [
+            `WEBHOOK_SECRET=${webhookSecret}`,
+            `PEPPER=${pepper}`,
+            `COMPLETION_SECRET=${completionSecret}`,
+            `GITHUB_APP_ID=1`,
+            `GITHUB_APP_PRIVATE_KEY=${JSON.stringify(privateKeyPem)}`,
+            `GITHUB_API_BASE=http://127.0.0.1:${fake.port}`,
+            `SETUP_TOKEN=${setupToken}`,
+            `PUBLIC_URL=${base}`,
+            ``,
+          ].join("\n"),
+        );
+        wrangler = startWrangler(wranglerPort, persistDir, logs, {
+          vars: { SETUP_TOKEN: setupToken },
+        });
+        await waitForHealth(base, wrangler, logs);
 
-      // Real first-time setup (no unauthenticated shortcut): mint the
-      // session every panel call below presents.
-      const setup = await setupFirstAccount(base, { setupToken, password: setupPassword });
-      sessionCookie = setup.sessionCookie;
-      assert(sessionCookie.startsWith("forge_session="), "setup returned no local session cookie");
+        // Real first-time setup (no unauthenticated shortcut): mint the
+        // session every panel call below presents.
+        const setup = await setupFirstAccount(base, { setupToken, password: setupPassword });
+        sessionCookie = setup.sessionCookie;
+        assert(
+          sessionCookie.startsWith("forge_session="),
+          "setup returned no local session cookie",
+        );
 
-      await initFreshRepo();
+        await initFreshRepo();
 
-      const before = await hubStatus();
-      console.log(`  daemon pre-check hub status: ${JSON.stringify({ state: before.state, hubOrigin: before.hubOrigin, permissions: before.permissions })}`);
-      if (before.state !== "not_connected") {
-        // A previous run may have failed cleanup; disconnect (allowed
-        // command, always --home) so this run starts from a clean slate.
-        console.log("  daemon already connected — disconnecting stale hub relationship first");
-        const disc = await runPaseo(["hub", "disconnect", "--json"], { timeoutMs: 30_000 });
-        assert(disc.code === 0, `stale hub disconnect failed (exit ${disc.code}): ${disc.stderr.slice(0, 400)}`);
-        await sleep(1000);
-        const after = await hubStatus();
-        assert(after.state === "not_connected", `expected not_connected after stale disconnect, got ${after.state}`);
-      }
-    });
+        const before = await hubStatus();
+        console.log(
+          `  daemon pre-check hub status: ${JSON.stringify({ state: before.state, hubOrigin: before.hubOrigin, permissions: before.permissions })}`,
+        );
+        if (before.state !== "not_connected") {
+          // A previous run may have failed cleanup; disconnect (allowed
+          // command, always --home) so this run starts from a clean slate.
+          console.log("  daemon already connected — disconnecting stale hub relationship first");
+          const disc = await runPaseo(["hub", "disconnect", "--json"], { timeoutMs: 30_000 });
+          assert(
+            disc.code === 0,
+            `stale hub disconnect failed (exit ${disc.code}): ${disc.stderr.slice(0, 400)}`,
+          );
+          await sleep(1000);
+          const after = await hubStatus();
+          assert(
+            after.state === "not_connected",
+            `expected not_connected after stale disconnect, got ${after.state}`,
+          );
+        }
+      },
+    );
 
     // (3) pairing + real CLI connect ---------------------------------
-    await step("(3) pairing key via panel JSON API + paseo hub connect --permission hub.execute --home (real daemon)", async () => {
-      const res = await panelPostJson(base, "/panel/api/devices/pairing-keys", { execute: true }, { cookie: sessionCookie });
-      const text = await res.text();
-      assert(res.ok, `pairing-key POST failed: ${res.status} ${text.slice(0, 300)}`);
-      const pairing = JSON.parse(text);
-      assert(
-        typeof pairing.key === "string" && pairing.key.length >= 10,
-        `pairing-key response carried no key: ${text.slice(0, 300)}`,
-      );
-      assert(
-        typeof pairing.command === "string" && pairing.command.includes("--permission hub.execute"),
-        "pairing command must include --permission hub.execute when execute=true",
-      );
-      const pairingKey = pairing.key;
-      pairingAttempted = true;
+    await step(
+      "(3) pairing key via panel JSON API + paseo hub connect --permission hub.execute --home (real daemon)",
+      async () => {
+        const res = await panelPostJson(
+          base,
+          "/panel/api/devices/pairing-keys",
+          { execute: true },
+          { cookie: sessionCookie },
+        );
+        const text = await res.text();
+        assert(res.ok, `pairing-key POST failed: ${res.status} ${text.slice(0, 300)}`);
+        const pairing = JSON.parse(text);
+        assert(
+          typeof pairing.key === "string" && pairing.key.length >= 10,
+          `pairing-key response carried no key: ${text.slice(0, 300)}`,
+        );
+        assert(
+          typeof pairing.command === "string" &&
+            pairing.command.includes("--permission hub.execute"),
+          "pairing command must include --permission hub.execute when execute=true",
+        );
+        const pairingKey = pairing.key;
+        pairingAttempted = true;
 
-      const connect = await runPaseo(
-        ["hub", "connect", base, "--api-key", pairingKey, "--permission", "hub.execute", "--json"],
-        { timeoutMs: 90_000 },
-      );
-      assert(
-        connect.code === 0,
-        `paseo hub connect failed (exit ${connect.code}): ${connect.stderr.slice(0, 800)} ${connect.stdout.slice(0, 400)}`,
-      );
-      const status = normalizeHubStatus(parseJsonFromStdout(connect.stdout, "hub connect"));
-      console.log(
-        `  hub connect status: ${JSON.stringify({ state: status.state, hubOrigin: status.hubOrigin, permissions: status.permissions, daemonId: status.daemonId })}`,
-      );
-      assert(
-        status.hubOrigin === base,
-        `expected hub origin ${base}, got ${JSON.stringify(status.hubOrigin)} (raw: ${JSON.stringify(status.raw).slice(0, 400)})`,
-      );
-      assert(
-        status.permissions.length === 1 && status.permissions[0] === "hub.execute",
-        `expected permissions ["hub.execute"], got ${JSON.stringify(status.permissions)}`,
-      );
-    });
+        const connect = await runPaseo(
+          [
+            "hub",
+            "connect",
+            base,
+            "--api-key",
+            pairingKey,
+            "--permission",
+            "hub.execute",
+            "--json",
+          ],
+          { timeoutMs: 90_000 },
+        );
+        assert(
+          connect.code === 0,
+          `paseo hub connect failed (exit ${connect.code}): ${connect.stderr.slice(0, 800)} ${connect.stdout.slice(0, 400)}`,
+        );
+        const status = normalizeHubStatus(parseJsonFromStdout(connect.stdout, "hub connect"));
+        console.log(
+          `  hub connect status: ${JSON.stringify({ state: status.state, hubOrigin: status.hubOrigin, permissions: status.permissions, daemonId: status.daemonId })}`,
+        );
+        assert(
+          status.hubOrigin === base,
+          `expected hub origin ${base}, got ${JSON.stringify(status.hubOrigin)} (raw: ${JSON.stringify(status.raw).slice(0, 400)})`,
+        );
+        assert(
+          status.permissions.length === 1 && status.permissions[0] === "hub.execute",
+          `expected permissions ["hub.execute"], got ${JSON.stringify(status.permissions)}`,
+        );
+      },
+    );
 
     // (4) wait connected + slug + save config -------------------------
-    await step("(4) daemon shows connected (hub status + panel devices API); read enrolled slug", async () => {
-      const devices = await pollUntil(
-        async () => {
-          const status = await hubStatus().catch(() => null);
-          if (!status || status.state !== "connected" || status.hubOrigin !== base) return null;
-          const rows = await fetchDevices(base, sessionCookie).catch(() => []);
-          const row = rows.find((d) => d.connected === true && typeof d.slug === "string" && d.slug !== "");
-          if (!row) return null;
-          return { slug: row.slug, daemonId: status.daemonId };
-        },
-        60_000,
-        2_000,
-        "real daemon to show connected on hub status + panel devices API",
-      );
-      enrolledSlug = devices.slug;
-      console.log(`  enrolled slug: ${enrolledSlug} (daemonId: ${devices.daemonId})`);
-      assert(enrolledSlug.length > 0, "panel devices API did not yield an enrolled slug");
-    });
+    await step(
+      "(4) daemon shows connected (hub status + panel devices API); read enrolled slug",
+      async () => {
+        const devices = await pollUntil(
+          async () => {
+            const status = await hubStatus().catch(() => null);
+            if (status?.state !== "connected" || status.hubOrigin !== base) return null;
+            const rows = await fetchDevices(base, sessionCookie).catch(() => []);
+            const row = rows.find(
+              (d) => d.connected === true && typeof d.slug === "string" && d.slug !== "",
+            );
+            if (!row) return null;
+            return { slug: row.slug, daemonId: status.daemonId };
+          },
+          60_000,
+          2_000,
+          "real daemon to show connected on hub status + panel devices API",
+        );
+        enrolledSlug = devices.slug;
+        console.log(`  enrolled slug: ${enrolledSlug} (daemonId: ${devices.daemonId})`);
+        assert(enrolledSlug.length > 0, "panel devices API did not yield an enrolled slug");
+      },
+    );
 
-    await step("(4b) save project config via panel JSON API with enrolled slug, /tmp/forge-real/repo cwd, opencode agent", async () => {
-      assert(enrolledSlug !== null && enrolledSlug !== "", "enrolled slug missing (step 4 failed)");
-      const promptLines = [
-        `Please carry out this task: \${{ paseo.prompt }}`,
-        `Create a file named HELLO.txt in the current working directory containing the text "hi" (a trailing newline is fine), and verify the file exists. Then call the finish_execution tool on the hub MCP server with status "succeeded" and a one-paragraph summary saying you created HELLO.txt. Do not call finish_execution until HELLO.txt exists.`,
-      ];
-      const yaml = [
-        `repo: tester/repo`,
-        `environments:`,
-        `  - name: box`,
-        `    kind: daemon`,
-        `    daemon: ${enrolledSlug}`,
-        `    cwd: ${REPO_DIR}`,
-        `triggers:`,
-        `  - name: fix`,
-        `    on: github.issue_comment_created`,
-        `    max_runtime: 2h`,
-        `    filters: { pattern: "@forge", from_users: [tester] }`,
-        `    routing: { input: device, candidates: [box], default: box, auto: { enabled: false } }`,
-        `    steps:`,
-        `      - id: fix`,
-        `        environment: \${{ routing.environment }}`,
-        `        max_runtime: 1h`,
-        `        idle_timeout: 10m`,
-        `        startup_timeout: 30m`,
-        `        agent: { provider: opencode, model: "opencode-go/muse-ember-1.1-free", mode: build }`,
-        `        title: "Real daemon hello"`,
-        `        prompt:`,
-        `          - text: |-`,
-        ...promptLines.map((line) => `              ${line}`),
-        ``,
-      ].join("\n");
+    await step(
+      "(4b) save project config via panel JSON API with enrolled slug, /tmp/forge-real/repo cwd, opencode agent",
+      async () => {
+        assert(
+          enrolledSlug !== null && enrolledSlug !== "",
+          "enrolled slug missing (step 4 failed)",
+        );
+        const promptLines = [
+          `Please carry out this task: \${{ paseo.prompt }}`,
+          `Create a file named HELLO.txt in the current working directory containing the text "hi" (a trailing newline is fine), and verify the file exists. Then call the finish_execution tool on the hub MCP server with status "succeeded" and a one-paragraph summary saying you created HELLO.txt. Do not call finish_execution until HELLO.txt exists.`,
+        ];
+        const yaml = [
+          `repo: tester/repo`,
+          `environments:`,
+          `  - name: box`,
+          `    kind: daemon`,
+          `    daemon: ${enrolledSlug}`,
+          `    cwd: ${REPO_DIR}`,
+          `triggers:`,
+          `  - name: fix`,
+          `    on: github.issue_comment_created`,
+          `    max_runtime: 2h`,
+          `    filters: { pattern: "@forge", from_users: [tester] }`,
+          `    routing: { input: device, candidates: [box], default: box, auto: { enabled: false } }`,
+          `    steps:`,
+          `      - id: fix`,
+          `        environment: \${{ routing.environment }}`,
+          `        max_runtime: 1h`,
+          `        idle_timeout: 10m`,
+          `        startup_timeout: 30m`,
+          `        agent: { provider: opencode, model: "opencode-go/muse-ember-1.1-free", mode: build }`,
+          `        title: "Real daemon hello"`,
+          `        prompt:`,
+          `          - text: |-`,
+          ...promptLines.map((line) => `              ${line}`),
+          ``,
+        ].join("\n");
 
-      const res = await panelPostJson(
-        base,
-        "/panel/api/configs/save",
-        {
-          yaml,
-          baseVersion: null,
-          note: "real-daemon e2e",
-        },
-        { cookie: sessionCookie },
-      );
-      const text = await res.text();
-      assert(res.ok, `expected 200 after config save, got ${res.status}: ${text.slice(0, 600)}`);
-      const saved = JSON.parse(text);
-      assert(saved.ok === true && typeof saved.projectId === "string", `unexpected save response: ${text.slice(0, 300)}`);
-    });
+        const res = await panelPostJson(
+          base,
+          "/panel/api/configs/save",
+          {
+            yaml,
+            baseVersion: null,
+            note: "real-daemon e2e",
+          },
+          { cookie: sessionCookie },
+        );
+        const text = await res.text();
+        assert(res.ok, `expected 200 after config save, got ${res.status}: ${text.slice(0, 600)}`);
+        const saved = JSON.parse(text);
+        assert(
+          saved.ok === true && typeof saved.projectId === "string",
+          `unexpected save response: ${text.slice(0, 300)}`,
+        );
+      },
+    );
 
     // (5) webhook -------------------------------------------------------
     const deliveryId = randomUUID();
@@ -619,92 +682,127 @@ async function main() {
 
     // Soft: even on a 5-minute timeout, (6b)-(6d) still evaluate/report
     // what actually happened (eyes reaction, run status, HELLO.txt).
-    await step("(6) run reaches a terminal status within 5 minutes (panel runs API)", async () => {
-      let lastSeen = null;
-      terminalRun = await pollUntil(
-        async () => {
+    await step(
+      "(6) run reaches a terminal status within 5 minutes (panel runs API)",
+      async () => {
+        let lastSeen = null;
+        terminalRun = await pollUntil(
+          async () => {
+            const runs = await fetchActivityRuns();
+            const first = runs[0] ?? null;
+            if (first) lastSeen = first;
+            if (first && TERMINAL_RUN_STATUSES.has(first.status)) return first;
+            return null;
+          },
+          RUN_WAIT_MS,
+          5_000,
+          `terminal run status on panel activity (last seen: ${JSON.stringify(lastSeen)})`,
+        );
+        console.log(`  run ${terminalRun.runId} reached terminal status: ${terminalRun.status}`);
+      },
+      { soft: true },
+    );
+
+    await step(
+      "(6b) 👀 reaction posted to fake GitHub",
+      async () => {
+        assert(fake !== null, "fake GitHub API was not started");
+        await pollUntil(
+          async () =>
+            fake.requests.some(
+              (r) =>
+                r.method === "POST" && r.path.includes("/reactions") && r.body?.content === "eyes",
+            ),
+          15_000,
+          1_000,
+          "eyes reaction on fake GitHub",
+        );
+      },
+      { soft: true },
+    );
+
+    await step(
+      "(6c) run succeeded + completion comment posted (forge:reply marker)",
+      async () => {
+        assert(fake !== null, "fake GitHub API was not started");
+        // Authoritative run status from the run detail API. (6) is soft, so
+        // fall back to the newest runs-list entry when it timed out.
+        if (terminalRun === null) {
           const runs = await fetchActivityRuns();
-          const first = runs[0] ?? null;
-          if (first) lastSeen = first;
-          if (first && TERMINAL_RUN_STATUSES.has(first.status)) return first;
-          return null;
-        },
-        RUN_WAIT_MS,
-        5_000,
-        `terminal run status on panel activity (last seen: ${JSON.stringify(lastSeen)})`,
-      );
-      console.log(`  run ${terminalRun.runId} reached terminal status: ${terminalRun.status}`);
-    }, { soft: true });
-
-    await step("(6b) 👀 reaction posted to fake GitHub", async () => {
-      assert(fake !== null, "fake GitHub API was not started");
-      await pollUntil(
-        async () =>
-          fake.requests.some(
-            (r) => r.method === "POST" && r.path.includes("/reactions") && r.body?.content === "eyes",
-          ),
-        15_000,
-        1_000,
-        "eyes reaction on fake GitHub",
-      );
-    }, { soft: true });
-
-    await step("(6c) run succeeded + completion comment posted (forge:reply marker)", async () => {
-      assert(fake !== null, "fake GitHub API was not started");
-      // Authoritative run status from the run detail API. (6) is soft, so
-      // fall back to the newest runs-list entry when it timed out.
-      if (terminalRun === null) {
-        const runs = await fetchActivityRuns();
-        terminalRun = runs[0] ?? null;
-      }
-      assert(terminalRun !== null, "no run found via the panel runs API at all");
-      const detailRes = await panelGetJson(base, `/panel/api/runs/${encodeURIComponent(terminalRun.runId)}`, { cookie: sessionCookie });
-      const detailText = await detailRes.text();
-      assert(detailRes.ok, `run detail API failed: ${detailRes.status} ${detailText.slice(0, 200)}`);
-      const detailStatus = JSON.parse(detailText).run?.status ?? terminalRun.status;
-      assert(detailStatus === "succeeded", `expected run status succeeded, got ${detailStatus} (list: ${terminalRun.status})`);
-      const comment = fake.requests.find(
-        (r) =>
-          r.method === "POST" &&
-          /\/issues\/1\/comments$/u.test(r.path) &&
-          typeof r.body?.body === "string" &&
-          r.body.body.includes("🤖 ForgeRelay · ✅ 已完成") &&
-          r.body.body.includes("<!-- forge:reply -->") &&
-          !r.body.body.trimStart().startsWith("Execution failed:"),
-      );
-      assert(comment !== undefined, "no successful completion comment with visible footer + <!-- forge:reply --> on fake GitHub");
-      console.log(`  completion comment: ${String(comment.body.body).slice(0, 300)}`);
-    }, { soft: true });
-
-    await step("(6d) HELLO.txt exists in agent cwd/worktree containing 'hi'", async () => {
-      const found = await pollUntil(
-        async () => {
-          const hits = findHelloFile();
-          return hits.length > 0 ? hits : null;
-        },
-        15_000,
-        1_000,
-        "HELLO.txt under the agent cwd/worktree",
-      );
-      const contents = found.map((path) => {
-        try {
-          return `${path}: ${JSON.stringify(readFileSync(path, "utf8").slice(0, 100))}`;
-        } catch {
-          return `${path}: <unreadable>`;
+          terminalRun = runs[0] ?? null;
         }
-      });
-      console.log(`  HELLO.txt found: ${contents.join("; ")}`);
-      const ok = found.some((path) => {
-        try {
-          return readFileSync(path, "utf8").trim() === "hi";
-        } catch {
-          return false;
-        }
-      });
-      assert(ok, `HELLO.txt found but none contains exactly 'hi' (trimmed): ${contents.join("; ")}`);
-    }, { soft: true });
+        assert(terminalRun !== null, "no run found via the panel runs API at all");
+        const detailRes = await panelGetJson(
+          base,
+          `/panel/api/runs/${encodeURIComponent(terminalRun.runId)}`,
+          { cookie: sessionCookie },
+        );
+        const detailText = await detailRes.text();
+        assert(
+          detailRes.ok,
+          `run detail API failed: ${detailRes.status} ${detailText.slice(0, 200)}`,
+        );
+        const detailStatus = JSON.parse(detailText).run?.status ?? terminalRun.status;
+        assert(
+          detailStatus === "succeeded",
+          `expected run status succeeded, got ${detailStatus} (list: ${terminalRun.status})`,
+        );
+        const comment = fake.requests.find(
+          (r) =>
+            r.method === "POST" &&
+            /\/issues\/1\/comments$/u.test(r.path) &&
+            typeof r.body?.body === "string" &&
+            r.body.body.includes("🤖 ForgeRelay · ✅ 已完成") &&
+            r.body.body.includes("<!-- forge:reply -->") &&
+            !r.body.body.trimStart().startsWith("Execution failed:"),
+        );
+        assert(
+          comment !== undefined,
+          "no successful completion comment with visible footer + <!-- forge:reply --> on fake GitHub",
+        );
+        console.log(`  completion comment: ${String(comment.body.body).slice(0, 300)}`);
+      },
+      { soft: true },
+    );
+
+    await step(
+      "(6d) HELLO.txt exists in agent cwd/worktree containing 'hi'",
+      async () => {
+        const found = await pollUntil(
+          async () => {
+            const hits = findHelloFile();
+            return hits.length > 0 ? hits : null;
+          },
+          15_000,
+          1_000,
+          "HELLO.txt under the agent cwd/worktree",
+        );
+        const contents = found.map((path) => {
+          try {
+            return `${path}: ${JSON.stringify(readFileSync(path, "utf8").slice(0, 100))}`;
+          } catch {
+            return `${path}: <unreadable>`;
+          }
+        });
+        console.log(`  HELLO.txt found: ${contents.join("; ")}`);
+        const ok = found.some((path) => {
+          try {
+            return readFileSync(path, "utf8").trim() === "hi";
+          } catch {
+            return false;
+          }
+        });
+        assert(
+          ok,
+          `HELLO.txt found but none contains exactly 'hi' (trimmed): ${contents.join("; ")}`,
+        );
+      },
+      { soft: true },
+    );
   } catch (error) {
-    console.error(`real-daemon harness error: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(
+      `real-daemon harness error: ${error instanceof Error ? error.message : String(error)}`,
+    );
     results.push({ label: "harness", ok: false, detail: String(error) });
   } finally {
     const preliminaryFailed = results.some((r) => !r.ok);
@@ -715,7 +813,8 @@ async function main() {
       try {
         const status = await hubStatus();
         needsDisconnect = pairingAttempted || status.state !== "not_connected";
-        if (!needsDisconnect) disconnectDetail = `hub status already ${status.state} — nothing to disconnect`;
+        if (!needsDisconnect)
+          disconnectDetail = `hub status already ${status.state} — nothing to disconnect`;
       } catch {
         // Status probe failed (daemon down?); still try disconnect below
         // when a connect was attempted, and report its outcome.
@@ -736,12 +835,19 @@ async function main() {
           disconnectDetail += `; post-disconnect status probe failed: ${probeError.message}`;
         }
       }
-      results.push({ label: "(7) cleanup: hub disconnect (--home), stop wrangler/fake API, restore .dev.vars", ok: true });
+      results.push({
+        label: "(7) cleanup: hub disconnect (--home), stop wrangler/fake API, restore .dev.vars",
+        ok: true,
+      });
       console.log(`PASS (7) cleanup — ${disconnectDetail}`);
     } catch (error) {
       cleanupFailed = true;
       const detail = error instanceof Error ? error.message : String(error);
-      results.push({ label: "(7) cleanup: hub disconnect (--home), stop wrangler/fake API, restore .dev.vars", ok: false, detail });
+      results.push({
+        label: "(7) cleanup: hub disconnect (--home), stop wrangler/fake API, restore .dev.vars",
+        ok: false,
+        detail,
+      });
       console.log(`FAIL (7) cleanup disconnect — ${detail}`);
     }
     try {

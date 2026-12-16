@@ -39,7 +39,9 @@ export interface ApiKeyRow {
 export function parseScopes(text: string): string[] {
   try {
     const parsed = JSON.parse(text) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === "string")
+      : [];
   } catch {
     return [];
   }
@@ -72,9 +74,7 @@ export interface MintApiKeyInput {
   scopes?: readonly ApiKeyScope[];
 }
 
-export function normalizeApiKeyScopes(
-  scopes: readonly ApiKeyScope[] | undefined,
-): ApiKeyScope[] {
+export function normalizeApiKeyScopes(scopes: readonly ApiKeyScope[] | undefined): ApiKeyScope[] {
   const wanted = [...new Set(scopes ?? ACCOUNT_API_KEY_SCOPES)];
   for (const scope of wanted) {
     if (!isApiKeyScope(scope)) throw new Error(`unknown api key scope: ${scope}`);
@@ -178,11 +178,6 @@ export async function authenticateApiKey(
   const row = sql.one<ApiKeyRow>("SELECT * FROM api_keys WHERE key_hash = ?", hash);
   if (row === undefined) return undefined;
   if (row.revoked_at !== null || nowMs >= row.expires_at) return undefined;
-  sql.run(
-    "UPDATE api_keys SET last_used_at = ?, last_used_ip = ? WHERE id = ?",
-    nowMs,
-    ip,
-    row.id,
-  );
+  sql.run("UPDATE api_keys SET last_used_at = ?, last_used_ip = ? WHERE id = ?", nowMs, ip, row.id);
   return { ...row, last_used_at: nowMs, last_used_ip: ip };
 }

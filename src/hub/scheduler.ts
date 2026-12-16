@@ -41,10 +41,7 @@ interface RunRow {
 }
 
 function getMeta(ctx: HubContext, key: string): string | null {
-  const row = ctx.sql.one<{ value: string | null }>(
-    "SELECT value FROM meta WHERE key = ?",
-    key,
-  );
+  const row = ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key);
   return row?.value ?? null;
 }
 
@@ -257,9 +254,7 @@ export function nextAlarmAt(ctx: HubContext): number | null {
   );
   if (pending?.at !== null && pending?.at !== undefined) candidates.push(pending.at);
 
-  const wakeup = ctx.sql.one<{ at: number | null }>(
-    "SELECT MIN(available_at) AS at FROM wakeups",
-  );
+  const wakeup = ctx.sql.one<{ at: number | null }>("SELECT MIN(available_at) AS at FROM wakeups");
   if (wakeup?.at !== null && wakeup?.at !== undefined) candidates.push(wakeup.at);
 
   const startup = ctx.sql.one<{ at: number | null }>(

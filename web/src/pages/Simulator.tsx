@@ -1,11 +1,4 @@
-import {
-  createEffect,
-  createResource,
-  createSignal,
-  For,
-  on,
-  Show,
-} from "solid-js";
+import { createEffect, createResource, createSignal, For, on, Show } from "solid-js";
 import { useSearchParams } from "@solidjs/router";
 import { Play } from "lucide-solid";
 import { api } from "../api/client";
@@ -73,7 +66,12 @@ export function extractTriggers(result: unknown): TriggerCard[] | null {
       const recordEntry = asRecord(entry);
       const name =
         recordEntry !== null
-          ? String(recordEntry["trigger"] ?? recordEntry["name"] ?? recordEntry["id"] ?? `触发器 ${index + 1}`)
+          ? String(
+              recordEntry["trigger"] ??
+                recordEntry["name"] ??
+                recordEntry["id"] ??
+                `触发器 ${index + 1}`,
+            )
           : `触发器 ${index + 1}`;
       return toCard(name, entry);
     });
@@ -109,7 +107,11 @@ export function SimulatorPage() {
   const applyEventName = (name: string) => {
     setEventName(name);
     setEventMode(
-      (SEMANTIC_EVENTS as readonly string[]).includes(name) ? name : name === "" ? "" : CUSTOM_EVENT,
+      (SEMANTIC_EVENTS as readonly string[]).includes(name)
+        ? name
+        : name === ""
+          ? ""
+          : CUSTOM_EVENT,
     );
   };
 
@@ -119,9 +121,7 @@ export function SimulatorPage() {
       const receipt = await api.receipt(id);
       applyEventName(receipt.eventName);
       setPayloadText(
-        typeof receipt.payload === "string"
-          ? receipt.payload
-          : stringifyUnknown(receipt.payload),
+        typeof receipt.payload === "string" ? receipt.payload : stringifyUnknown(receipt.payload),
       );
       setReceiptId(id);
       toast.success("已载入回执 payload");
@@ -260,9 +260,7 @@ export function SimulatorPage() {
             <option value="" disabled={eventMode() !== ""}>
               请选择事件
             </option>
-            <For each={SEMANTIC_EVENTS}>
-              {(name) => <option value={name}>{name}</option>}
-            </For>
+            <For each={SEMANTIC_EVENTS}>{(name) => <option value={name}>{name}</option>}</For>
             <option value={CUSTOM_EVENT}>自定义…</option>
           </Select>
         </Field>

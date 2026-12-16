@@ -8,7 +8,9 @@ import {
   selectableProviders,
 } from "./providers";
 
-function entry(overrides: Partial<DeviceProviderEntry> & { provider: string }): DeviceProviderEntry {
+function entry(
+  overrides: Partial<DeviceProviderEntry> & { provider: string },
+): DeviceProviderEntry {
   return {
     label: null,
     description: null,
@@ -51,7 +53,9 @@ const ENTRIES: DeviceProviderEntry[] = [
         ],
         defaultThinkingOptionId: "high",
       }),
-      model("opus", { thinkingOptions: [{ id: "max", label: "Max", description: null, isDefault: true }] }),
+      model("opus", {
+        thinkingOptions: [{ id: "max", label: "Max", description: null, isDefault: true }],
+      }),
       model("hidden", { isSelectable: false }),
     ],
   }),
@@ -77,7 +81,12 @@ describe("provider catalog helpers", () => {
   it("derives mode and thinking defaults on provider/model change", () => {
     const start = { provider: "", model: "", mode: "", thinkingOptionId: "" };
     const picked = changeAgentSelection(ENTRIES, start, { provider: "claude", model: "sonnet" });
-    expect(picked).toEqual({ provider: "claude", model: "sonnet", mode: "default", thinkingOptionId: "high" });
+    expect(picked).toEqual({
+      provider: "claude",
+      model: "sonnet",
+      mode: "default",
+      thinkingOptionId: "high",
+    });
     const kept = changeAgentSelection(
       ENTRIES,
       { ...picked, mode: "bypassPermissions", thinkingOptionId: "low" },
@@ -87,6 +96,11 @@ describe("provider catalog helpers", () => {
     const switched = changeAgentSelection(ENTRIES, kept, { provider: "claude", model: "opus" });
     expect(switched).toMatchObject({ mode: "bypassPermissions", thinkingOptionId: "max" });
     const unknown = changeAgentSelection(ENTRIES, kept, { provider: "custom", model: "m" });
-    expect(unknown).toEqual({ provider: "custom", model: "m", mode: "bypassPermissions", thinkingOptionId: "low" });
+    expect(unknown).toEqual({
+      provider: "custom",
+      model: "m",
+      mode: "bypassPermissions",
+      thinkingOptionId: "low",
+    });
   });
 });

@@ -2,11 +2,7 @@ import type { HubContext } from "../hub/context";
 import { formatHubComment } from "../hub/comment-format";
 import { verifyCompletionToken } from "./completion";
 import { getAgentSessionById } from "./sessions";
-import {
-  finishExecution,
-  getExecution,
-  isTerminalExecutionStatus,
-} from "./lifecycle";
+import { finishExecution, getExecution, isTerminalExecutionStatus } from "./lifecycle";
 
 // Execution completion MCP endpoint (plan §5): JSON-RPC 2.0 over HTTP POST
 // at /agent-executions/{executionId}/mcp, Bearer = completion token.
@@ -17,11 +13,7 @@ import {
 // JSON-RPC subset directly, per plan §5).
 
 /** Supported MCP protocol versions, newest first (F6). */
-export const MCP_PROTOCOL_VERSIONS: readonly string[] = [
-  "2025-06-18",
-  "2025-03-26",
-  "2024-11-05",
-];
+export const MCP_PROTOCOL_VERSIONS: readonly string[] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export const MCP_PROTOCOL_VERSION_FALLBACK = MCP_PROTOCOL_VERSIONS[0] as string;
 
@@ -172,10 +164,7 @@ export async function handleMcp(
     case "tools/list":
       return jsonRpcResult(id, { tools: EXECUTION_TOOLS });
     case "tools/call":
-      return jsonRpcResult(
-        id,
-        await callTool(ctx, executionId, params),
-      );
+      return jsonRpcResult(id, await callTool(ctx, executionId, params));
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
   }
@@ -242,10 +231,7 @@ export async function handleSessionMcp(
         return jsonRpcResult(id, toolFailure("Execution is not live in this agent session"));
       }
       const { executionId: _executionId, ...rest } = args;
-      return jsonRpcResult(
-        id,
-        await callTool(ctx, executionId, { name, arguments: rest }),
-      );
+      return jsonRpcResult(id, await callTool(ctx, executionId, { name, arguments: rest }));
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
@@ -280,7 +266,9 @@ async function callTool(
       );
     }
     const replyCount =
-      typeof execution.launchIntent._replyCount === "number" ? execution.launchIntent._replyCount : 0;
+      typeof execution.launchIntent._replyCount === "number"
+        ? execution.launchIntent._replyCount
+        : 0;
     if (replyCount >= MCP_MAX_REPLIES_PER_EXECUTION) {
       return toolFailure(
         `Reply limit reached for this execution (max ${MCP_MAX_REPLIES_PER_EXECUTION} replies)`,

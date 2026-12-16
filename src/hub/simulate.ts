@@ -1,17 +1,10 @@
 import type { HubContext } from "./context";
 import { compileConfig, type CompiledConfig, type ConfigIssue } from "../config/compile";
 import { getPartialContentMap } from "../config/partials-store";
-import {
-  daemonSlugWarnings,
-  getActiveConfig,
-  getProjectByRepo,
-} from "../config/store";
+import { daemonSlugWarnings, getActiveConfig, getProjectByRepo } from "../config/store";
 import { isRecord, normalizeGitHubEvent } from "../github/events";
 import type { NormalizedGitHubEvent } from "../github/events";
-import {
-  classifyGitHubEvent,
-  type GitHubClassifiedEvent,
-} from "../github/classification";
+import { classifyGitHubEvent, type GitHubClassifiedEvent } from "../github/classification";
 import { matchTriggers } from "../github/match";
 import {
   matchesInputFilters,
@@ -72,7 +65,11 @@ const SEMANTIC_TO_RAW: Readonly<Record<string, string>> = {
 function rawEventName(eventName: string): string {
   const mapped = SEMANTIC_TO_RAW[eventName];
   if (mapped !== undefined) return mapped;
-  if (eventName.startsWith("github.") && !eventName.includes("_created") && !eventName.includes("_added")) {
+  if (
+    eventName.startsWith("github.") &&
+    !eventName.includes("_created") &&
+    !eventName.includes("_added")
+  ) {
     // Legacy source names such as "github.issue_comment".
     return eventName.slice("github.".length);
   }
@@ -103,12 +100,23 @@ function repoFromPayload(payload: unknown): string | undefined {
   return typeof fullName === "string" && fullName.length > 0 ? fullName : undefined;
 }
 
-function invocationDefinitions(
-  trigger: CompiledConfig["triggers"][number],
-): Record<string, { type: "string" | "number" | "boolean"; required?: boolean; default?: string | number | boolean; choices?: readonly (string | number | boolean)[] }> {
+function invocationDefinitions(trigger: CompiledConfig["triggers"][number]): Record<
+  string,
+  {
+    type: "string" | "number" | "boolean";
+    required?: boolean;
+    default?: string | number | boolean;
+    choices?: readonly (string | number | boolean)[];
+  }
+> {
   const definitions: Record<
     string,
-    { type: "string" | "number" | "boolean"; required?: boolean; default?: string | number | boolean; choices?: readonly (string | number | boolean)[] }
+    {
+      type: "string" | "number" | "boolean";
+      required?: boolean;
+      default?: string | number | boolean;
+      choices?: readonly (string | number | boolean)[];
+    }
   > = {};
   for (const [name, input] of Object.entries(trigger.inputs)) {
     definitions[name] = {
@@ -127,16 +135,13 @@ function invocationDefinitions(
   return definitions;
 }
 
-export async function simulate(
-  ctx: HubContext,
-  input: SimulateInput,
-): Promise<SimulateResult> {
+export async function simulate(ctx: HubContext, input: SimulateInput): Promise<SimulateResult> {
   let payload: unknown = input.payload;
   if (typeof payload === "string") {
     try {
       payload = JSON.parse(payload) as unknown;
     } catch {
-      payload = payload;
+      // Not JSON: keep the raw string payload.
     }
   }
 
@@ -146,8 +151,7 @@ export async function simulate(
     payload,
     ctx.now,
   );
-  const classification =
-    event !== undefined ? classifyGitHubEvent(event) : emptyClassification();
+  const classification = event !== undefined ? classifyGitHubEvent(event) : emptyClassification();
 
   let config: CompiledConfig | undefined;
   let errors: ConfigIssue[] | undefined;
@@ -192,9 +196,7 @@ export async function simulate(
   const slugWarnings = daemonSlugWarnings(config, knownActiveDaemonSlugs(ctx));
   const allWarnings = [...(warnings ?? []), ...slugWarnings];
 
-  const matchedNames = new Set(
-    matchTriggers(config, event).map((match) => match.trigger.name),
-  );
+  const matchedNames = new Set(matchTriggers(config, event).map((match) => match.trigger.name));
   const eventNames = new Set([`github.${event.type}`, classification.semanticEvent]);
 
   const perTrigger: SimulatePerTrigger[] = [];
@@ -203,7 +205,13 @@ export async function simulate(
       const reason = !eventNames.has(trigger.on)
         ? `event type mismatch: trigger is on ${trigger.on}`
         : "filters do not match";
-      perTrigger.push({ name: trigger.name, matched: false, reason, invocation: null, routing: null });
+      perTrigger.push({
+        name: trigger.name,
+        matched: false,
+        reason,
+        invocation: null,
+        routing: null,
+      });
       continue;
     }
 

@@ -24,7 +24,7 @@ function makeHistory(initial: string): MemoryHistory {
     get: () => current,
     set: ({ value }) => {
       current = value;
-      listeners.forEach((listener) => listener(value));
+      for (const listener of listeners) listener(value);
     },
     go: () => undefined,
     listen: (listener) => {
@@ -56,7 +56,7 @@ afterEach(() => {
 
 describe("SetupPage flow", () => {
   it("enrolls TOTP, shows recovery codes once, and requires the saved checkbox", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
       if (url === "/panel/api/auth/setup/start") {
         return fakeResponse(200, {

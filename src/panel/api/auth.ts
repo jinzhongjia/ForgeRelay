@@ -31,7 +31,14 @@ import {
   resetAuthFailures,
   type AccountRow,
 } from "../../auth/setup";
-import { createSession, mfaTokenFromRequest, buildMfaCookie, buildSessionCookie, clearMfaCookie, clearSessionCookie } from "../../auth/sessions";
+import {
+  createSession,
+  mfaTokenFromRequest,
+  buildMfaCookie,
+  buildSessionCookie,
+  clearMfaCookie,
+  clearSessionCookie,
+} from "../../auth/sessions";
 import { base32Decode, generateTotpSecret, otpauthUrl, verifyTotpCode } from "../../auth/totp";
 import { encryptToken, decryptToken } from "../../security/crypto";
 import { audit } from "../../hub/audit";
@@ -130,7 +137,10 @@ export async function consumeAccountRecoveryCode(
     ac.ctx.now(),
   );
   if (used) {
-    audit(ac.ctx, account.username, "auth.recovery.use", account.id, { via, ip: clientIp(ac.request) });
+    audit(ac.ctx, account.username, "auth.recovery.use", account.id, {
+      via,
+      ip: clientIp(ac.request),
+    });
   }
   return used;
 }
@@ -440,7 +450,10 @@ export function handleLogout(ac: PanelApiContext): Response {
   });
 }
 
-export async function handleBreakGlassReset(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
+export async function handleBreakGlassReset(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
   const now = ac.ctx.now();
   const ip = clientIp(ac.request);
   if (ac.setupToken === "") {

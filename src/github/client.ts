@@ -5,7 +5,6 @@
 import type { Sql } from "../db/sql";
 import type { GitHubClient, ReactionTarget } from "./types";
 import {
-  GitHubApiError,
   InstallationTokens,
   createAppJwt,
   getResponseHeader,
@@ -53,12 +52,7 @@ function splitRepo(repo: string): [string, string] {
   const parts = repo.split("/");
   const owner = parts.length === 2 ? parts[0] : undefined;
   const name = parts.length === 2 ? parts[1] : undefined;
-  if (
-    owner === undefined ||
-    owner.length === 0 ||
-    name === undefined ||
-    name.length === 0
-  ) {
+  if (owner === undefined || owner.length === 0 || name === undefined || name.length === 0) {
     throw new Error(`invalid GitHub repository: ${repo}`);
   }
   return [owner, name];
@@ -66,9 +60,7 @@ function splitRepo(repo: string): [string, string] {
 
 function isStatus(error: unknown, status: number): boolean {
   return (
-    error !== null &&
-    typeof error === "object" &&
-    (error as { status?: unknown }).status === status
+    error !== null && typeof error === "object" && (error as { status?: unknown }).status === status
   );
 }
 

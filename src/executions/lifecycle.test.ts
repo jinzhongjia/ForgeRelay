@@ -86,7 +86,10 @@ function seedExecution(
   return executionId;
 }
 
-function reactionState(ctx: TestContext, runId: string): {
+function reactionState(
+  ctx: TestContext,
+  runId: string,
+): {
   status: string;
   reaction_id: number | null;
   reaction_content: string | null;
@@ -95,18 +98,13 @@ function reactionState(ctx: TestContext, runId: string): {
     status: string;
     reaction_id: number | null;
     reaction_content: string | null;
-  }>(
-    "SELECT status, reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
-    runId,
-  );
+  }>("SELECT status, reaction_id, reaction_content FROM trigger_runs WHERE id = ?", runId);
   if (row === undefined) throw new Error(`run ${runId} missing`);
   return row;
 }
 
 function githubCalls(ctx: TestContext, method: string): unknown[][] {
-  return ctx.fakes.github.calls
-    .filter((call) => call.method === method)
-    .map((call) => call.args);
+  return ctx.fakes.github.calls.filter((call) => call.method === method).map((call) => call.args);
 }
 
 function commentBodies(ctx: TestContext): string[] {
@@ -290,9 +288,9 @@ describe("reaction lifecycle on run terminal states", () => {
     // Completion comment unaffected by the reaction failure.
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(commentBodies(ctx)[0]).toContain("still succeeded");
-    expect(
-      ctx.fakes.logs.some((entry) => entry.event === "notification_retry_scheduled"),
-    ).toBe(true);
+    expect(ctx.fakes.logs.some((entry) => entry.event === "notification_retry_scheduled")).toBe(
+      true,
+    );
   });
 
   it("finish_execution supersedes other live turns in the same session without failure comments or 👎", async () => {
@@ -319,13 +317,16 @@ describe("reaction lifecycle on run terminal states", () => {
       reaction_id: null,
       reaction_content: null,
     });
+    expect(ctx.sql.one("SELECT status, error FROM executions WHERE id = ?", exec2)).toEqual({
+      status: "cancelled",
+      error: SUPERSEDED_REASON,
+    });
+    expect(ctx.sql.one("SELECT status FROM step_runs WHERE id = 'step-2'")).toEqual({
+      status: "cancelled",
+    });
     expect(
-      ctx.sql.one("SELECT status, error FROM executions WHERE id = ?", exec2),
-    ).toEqual({ status: "cancelled", error: SUPERSEDED_REASON });
-    expect(
-      ctx.sql.one("SELECT status FROM step_runs WHERE id = 'step-2'"),
-    ).toEqual({ status: "cancelled" });
-    expect(ctx.sql.one("SELECT id FROM pending_notifications WHERE run_id = ?", run2)).toBeUndefined();
+      ctx.sql.one("SELECT id FROM pending_notifications WHERE run_id = ?", run2),
+    ).toBeUndefined();
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(commentBodies(ctx)[0]).toContain("first done");
     expect(githubCalls(ctx, "deleteReaction")).toEqual(

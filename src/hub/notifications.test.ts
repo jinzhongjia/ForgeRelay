@@ -85,7 +85,10 @@ function notification(
   return row;
 }
 
-function reactionState(ctx: TestContext, runId: string): {
+function reactionState(
+  ctx: TestContext,
+  runId: string,
+): {
   reaction_id: number | null;
   reaction_content: string | null;
 } {
@@ -98,9 +101,7 @@ function reactionState(ctx: TestContext, runId: string): {
 }
 
 function githubCalls(ctx: TestContext, method: string): unknown[][] {
-  return ctx.fakes.github.calls
-    .filter((call) => call.method === method)
-    .map((call) => call.args);
+  return ctx.fakes.github.calls.filter((call) => call.method === method).map((call) => call.args);
 }
 
 function failCreateCommentOnce(ctx: TestContext, error: unknown): () => void {
@@ -163,23 +164,15 @@ describe("terminal-notification retry policy", () => {
       ),
     ).toMatchObject({ retryable: true, kind: "rate_limited", retryAfterMs: 60_000 });
     expect(
-      classifyNotificationError(
-        { status: 429, rateLimitResetAt: now + 90_000 },
-        now,
-      ),
+      classifyNotificationError({ status: 429, rateLimitResetAt: now + 90_000 }, now),
     ).toMatchObject({ retryable: true, kind: "rate_limited", retryAfterMs: 90_000 });
   });
 
   it("honours retry-after over backoff and abandons permanent or eighth failures", () => {
     const now = 1_700_000_000_000;
-    expect(
-      nextNotificationRetryAt(
-        { status: 429, retryAfterAt: now + 60_000 },
-        1,
-        now,
-        0,
-      ),
-    ).toEqual({ abandon: false, retryAt: now + 60_000 });
+    expect(nextNotificationRetryAt({ status: 429, retryAfterAt: now + 60_000 }, 1, now, 0)).toEqual(
+      { abandon: false, retryAt: now + 60_000 },
+    );
     expect(nextNotificationRetryAt({ status: 500 }, 1, now, 0)).toEqual({
       abandon: false,
       retryAt: now + 7_500,
@@ -206,8 +199,10 @@ describe("durable terminal notifications", () => {
 
     // The run outcome is already final and is not changed by the notification
     // failure. The reaction notification can still deliver independently.
-    expect(ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)?.status)
-      .toBe("succeeded");
+    expect(
+      ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)
+        ?.status,
+    ).toBe("succeeded");
     const pending = notification(ctx, runId, "final_comment");
     expect(pending).toMatchObject({ attempts: 1, status: "pending", lease_expires_at: null });
     expect(pending.next_attempt_at).toBeGreaterThan(ctx.now());
@@ -556,9 +551,13 @@ describe("durable terminal notifications", () => {
       });
     }).toThrow("terminal transition failed");
 
-    expect(ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)?.status)
-      .toBe("running");
-    expect(ctx.sql.one("SELECT id FROM pending_notifications WHERE run_id = ?", runId)).toBeUndefined();
+    expect(
+      ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)
+        ?.status,
+    ).toBe("running");
+    expect(
+      ctx.sql.one("SELECT id FROM pending_notifications WHERE run_id = ?", runId),
+    ).toBeUndefined();
   });
 
   it("run-timeout notification is atomic and retried through the durable queue", async () => {
@@ -570,8 +569,10 @@ describe("durable terminal notifications", () => {
 
     await expireRunDeadlines(ctx);
 
-    expect(ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)?.status)
-      .toBe("timed_out");
+    expect(
+      ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)
+        ?.status,
+    ).toBe("timed_out");
     expect(notification(ctx, runId, "final_comment").status).toBe("pending");
     expect(notification(ctx, runId, "terminal_reaction").status).toBe("delivered");
 

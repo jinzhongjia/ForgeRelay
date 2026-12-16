@@ -93,7 +93,10 @@ export function HomePage() {
           </div>
         </Match>
         <Match when={overview.error !== undefined}>
-          <ErrorState message={errorMessage(overview.error, "概览加载失败")} onRetry={() => void refetch()} />
+          <ErrorState
+            message={errorMessage(overview.error, "概览加载失败")}
+            onRetry={() => void refetch()}
+          />
         </Match>
         <Match when={overview() !== undefined}>
           <Show when={overview()}>

@@ -1112,7 +1112,12 @@ a:hover {
 .skeleton {
   display: block;
   border-radius: var(--radius-sm);
-  background: linear-gradient(90deg, var(--color-gray-100), var(--color-gray-200), var(--color-gray-100));
+  background: linear-gradient(
+    90deg,
+    var(--color-gray-100),
+    var(--color-gray-200),
+    var(--color-gray-100)
+  );
   background-size: 200% 100%;
   animation: skeleton-shimmer 1.4s ease-in-out infinite;
 }

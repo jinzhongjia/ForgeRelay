@@ -14,7 +14,12 @@ import {
   sessionCookieName,
   touchSession,
 } from "./sessions";
-import { createMfaChallenge, getMfaChallengeByToken, recordMfaFailure, MFA_MAX_ATTEMPTS } from "./mfa";
+import {
+  createMfaChallenge,
+  getMfaChallengeByToken,
+  recordMfaFailure,
+  MFA_MAX_ATTEMPTS,
+} from "./mfa";
 
 const HTTPS = "https://hub.test";
 const LOCAL = "http://127.0.0.1:8787";
@@ -81,15 +86,29 @@ describe("sessions", () => {
     // Absolute expiry caps the slide: touch near the end, then expiry wins.
     const nearEnd = touchSession(ctx.sql, row!, t0 + SESSION_ABSOLUTE_MS - 1000);
     expect(nearEnd.idle_expires_at).toBe(t0 + SESSION_ABSOLUTE_MS);
-    expect(await getSessionByToken(ctx.sql, created.token, t0 + SESSION_ABSOLUTE_MS)).toBeUndefined();
+    expect(
+      await getSessionByToken(ctx.sql, created.token, t0 + SESSION_ABSOLUTE_MS),
+    ).toBeUndefined();
   });
 
   it("revoke-others keeps the current session; list hides revoked/expired", async () => {
     const ctx = makeTestContext();
     const t0 = ctx.now();
-    const a = await createSession(ctx.sql, { accountId: "acct-1", nowMs: t0, randomBytes: (n) => ctx.randomBytes(n) });
-    const b = await createSession(ctx.sql, { accountId: "acct-1", nowMs: t0 + 1000, randomBytes: (n) => ctx.randomBytes(n) });
-    const c = await createSession(ctx.sql, { accountId: "acct-2", nowMs: t0, randomBytes: (n) => ctx.randomBytes(n) });
+    const a = await createSession(ctx.sql, {
+      accountId: "acct-1",
+      nowMs: t0,
+      randomBytes: (n) => ctx.randomBytes(n),
+    });
+    const b = await createSession(ctx.sql, {
+      accountId: "acct-1",
+      nowMs: t0 + 1000,
+      randomBytes: (n) => ctx.randomBytes(n),
+    });
+    const c = await createSession(ctx.sql, {
+      accountId: "acct-2",
+      nowMs: t0,
+      randomBytes: (n) => ctx.randomBytes(n),
+    });
     expect(listSessions(ctx.sql, "acct-1", t0 + 2000)).toHaveLength(2);
     const revoked = revokeOtherSessions(ctx.sql, "acct-1", a.idHash, t0 + 2000);
     expect(revoked).toBe(1);
@@ -112,7 +131,10 @@ describe("mfa challenges", () => {
     const found = await getMfaChallengeByToken(ctx.sql, challenge.token, t0 + 60_000);
     expect(found?.account_id).toBe("acct-1");
     for (let i = 1; i < MFA_MAX_ATTEMPTS; i += 1) {
-      expect(recordMfaFailure(ctx.sql, challenge.idHash)).toEqual({ attempts: i, exhausted: false });
+      expect(recordMfaFailure(ctx.sql, challenge.idHash)).toEqual({
+        attempts: i,
+        exhausted: false,
+      });
     }
     expect(recordMfaFailure(ctx.sql, challenge.idHash).exhausted).toBe(true);
     expect(await getMfaChallengeByToken(ctx.sql, challenge.token, t0 + 61_000)).toBeUndefined();

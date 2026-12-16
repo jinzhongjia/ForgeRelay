@@ -57,7 +57,12 @@ export const LIMITS = {
 export const MAX_CWD_CHARS = 4_096;
 
 export type ProviderStatus = "ready" | "loading" | "error" | "unavailable";
-const PROVIDER_STATUSES: ReadonlySet<string> = new Set(["ready", "loading", "error", "unavailable"]);
+const PROVIDER_STATUSES: ReadonlySet<string> = new Set([
+  "ready",
+  "loading",
+  "error",
+  "unavailable",
+]);
 
 export interface ProviderSelectOption {
   id: string;
@@ -101,11 +106,11 @@ export interface ProviderSnapshot {
 }
 
 /** Why a daemon capability could not be used. Never daemon-supplied text. */
-export type DaemonUnavailableReason = "offline" | "unsupported" | "not_executable" | "timeout" | "error";
+export type DaemonUnavailableReason =
+  "offline" | "unsupported" | "not_executable" | "timeout" | "error";
 
 export type ProviderSnapshotOutcome =
-  | { ok: true; snapshot: ProviderSnapshot }
-  | { ok: false; reason: DaemonUnavailableReason };
+  { ok: true; snapshot: ProviderSnapshot } | { ok: false; reason: DaemonUnavailableReason };
 
 export interface AgentValidationIssue {
   path: (string | number)[];
@@ -259,7 +264,11 @@ export function parseValidationIssues(value: unknown): AgentValidationIssue[] {
     for (const segment of takeArray(raw["path"], LIMITS.issuePathSegments)) {
       if (typeof segment === "number" && Number.isInteger(segment) && segment >= 0) {
         path.push(segment);
-      } else if (typeof segment === "string" && segment !== "" && segment.length <= LIMITS.idChars) {
+      } else if (
+        typeof segment === "string" &&
+        segment !== "" &&
+        segment.length <= LIMITS.idChars
+      ) {
         path.push(segment);
       }
     }
@@ -277,7 +286,7 @@ export function parseValidationIssues(value: unknown): AgentValidationIssue[] {
 export function normalizeCwd(value: string | null | undefined): string | undefined | null {
   if (value === null || value === undefined || value === "") return undefined;
   if (value.length > MAX_CWD_CHARS) return null;
-  // eslint-disable-next-line no-control-regex
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
   if (/[\u0000-\u001f\u007f]/u.test(value)) return null;
   return value;
 }
@@ -442,7 +451,11 @@ export async function requestProviderSnapshot(
   const key = cacheKey(daemonId, connection.generation, options.cwd);
   const now = ctx.now();
   const cached = cache.get(key);
-  if (options.fresh !== true && cached !== undefined && now - cached.storedAt < PROVIDER_SNAPSHOT_CACHE_TTL_MS) {
+  if (
+    options.fresh !== true &&
+    cached !== undefined &&
+    now - cached.storedAt < PROVIDER_SNAPSHOT_CACHE_TTL_MS
+  ) {
     return { ok: true, snapshot: cached.snapshot };
   }
   const reply = await request(
@@ -555,6 +568,9 @@ export async function requestAgentValidation(
   return {
     ok: true,
     valid: false,
-    issues: issues.length > 0 ? issues : [{ path: [], message: "agent configuration was rejected by the daemon" }],
+    issues:
+      issues.length > 0
+        ? issues
+        : [{ path: [], message: "agent configuration was rejected by the daemon" }],
   };
 }

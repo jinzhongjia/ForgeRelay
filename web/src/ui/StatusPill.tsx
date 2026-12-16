@@ -21,7 +21,9 @@ export function StatusPill(props: StatusPillProps) {
 
 /** Routing source as a labelled pill (explicit/label/single/ai/default); raw value on hover. */
 export function RoutingSourcePill(props: { value: string; class?: string }) {
-  return <LabelPill value={props.value} meta={routingSourceMeta(props.value)} class={props.class} />;
+  return (
+    <LabelPill value={props.value} meta={routingSourceMeta(props.value)} class={props.class} />
+  );
 }
 
 /** Receipt drop reason as a labelled pill; unknown reasons render raw. */

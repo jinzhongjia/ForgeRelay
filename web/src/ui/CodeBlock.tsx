@@ -40,7 +40,13 @@ export function CodeBlock(props: CodeBlockProps) {
           <CopyButton text={props.code} />
         </span>
       </div>
-      <pre class={`code-block ${wrapped() ? "code-wrap" : ""}`} tabindex={0} aria-label={props.title ?? "代码"}>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: names the focusable scroll region */}
+      <pre
+        class={`code-block ${wrapped() ? "code-wrap" : ""}`}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable code must be keyboard-focusable
+        tabindex={0}
+        aria-label={props.title ?? "代码"}
+      >
         <code>
           <Show when={props.lang} keyed fallback={props.code}>
             {(lang) => <HighlightedCode code={props.code} lang={lang} />}

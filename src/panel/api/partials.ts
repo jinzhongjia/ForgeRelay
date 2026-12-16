@@ -10,7 +10,14 @@ import {
   restorePromptPartial,
 } from "../../config/partials-store";
 import { promptPartialByteLength, validatePromptPartialPath } from "../../config/partials";
-import { ApiError, BODY_LIMIT_PARTIAL, jsonResponse, notFound, parseWith, type PanelApiContext } from "./http";
+import {
+  ApiError,
+  BODY_LIMIT_PARTIAL,
+  jsonResponse,
+  notFound,
+  parseWith,
+  type PanelApiContext,
+} from "./http";
 import type {
   DeletePartialResponse,
   PartialDetailResponse,
@@ -247,9 +254,14 @@ export function handleDeletePartial(
       });
     }
     if (result.kind === "in_use") {
-      throw new ApiError(409, "partial_in_use", "prompt partial is still included by an active config", {
-        usages: result.usages,
-      });
+      throw new ApiError(
+        409,
+        "partial_in_use",
+        "prompt partial is still included by an active config",
+        {
+          usages: result.usages,
+        },
+      );
     }
     throw new ApiError(422, "validation_failed", "prompt partial validation failed", {
       errors: result.errors,

@@ -39,7 +39,9 @@ describe("completion tokens", () => {
   });
 });
 
-async function seedLiveExecution(ctx: TestContext): Promise<{ executionId: string; token: string }> {
+async function seedLiveExecution(
+  ctx: TestContext,
+): Promise<{ executionId: string; token: string }> {
   const dispatcher = createDispatcher();
   (ctx as unknown as { dispatcher: Dispatcher }).dispatcher = dispatcher;
   const executionId = "exec-live-1";
@@ -163,10 +165,7 @@ describe("execution MCP endpoint", () => {
       rpcRequest(token, { jsonrpc: "2.0", id: 2, method: "tools/list" }),
     );
     const listJson = (await list.json()) as { result: { tools: Array<{ name: string }> } };
-    expect(listJson.result.tools.map((tool) => tool.name)).toEqual([
-      "reply",
-      "finish_execution",
-    ]);
+    expect(listJson.result.tools.map((tool) => tool.name)).toEqual(["reply", "finish_execution"]);
 
     const unknown = await handleMcp(
       ctx,
@@ -291,9 +290,8 @@ describe("execution MCP endpoint", () => {
     );
     const json = (await res.json()) as { result: { content: Array<{ text: string }> } };
     expect(json.result.content[0]?.text).toBe("Execution finished");
-    const comment = ctx.fakes.github.calls
-      .filter((call) => call.method === "createComment")
-      .at(-1)?.args[3];
+    const comment = ctx.fakes.github.calls.filter((call) => call.method === "createComment").at(-1)
+      ?.args[3];
     expect(comment).toBe(storedFinalCommentBody(ctx));
     expect(String(comment)).toContain("Execution failed: could not reproduce");
     expect(String(comment)).toContain(`[运行 run-mcp]`);

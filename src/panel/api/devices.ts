@@ -8,13 +8,7 @@ import {
   requestProviderSnapshot,
   type ProviderSnapshotOutcome,
 } from "../../daemons/providers";
-import {
-  ApiError,
-  jsonResponse,
-  notFound,
-  parseWith,
-  type PanelApiContext,
-} from "./http";
+import { ApiError, jsonResponse, notFound, parseWith, type PanelApiContext } from "./http";
 import {
   DAEMON_SLUG_PATTERN,
   deviceRunToRunSummary,
@@ -57,7 +51,11 @@ const setMaxConcurrentSchema = z.strictObject({
 });
 
 const renameSchema = z.strictObject({
-  slug: z.string().min(1).max(72).regex(DAEMON_SLUG_PATTERN, "slug must be lowercase letters, digits, and hyphens"),
+  slug: z
+    .string()
+    .min(1)
+    .max(72)
+    .regex(DAEMON_SLUG_PATTERN, "slug must be lowercase letters, digits, and hyphens"),
 });
 
 const revokeSchema = z.strictObject({
@@ -98,7 +96,12 @@ function cwdOrThrow(raw: string | null | undefined): string | undefined {
 
 function providersBody(outcome: ProviderSnapshotOutcome): DeviceProvidersResponse {
   return outcome.ok
-    ? { available: true, reason: null, entries: outcome.snapshot.entries, generatedAt: outcome.snapshot.generatedAt }
+    ? {
+        available: true,
+        reason: null,
+        entries: outcome.snapshot.entries,
+        generatedAt: outcome.snapshot.generatedAt,
+      }
     : { available: false, reason: outcome.reason, entries: [], generatedAt: null };
 }
 
@@ -113,7 +116,11 @@ export async function handleListDeviceProviders(
 ): Promise<Response> {
   const daemon = requireDaemon(ac, daemonId);
   const cwd = cwdOrThrow(ac.url.searchParams.get("cwd"));
-  const outcome = await requestProviderSnapshot(ac.ctx, daemon.id, cwd !== undefined ? { cwd } : {});
+  const outcome = await requestProviderSnapshot(
+    ac.ctx,
+    daemon.id,
+    cwd !== undefined ? { cwd } : {},
+  );
   return jsonResponse(providersBody(outcome));
 }
 
@@ -126,7 +133,11 @@ export async function handleRefreshDeviceProviders(
   const daemon = requireDaemon(ac, daemonId);
   const input = parseWith(refreshProvidersSchema, rawBody);
   const cwd = cwdOrThrow(input.cwd);
-  const outcome = await refreshProviderSnapshot(ac.ctx, daemon.id, cwd !== undefined ? { cwd } : {});
+  const outcome = await refreshProviderSnapshot(
+    ac.ctx,
+    daemon.id,
+    cwd !== undefined ? { cwd } : {},
+  );
   // The audit row records who asked and the outcome — never daemon output.
   audit(ac.ctx, ac.username, "daemon.providers.refresh", daemon.id, {
     slug: daemon.slug,
@@ -142,49 +153,83 @@ export function handleListDevices(ac: PanelApiContext): Response {
     return toDeviceSummary(daemon, {
       connected: isDaemonConnected(ac.services, daemon),
       runningCount: deviceRuns.filter((run) => run.status === "running").length,
-      queuedCount: deviceRuns.filter((run) => run.status === "queued" || run.status === "accepted").length,
+      queuedCount: deviceRuns.filter((run) => run.status === "queued" || run.status === "accepted")
+        .length,
     });
   });
   const body: DevicesResponse = { devices };
   return jsonResponse(body);
 }
 
-export async function handleCreatePairingKey(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
+export async function handleCreatePairingKey(
+  ac: PanelApiContext,
+  rawBody: unknown,
+): Promise<Response> {
   const input = parseWith(createPairingKeySchema, rawBody) as CreatePairingKeyRequest;
   const permissions = input.execute ? ["hub.execute"] : [];
   const created =
     typeof ac.services.createPairingKey === "function"
       ? await ac.services.createPairingKey({ permissions })
       : await ac.services.createEnrollmentToken({ permissions });
-  const command = pairingCommand(ac.ctx.publicUrl, { token: created.token, expiresAt: created.expiresAt, permissions });
+  const command = pairingCommand(ac.ctx.publicUrl, {
+    token: created.token,
+    expiresAt: created.expiresAt,
+    permissions,
+  });
   // Audit never carries the key itself — only its expiry and permissions.
   audit(ac.ctx, ac.username, "daemon.pairing_key.create", "enrollment", {
     expiresAt: created.expiresAt,
     permissions,
   });
-  const body: CreatePairingKeyResponse = { key: created.token, expiresAt: created.expiresAt, command };
+  const body: CreatePairingKeyResponse = {
+    key: created.token,
+    expiresAt: created.expiresAt,
+    command,
+  };
   return jsonResponse(body);
 }
 
-export async function handleSetDeviceExecute(ac: PanelApiContext, daemonId: string, rawBody: unknown): Promise<Response> {
+export async function handleSetDeviceExecute(
+  ac: PanelApiContext,
+  daemonId: string,
+  rawBody: unknown,
+): Promise<Response> {
   const daemon = requireDaemon(ac, daemonId);
   const input = parseWith(setExecuteSchema, rawBody);
   await ac.services.setDaemonExecute(daemon.id, input.enabled, ac.username);
-  audit(ac.ctx, ac.username, "daemon.execute.set", daemon.id, { slug: daemon.slug, enabled: input.enabled });
+  audit(ac.ctx, ac.username, "daemon.execute.set", daemon.id, {
+    slug: daemon.slug,
+    enabled: input.enabled,
+  });
   const body: SetDeviceExecuteResponse = { ok: true, deviceId: daemon.id, enabled: input.enabled };
   return jsonResponse(body);
 }
 
-export async function handleSetDeviceMaxConcurrent(ac: PanelApiContext, daemonId: string, rawBody: unknown): Promise<Response> {
+export async function handleSetDeviceMaxConcurrent(
+  ac: PanelApiContext,
+  daemonId: string,
+  rawBody: unknown,
+): Promise<Response> {
   const daemon = requireDaemon(ac, daemonId);
   const input = parseWith(setMaxConcurrentSchema, rawBody);
   await ac.services.setDaemonMaxConcurrent(daemon.id, input.value, ac.username);
-  audit(ac.ctx, ac.username, "daemon.max_concurrent.set", daemon.id, { slug: daemon.slug, maxConcurrent: input.value });
-  const body: SetDeviceMaxConcurrentResponse = { ok: true, deviceId: daemon.id, value: input.value };
+  audit(ac.ctx, ac.username, "daemon.max_concurrent.set", daemon.id, {
+    slug: daemon.slug,
+    maxConcurrent: input.value,
+  });
+  const body: SetDeviceMaxConcurrentResponse = {
+    ok: true,
+    deviceId: daemon.id,
+    value: input.value,
+  };
   return jsonResponse(body);
 }
 
-export async function handleRenameDevice(ac: PanelApiContext, daemonId: string, rawBody: unknown): Promise<Response> {
+export async function handleRenameDevice(
+  ac: PanelApiContext,
+  daemonId: string,
+  rawBody: unknown,
+): Promise<Response> {
   const daemon = requireDaemon(ac, daemonId);
   const input = parseWith(renameSchema, rawBody);
   let renamed: unknown;
@@ -197,12 +242,19 @@ export async function handleRenameDevice(ac: PanelApiContext, daemonId: string, 
     throw new ApiError(409, "slug_conflict", "slug is already in use");
   }
   const actualSlug = getDaemonById(ac.ctx.sql, daemon.id)?.slug ?? input.slug;
-  audit(ac.ctx, ac.username, "daemon.rename", daemon.id, { previousSlug: daemon.slug, slug: input.slug });
+  audit(ac.ctx, ac.username, "daemon.rename", daemon.id, {
+    previousSlug: daemon.slug,
+    slug: input.slug,
+  });
   const body: RenameDeviceResponse = { ok: true, deviceId: daemon.id, slug: actualSlug };
   return jsonResponse(body);
 }
 
-export async function handleRevokeDevice(ac: PanelApiContext, daemonId: string, rawBody: unknown): Promise<Response> {
+export async function handleRevokeDevice(
+  ac: PanelApiContext,
+  daemonId: string,
+  rawBody: unknown,
+): Promise<Response> {
   const daemon = requireDaemon(ac, daemonId);
   const input = parseWith(revokeSchema, rawBody);
   if (input.confirmSlug !== daemon.slug) {
@@ -225,7 +277,11 @@ export function handleDeviceQueue(ac: PanelApiContext, daemonId: string): Respon
   return jsonResponse(body);
 }
 
-export async function handleCancelRun(ac: PanelApiContext, runId: string, rawBody: unknown): Promise<Response> {
+export async function handleCancelRun(
+  ac: PanelApiContext,
+  runId: string,
+  rawBody: unknown,
+): Promise<Response> {
   parseWith(emptySchema, rawBody);
   await ac.services.cancelQueuedRun(runId, ac.username);
   audit(ac.ctx, ac.username, "run.cancel_queued", runId, {});

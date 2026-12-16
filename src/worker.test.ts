@@ -82,34 +82,22 @@ describe("worker rate limiting (F11)", () => {
       );
       expect(response.status).toBe(200);
     }
-    const limited = await fetchWorker(
-      request("/api/daemons/enroll", "203.0.113.10", "POST"),
-      env,
-    );
+    const limited = await fetchWorker(request("/api/daemons/enroll", "203.0.113.10", "POST"), env);
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).not.toBeNull();
     await expect(limited.json()).resolves.toEqual({ error: "rate_limited" });
 
     // A different IP has its own window.
-    const other = await fetchWorker(
-      request("/api/daemons/enroll", "203.0.113.11", "POST"),
-      env,
-    );
+    const other = await fetchWorker(request("/api/daemons/enroll", "203.0.113.11", "POST"), env);
     expect(other.status).toBe(200);
   });
 
   it("allows 30 socket requests/min/IP and answers 429 after that", async () => {
     for (let i = 0; i < 30; i += 1) {
-      const response = await fetchWorker(
-        request("/api/daemons/socket", "198.51.100.7"),
-        env,
-      );
+      const response = await fetchWorker(request("/api/daemons/socket", "198.51.100.7"), env);
       expect(response.status).toBe(200);
     }
-    const limited = await fetchWorker(
-      request("/api/daemons/socket", "198.51.100.7"),
-      env,
-    );
+    const limited = await fetchWorker(request("/api/daemons/socket", "198.51.100.7"), env);
     expect(limited.status).toBe(429);
   });
 

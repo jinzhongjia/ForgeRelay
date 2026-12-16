@@ -86,10 +86,7 @@ function auditDevice(
   });
 }
 
-export async function handleDeviceLookup(
-  ac: PanelApiContext,
-  rawBody: unknown,
-): Promise<Response> {
+export async function handleDeviceLookup(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
   const { accountId } = requireSessionAccount(ac);
   checkDeviceRateLimit(ac, accountId);
   const input = parseWith(lookupSchema, rawBody);
@@ -124,14 +121,15 @@ export async function handleDeviceApprove(
   );
   if (!approved) throw notFound("device authorization not found");
   resetAuthFailures(ac.ctx.sql, accountId);
-  auditDevice(ac, username, "device.approve", { ...row, status: "approved", account_id: accountId });
+  auditDevice(ac, username, "device.approve", {
+    ...row,
+    status: "approved",
+    account_id: accountId,
+  });
   return jsonResponse({ ok: true });
 }
 
-export async function handleDeviceDeny(
-  ac: PanelApiContext,
-  rawBody: unknown,
-): Promise<Response> {
+export async function handleDeviceDeny(ac: PanelApiContext, rawBody: unknown): Promise<Response> {
   const { accountId, username } = requireSessionAccount(ac);
   checkDeviceRateLimit(ac, accountId);
   const input = parseWith(denySchema, rawBody);

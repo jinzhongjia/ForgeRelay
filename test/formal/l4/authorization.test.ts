@@ -53,14 +53,30 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/auth/reset": { access: "public", methods: ["POST"], allow: [400] },
   "/panel/api/auth/logout": { access: "session", methods: ["POST"], allow: [200] },
   "/panel/api/account/sessions": { access: "session", methods: ["GET"], allow: [200] },
-  "/panel/api/account/sessions/revoke-others": { access: "session", methods: ["POST"], allow: [200] },
-  "/panel/api/account/sessions/:sessionOrKeyId/revoke": { access: "session", methods: ["POST"], allow: [404] },
+  "/panel/api/account/sessions/revoke-others": {
+    access: "session",
+    methods: ["POST"],
+    allow: [200],
+  },
+  "/panel/api/account/sessions/:sessionOrKeyId/revoke": {
+    access: "session",
+    methods: ["POST"],
+    allow: [404],
+  },
   "/panel/api/account/password": { access: "session", methods: ["POST"], allow: [400] },
-  "/panel/api/account/recovery-codes/regenerate": { access: "session", methods: ["POST"], allow: [400] },
+  "/panel/api/account/recovery-codes/regenerate": {
+    access: "session",
+    methods: ["POST"],
+    allow: [400],
+  },
   "/panel/api/account/totp/reset/start": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/account/totp/reset/confirm": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/account/api-keys": { access: "session", methods: ["GET", "POST"], allow: [200, 400] },
-  "/panel/api/account/api-keys/:sessionOrKeyId/revoke": { access: "session", methods: ["POST"], allow: [404] },
+  "/panel/api/account/api-keys/:sessionOrKeyId/revoke": {
+    access: "session",
+    methods: ["POST"],
+    allow: [404],
+  },
   "/panel/api/device/lookup": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/device/approve": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/device/deny": { access: "session", methods: ["POST"], allow: [400] },
@@ -71,13 +87,21 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/devices": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/devices/pairing-keys": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/devices/:deviceId/execute": { access: "session", methods: ["POST"], allow: [404] },
-  "/panel/api/devices/:deviceId/max-concurrent": { access: "session", methods: ["POST"], allow: [404] },
+  "/panel/api/devices/:deviceId/max-concurrent": {
+    access: "session",
+    methods: ["POST"],
+    allow: [404],
+  },
   "/panel/api/devices/:deviceId/rename": { access: "session", methods: ["POST"], allow: [404] },
   "/panel/api/devices/:deviceId/revoke": { access: "session", methods: ["POST"], allow: [404] },
   "/panel/api/devices/:deviceId/queue": { access: "session", methods: ["GET"], allow: [404] },
   "/panel/api/devices/:deviceId/projects": { access: "session", methods: ["GET"], allow: [404] },
   "/panel/api/devices/:deviceId/providers": { access: "session", methods: ["GET"], allow: [404] },
-  "/panel/api/devices/:deviceId/providers/refresh": { access: "session", methods: ["POST"], allow: [404] },
+  "/panel/api/devices/:deviceId/providers/refresh": {
+    access: "session",
+    methods: ["POST"],
+    allow: [404],
+  },
   "/panel/api/runs": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/runs/:runId/cancel": { access: "session", methods: ["POST"], allow: [200] },
   "/panel/api/runs/:runId": { access: "session", methods: ["GET"], allow: [404] },
@@ -100,7 +124,11 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/configs/:projectId/activate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/configs/:projectId/export": { access: "session", methods: ["GET"], allow: [404] },
   "/panel/api/configs/:projectId/diff": { access: "session", methods: ["GET"], allow: [400] },
-  "/panel/api/configs/:projectId/revisions/:version": { access: "session", methods: ["GET"], allow: [404] },
+  "/panel/api/configs/:projectId/revisions/:version": {
+    access: "session",
+    methods: ["GET"],
+    allow: [404],
+  },
   "/panel/api/partials": { access: "session", methods: ["GET"], allow: [200] },
   // GET missing -> 404; PUT {} -> 400 (schema); DELETE missing -> 404;
   // POST without ?restore -> 405 (restore itself needs ?restore + a
@@ -116,7 +144,14 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/audit": { access: "session", methods: ["GET"], allow: [200] },
 };
 
-const CSRF_VARIANTS = ["ok", "missingHeader", "crossOrigin", "noOrigin", "formUrlEncoded", "textPlain"] as const;
+const CSRF_VARIANTS = [
+  "ok",
+  "missingHeader",
+  "crossOrigin",
+  "noOrigin",
+  "formUrlEncoded",
+  "textPlain",
+] as const;
 type CsrfVariant = (typeof CSRF_VARIANTS)[number];
 
 /** §5 decision procedure (see header). Returns the exact expected status set. */
@@ -161,7 +196,11 @@ function expectedStatuses(
   }
 }
 
-function csrfOptions(variant: CsrfVariant): { csrf?: boolean; contentType?: string; origin?: string | null } {
+function csrfOptions(variant: CsrfVariant): {
+  csrf?: boolean;
+  contentType?: string;
+  origin?: string | null;
+} {
   switch (variant) {
     case "ok":
       return {};
@@ -187,7 +226,9 @@ describe("L4 authorization table", () => {
     expect(missing, "routes parsed from router.ts but missing from spec table").toEqual([]);
     expect(extra, "spec entries with no parsed route").toEqual([]);
     for (const route of parsed) {
-      expect([...(SPEC[route.template] as RouteSpec).methods].sort(), route.template).toEqual(route.methods);
+      expect([...(SPEC[route.template] as RouteSpec).methods].sort(), route.template).toEqual(
+        route.methods,
+      );
     }
   });
 
@@ -224,12 +265,17 @@ describe("L4 authorization table", () => {
         const principal = principals[name];
         for (const cell of cellsForPrincipal) {
           const expected = expectedStatuses(spec, principal, cell.method, cell.csrf);
-          const res = await client.request(cell.method, path, {}, {
-            cookie: principal.cookie ?? null,
-            authorization: principal.authorization ?? null,
-            ip: principal.ip,
-            ...(cell.method !== "GET" ? csrfOptions(cell.csrf as CsrfVariant) : {}),
-          });
+          const res = await client.request(
+            cell.method,
+            path,
+            {},
+            {
+              cookie: principal.cookie ?? null,
+              authorization: principal.authorization ?? null,
+              ip: principal.ip,
+              ...(cell.method !== "GET" ? csrfOptions(cell.csrf as CsrfVariant) : {}),
+            },
+          );
           await res.text();
           cells += 1;
           if (!expected.includes(res.status)) {
@@ -247,7 +293,9 @@ describe("L4 authorization table", () => {
     );
     expect(cells).toBe(parsed.length * PRINCIPAL_NAMES.length * 25);
     if (mismatches.length > 0) {
-      console.log(`[L4 authz] ${mismatches.length} mismatches:\n${mismatches.slice(0, 60).join("\n")}`);
+      console.log(
+        `[L4 authz] ${mismatches.length} mismatches:\n${mismatches.slice(0, 60).join("\n")}`,
+      );
     }
     expect(mismatches).toEqual([]);
   }, 300_000);

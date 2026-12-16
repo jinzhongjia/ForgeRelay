@@ -1,10 +1,6 @@
 import type { HubContext } from "./context";
 import type { ReactionTarget } from "../github/types";
-import {
-  formatHubComment,
-  hubNotificationMarker,
-  type HubCommentKind,
-} from "./comment-format";
+import { formatHubComment, hubNotificationMarker, type HubCommentKind } from "./comment-format";
 
 // Durable terminal notifications (issue #21; upstream PR #252 adapted to the
 // DO SQLite scheduler). A terminal run transition and its notification rows
@@ -115,10 +111,7 @@ export function enqueueTerminalNotifications(
   const run = ctx.sql.one<{
     item_number: number | null;
     comment_id: number | null;
-  }>(
-    "SELECT item_number, comment_id FROM trigger_runs WHERE id = ?",
-    runId,
-  );
+  }>("SELECT item_number, comment_id FROM trigger_runs WHERE id = ?", runId);
   if (run === undefined) return;
   const now = ctx.now();
 
@@ -145,10 +138,7 @@ export function enqueueTerminalNotifications(
 
   // The reaction target is the triggering comment when present, otherwise the
   // issue/PR item. A row with neither can never be reacted to.
-  if (
-    input.reaction !== undefined &&
-    (run.item_number !== null || run.comment_id !== null)
-  ) {
+  if (input.reaction !== undefined && (run.item_number !== null || run.comment_id !== null)) {
     const id = ctx.uuid();
     const payload: TerminalReactionPayload = { content: input.reaction };
     insertNotification(ctx, {
@@ -294,8 +284,7 @@ export function classifyNotificationError(
 }
 
 export type NotificationRetryDecision =
-  | { abandon: true; reason: string }
-  | { abandon: false; retryAt: number };
+  { abandon: true; reason: string } | { abandon: false; retryAt: number };
 
 /**
  * Upstream terminal-notification policy (PR #252), with randomness injected:
@@ -516,14 +505,8 @@ function sanitizeErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   return raw
     .replace(/\bBearer\s+\S+\b/giu, "Bearer [redacted]")
-    .replace(
-      /\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/gu,
-      "[redacted-token]",
-    )
-    .replace(
-      /([?&](?:access_token|token|secret|private_key|password)=)[^&\s]+/giu,
-      "$1[redacted]",
-    )
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/gu, "[redacted-token]")
+    .replace(/([?&](?:access_token|token|secret|private_key|password)=)[^&\s]+/giu, "$1[redacted]")
     .slice(0, 300);
 }
 
@@ -558,7 +541,7 @@ function abandonNotification(
 function randomUnit(ctx: HubContext): number {
   const bytes = ctx.randomBytes(4);
   const value =
-    ((bytes[0] ?? 0) * 0x1_000_000) +
+    (bytes[0] ?? 0) * 0x1_000_000 +
     ((bytes[1] ?? 0) << 16) +
     ((bytes[2] ?? 0) << 8) +
     (bytes[3] ?? 0);

@@ -1,7 +1,4 @@
-import {
-  SHIKI_DEFAULT_FOREGROUND_HEX,
-  SHIKI_KNOWN_COLOR_HEXES,
-} from "./themeColors";
+import { SHIKI_DEFAULT_FOREGROUND_HEX, SHIKI_KNOWN_COLOR_HEXES } from "./themeColors";
 import type { HighlightToken } from "./highlighter";
 
 /**

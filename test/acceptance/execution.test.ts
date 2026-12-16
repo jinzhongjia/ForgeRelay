@@ -55,9 +55,7 @@ describe("Concurrency", () => {
     const [, run2] = h.runs();
     if (run2 === undefined) throw new Error("run2 missing");
     expect(runStatuses(h)).toEqual(["running", "accepted"]);
-    expect(
-      h.ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", run2.id),
-    ).toBeDefined();
+    expect(h.ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", run2.id)).toBeDefined();
     expect(h.count("executions")).toBe(1);
     expect(h.framesOfType(linux.daemonId, "create_agent_request")).toHaveLength(1);
 
@@ -70,9 +68,7 @@ describe("Concurrency", () => {
     const [, , run3] = h.runs();
     if (run3 === undefined) throw new Error("run3 missing");
     expect(runStatuses(h)).toEqual(["running", "accepted", "accepted"]);
-    expect(
-      h.ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", run3.id),
-    ).toBeDefined();
+    expect(h.ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", run3.id)).toBeDefined();
     expect(h.count("executions")).toBe(1);
 
     // Finish the first agent (running -> idle): the second run dispatches.
@@ -214,9 +210,7 @@ describe("Full happy path", () => {
     const mcpServers = config["mcpServers"] as Record<string, Record<string, unknown>>;
     const hubMcp = mcpServers["hub"] as Record<string, unknown>;
     expect(String(hubMcp["url"])).toContain(`/agent-executions/${execution.id}/mcp`);
-    const authHeader = String(
-      (hubMcp["headers"] as Record<string, unknown>)["Authorization"],
-    );
+    const authHeader = String((hubMcp["headers"] as Record<string, unknown>)["Authorization"]);
     expect(authHeader.startsWith("Bearer ")).toBe(true);
     const completionToken = authHeader.slice("Bearer ".length);
     const env = frame["env"] as Record<string, unknown>;

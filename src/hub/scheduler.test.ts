@@ -117,8 +117,10 @@ function setMeta(ctx: TestContext, key: string, at: number): void {
 }
 
 function getMeta(ctx: TestContext, key: string): string | null {
-  return ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key)
-    ?.value ?? null;
+  return (
+    ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key)?.value ??
+    null
+  );
 }
 
 describe("scheduler: wakeup dispatch outcomes", () => {
@@ -227,7 +229,8 @@ describe("scheduler: wakeup dispatch outcomes", () => {
     await runDue(ctx);
 
     expect(
-      ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)?.status,
+      ctx.sql.one<{ status: string }>("SELECT status FROM trigger_runs WHERE id = ?", runId)
+        ?.status,
     ).toBe("timed_out");
     const pending = ctx.sql.one<{ status: string; next_attempt_at: number }>(
       "SELECT status, next_attempt_at FROM pending_notifications WHERE run_id = ? AND type = 'final_comment'",
@@ -235,7 +238,9 @@ describe("scheduler: wakeup dispatch outcomes", () => {
     );
     expect(pending?.status).toBe("pending");
     expect(
-      ctx.fakes.github.results.issueComments.some((comment) => comment.body.includes("Startup timed out")),
+      ctx.fakes.github.results.issueComments.some((comment) =>
+        comment.body.includes("Startup timed out"),
+      ),
     ).toBe(false);
 
     ctx.clock.set(pending!.next_attempt_at);
@@ -341,12 +346,8 @@ describe("nextAlarmAt", () => {
 describe("runDue: github sync scheduling (Fix 2b)", () => {
   it("syncs when next_github_sync_at is missing, then not again until due", async () => {
     const ctx = makeTestContext();
-    ctx.fakes.github.results.listInstallations = [
-      { id: 42, account: "owner", suspended: false },
-    ];
-    ctx.fakes.github.results.listInstallationRepos = [
-      { id: 123, fullName: "owner/repo" },
-    ];
+    ctx.fakes.github.results.listInstallations = [{ id: 42, account: "owner", suspended: false }];
+    ctx.fakes.github.results.listInstallationRepos = [{ id: 123, fullName: "owner/repo" }];
     // Keep the other periodic passes out of the way.
     setMeta(ctx, "next_reconcile_at", ctx.now() + 10 * 60_000);
     setMeta(ctx, "next_retention_at", ctx.now() + DAY_MS);
@@ -390,8 +391,20 @@ describe("reconcileDeliveries", () => {
       ctx.now(),
     );
     ctx.fakes.github.results.listFailedDeliveries = [
-      { id: 11, guid: "guid-known", deliveredAt: ctx.now(), statusCode: 500, event: "issue_comment" },
-      { id: 12, guid: "guid-unknown", deliveredAt: ctx.now(), statusCode: 500, event: "issue_comment" },
+      {
+        id: 11,
+        guid: "guid-known",
+        deliveredAt: ctx.now(),
+        statusCode: 500,
+        event: "issue_comment",
+      },
+      {
+        id: 12,
+        guid: "guid-unknown",
+        deliveredAt: ctx.now(),
+        statusCode: 500,
+        event: "issue_comment",
+      },
       { id: 13, guid: "guid-checked", deliveredAt: ctx.now(), statusCode: 503, event: "issues" },
     ];
 
@@ -441,12 +454,7 @@ describe("runDue ordering (F14)", () => {
 });
 
 describe("runRetention", () => {
-  function insertReceipt(
-    ctx: TestContext,
-    id: string,
-    status: string,
-    receivedAt: number,
-  ): void {
+  function insertReceipt(ctx: TestContext, id: string, status: string, receivedAt: number): void {
     ctx.sql.run(
       "INSERT INTO receipts (id, delivery_id, signature_hash, event_name, payload, status, received_at) " +
         "VALUES (?, ?, ?, 'issue_comment', '{}', ?, ?)",
@@ -531,10 +539,38 @@ describe("runRetention", () => {
     // Terminal-notification retention (issue #21): delivered/abandoned rows
     // age out, rows of a deleted run go with it, and rows belonging to live
     // or unfinished runs are not collateral damage.
-    insertNotification(ctx, "notification-old-delivered", "run-old", "final_comment", "delivered", now - 91 * DAY_MS);
-    insertNotification(ctx, "notification-old-abandoned", "run-old", "terminal_reaction", "abandoned", now - 91 * DAY_MS);
-    insertNotification(ctx, "notification-recent", "run-recent", "final_comment", "delivered", now - 1 * DAY_MS);
-    insertNotification(ctx, "notification-stuck", "run-stuck", "final_comment", "pending", now - 91 * DAY_MS);
+    insertNotification(
+      ctx,
+      "notification-old-delivered",
+      "run-old",
+      "final_comment",
+      "delivered",
+      now - 91 * DAY_MS,
+    );
+    insertNotification(
+      ctx,
+      "notification-old-abandoned",
+      "run-old",
+      "terminal_reaction",
+      "abandoned",
+      now - 91 * DAY_MS,
+    );
+    insertNotification(
+      ctx,
+      "notification-recent",
+      "run-recent",
+      "final_comment",
+      "delivered",
+      now - 1 * DAY_MS,
+    );
+    insertNotification(
+      ctx,
+      "notification-stuck",
+      "run-stuck",
+      "final_comment",
+      "pending",
+      now - 91 * DAY_MS,
+    );
 
     ctx.sql.run(
       "INSERT INTO delivery_checks (delivery_guid, checked_at) VALUES ('old-check', ?)",
@@ -571,11 +607,17 @@ describe("runRetention", () => {
       ctx.sql.one("SELECT run_id FROM routing_decisions WHERE run_id = 'run-old'"),
     ).toBeUndefined();
     expect(
-      ctx.sql.all<{ id: string }>("SELECT id FROM pending_notifications ORDER BY id ASC").map((row) => row.id),
+      ctx.sql
+        .all<{ id: string }>("SELECT id FROM pending_notifications ORDER BY id ASC")
+        .map((row) => row.id),
     ).toEqual(["notification-recent", "notification-stuck"]);
 
-    expect(ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'old-check'")).toBeUndefined();
-    expect(ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'new-check'")).toBeDefined();
+    expect(
+      ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'old-check'"),
+    ).toBeUndefined();
+    expect(
+      ctx.sql.one("SELECT delivery_guid FROM delivery_checks WHERE delivery_guid = 'new-check'"),
+    ).toBeDefined();
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-old'")).toBeUndefined();
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-new'")).toBeDefined();
     expect(Number(getMeta(ctx, "next_retention_at"))).toBe(now + DAY_MS);

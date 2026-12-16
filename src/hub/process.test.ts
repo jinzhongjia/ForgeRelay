@@ -98,12 +98,7 @@ function seedConfig(ctx: TestContext, yaml: string = hubYaml()): void {
   if (!result.ok) throw new Error(`seed config failed: ${JSON.stringify(result)}`);
 }
 
-function seedDaemon(
-  ctx: TestContext,
-  slug: string,
-  id: string,
-  connected: boolean,
-): void {
+function seedDaemon(ctx: TestContext, slug: string, id: string, connected: boolean): void {
   ctx.sql.run(
     "INSERT INTO daemons (id, slug, name, permissions, credential_verifier, status, " +
       "generation, max_concurrent, connected, created_at) VALUES (?, ?, ?, ?, ?, 'active', 1, 1, ?, ?)",
@@ -255,9 +250,7 @@ function decisionFor(ctx: TestContext, runId: string): DecisionRow {
 }
 
 function githubCalls(ctx: TestContext, method: string): unknown[][] {
-  return ctx.fakes.github.calls
-    .filter((call) => call.method === method)
-    .map((call) => call.args);
+  return ctx.fakes.github.calls.filter((call) => call.method === method).map((call) => call.args);
 }
 
 function commentBodies(ctx: TestContext): string[] {
@@ -306,9 +299,7 @@ describe("processReceipt: happy path and drops", () => {
       run.id,
     );
     expect(step?.status).toBe("pending");
-    expect(step?.execution_id).toBe(
-      await executionIdFor(run.id, 1, "fix", step!.id),
-    );
+    expect(step?.execution_id).toBe(await executionIdFor(run.id, 1, "fix", step!.id));
 
     const wakeup = ctx.sql.one<{ waiting_for_daemon_id: string | null; available_at: number }>(
       "SELECT waiting_for_daemon_id, available_at FROM wakeups WHERE run_id = ?",
@@ -321,12 +312,7 @@ describe("processReceipt: happy path and drops", () => {
 
     const reactions = githubCalls(ctx, "addReaction");
     expect(reactions).toHaveLength(1);
-    expect(reactions[0]).toEqual([
-      42,
-      "owner/repo",
-      { kind: "comment", id: 99 },
-      "eyes",
-    ]);
+    expect(reactions[0]).toEqual([42, "owner/repo", { kind: "comment", id: 99 }, "eyes"]);
     // Explicit routing posts no routing notice, and process never dispatches.
     expect(commentBodies(ctx)).toEqual([]);
     expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([]);
@@ -339,7 +325,12 @@ describe("processReceipt: happy path and drops", () => {
     seedBothDaemons(ctx, true);
 
     const body = "背景：请看 README 和路由代码\n!ask device=win 帮我查一下\n\n-- 来自手机";
-    const receipt = await ingestAndProcess(ctx, "d-contains", "issue_comment", issueCommentPayload({ body }));
+    const receipt = await ingestAndProcess(
+      ctx,
+      "d-contains",
+      "issue_comment",
+      issueCommentPayload({ body }),
+    );
     expect(receipt.status).toBe("processed");
 
     const run = onlyRun(ctx);
@@ -615,7 +606,10 @@ describe("processReceipt: explicit reroute cancels a never-dispatched run (R1)",
     return row;
   }
 
-  function wakeupFor(ctx: TestContext, runId: string): { waiting_for_daemon_id: string | null } | undefined {
+  function wakeupFor(
+    ctx: TestContext,
+    runId: string,
+  ): { waiting_for_daemon_id: string | null } | undefined {
     return ctx.sql.one<{ waiting_for_daemon_id: string | null }>(
       "SELECT waiting_for_daemon_id FROM wakeups WHERE run_id = ?",
       runId,
@@ -674,9 +668,9 @@ describe("processReceipt: explicit reroute cancels a never-dispatched run (R1)",
     expect(githubCalls(ctx, "deleteReaction")).toEqual([
       [42, "owner/repo", { kind: "comment", id: 99 }, 1000],
     ]);
-    expect(
-      githubCalls(ctx, "addReaction").filter((args) => args[3] === "-1"),
-    ).toEqual([[42, "owner/repo", { kind: "comment", id: 99 }, "-1"]]);
+    expect(githubCalls(ctx, "addReaction").filter((args) => args[3] === "-1")).toEqual([
+      [42, "owner/repo", { kind: "comment", id: 99 }, "-1"],
+    ]);
     expect(runByCommentId(ctx, 99)).toMatchObject({ status: "rejected" });
     const superseded = ctx.sql.one<{ reaction_content: string | null }>(
       "SELECT reaction_content FROM trigger_runs WHERE comment_id = 99",
@@ -901,9 +895,7 @@ describe("replies resilience", () => {
         rejection,
       }),
     ).resolves.toBeUndefined();
-    expect(
-      ctx.fakes.logs.some((entry) => entry.event === "reply_comment_failed"),
-    ).toBe(true);
+    expect(ctx.fakes.logs.some((entry) => entry.event === "reply_comment_failed")).toBe(true);
   });
 });
 

@@ -31,8 +31,7 @@ export function isJsonValue(value: unknown): value is JsonValue {
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) return value.every(isJsonValue);
   return (
-    typeof value === "object" &&
-    Object.values(value as Record<string, unknown>).every(isJsonValue)
+    typeof value === "object" && Object.values(value as Record<string, unknown>).every(isJsonValue)
   );
 }
 
@@ -223,7 +222,10 @@ export const AgentSchema = z
     mode: z.string().min(1).optional(),
     thinkingOptionId: z.string().min(1).optional(),
     options: z
-      .record(z.string(), z.custom<JsonValue>((value) => isJsonValue(value)))
+      .record(
+        z.string(),
+        z.custom<JsonValue>((value) => isJsonValue(value)),
+      )
       .optional(),
   })
   .strict();

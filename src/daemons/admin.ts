@@ -55,10 +55,7 @@ export function revokeDaemon(
   const existing = getDaemonById(ctx, daemonId);
   if (existing === undefined) return undefined;
   ctx.sql.transaction(() => {
-    ctx.sql.run(
-      "UPDATE daemons SET status = 'revoked', connected = 0 WHERE id = ?",
-      daemonId,
-    );
+    ctx.sql.run("UPDATE daemons SET status = 'revoked', connected = 0 WHERE id = ?", daemonId);
     ctx.sql.run(
       "UPDATE pending_rpcs SET status = 'lost' WHERE daemon_id = ? AND status = 'sent'",
       daemonId,
@@ -163,11 +160,7 @@ export function renameDaemon(
  * false when the run does not exist, is already terminal, or has a live
  * execution. Audited on success.
  */
-export function cancelQueuedRun(
-  ctx: HubContext,
-  runId: string,
-  actor: string,
-): boolean {
+export function cancelQueuedRun(ctx: HubContext, runId: string, actor: string): boolean {
   const run = ctx.sql.one<{ id: string; status: string }>(
     "SELECT id, status FROM trigger_runs WHERE id = ?",
     runId,

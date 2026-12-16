@@ -53,10 +53,7 @@ export async function getMfaChallengeByToken(
   nowMs: number,
 ): Promise<MfaChallengeRow | undefined> {
   const idHash = await sha256Hex(token);
-  const row = sql.one<MfaChallengeRow>(
-    "SELECT * FROM mfa_challenges WHERE id_hash = ?",
-    idHash,
-  );
+  const row = sql.one<MfaChallengeRow>("SELECT * FROM mfa_challenges WHERE id_hash = ?", idHash);
   if (row === undefined) return undefined;
   if (nowMs >= row.expires_at) {
     sql.run("DELETE FROM mfa_challenges WHERE id_hash = ?", row.id_hash);
@@ -73,11 +70,11 @@ export function deleteMfaChallenge(sql: Sql, idHash: string): void {
  * Count a failed MFA attempt. Returns the new attempt count and whether
  * the challenge is now exhausted (deleted; the caller clears the cookie).
  */
-export function recordMfaFailure(sql: Sql, idHash: string): { attempts: number; exhausted: boolean } {
-  const row = sql.one<MfaChallengeRow>(
-    "SELECT * FROM mfa_challenges WHERE id_hash = ?",
-    idHash,
-  );
+export function recordMfaFailure(
+  sql: Sql,
+  idHash: string,
+): { attempts: number; exhausted: boolean } {
+  const row = sql.one<MfaChallengeRow>("SELECT * FROM mfa_challenges WHERE id_hash = ?", idHash);
   if (row === undefined) return { attempts: MFA_MAX_ATTEMPTS, exhausted: true };
   const attempts = row.attempts + 1;
   if (attempts >= MFA_MAX_ATTEMPTS) {

@@ -14,7 +14,13 @@ function seedInstallation(ctx: TestContext, id: number, login: string, suspended
   );
 }
 
-function seedRepo(ctx: TestContext, installationId: number, repositoryId: number, fullName: string, enabled: number): void {
+function seedRepo(
+  ctx: TestContext,
+  installationId: number,
+  repositoryId: number,
+  fullName: string,
+  enabled: number,
+): void {
   ctx.sql.run(
     "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (?, ?, ?, ?)",
     installationId,
@@ -25,7 +31,10 @@ function seedRepo(ctx: TestContext, installationId: number, repositoryId: number
 }
 
 function getMeta(ctx: TestContext, key: string): string | null {
-  return ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key)?.value ?? null;
+  return (
+    ctx.sql.one<{ value: string | null }>("SELECT value FROM meta WHERE key = ?", key)?.value ??
+    null
+  );
 }
 
 describe("syncGitHub", () => {
@@ -38,7 +47,12 @@ describe("syncGitHub", () => {
     seedRepo(ctx, 99, 999, "ghost/repo", 1); // installation gone — deleted with it
 
     ctx.fakes.github.results.listInstallations = [
-      { id: 42, account: "owner", suspended: false, permissions: { contents: "write", issues: "write" } },
+      {
+        id: 42,
+        account: "owner",
+        suspended: false,
+        permissions: { contents: "write", issues: "write" },
+      },
       { id: 43, account: "newbie", suspended: false, permissions: { contents: "read" } },
       { id: 44, account: "sleepy", suspended: true, permissions: {} },
     ];
@@ -76,7 +90,12 @@ describe("syncGitHub", () => {
       issues: "write",
     });
 
-    const installations = ctx.sql.all<{ installation_id: number; account_login: string; suspended: number; updated_at: number }>(
+    const installations = ctx.sql.all<{
+      installation_id: number;
+      account_login: string;
+      suspended: number;
+      updated_at: number;
+    }>(
       "SELECT installation_id, account_login, suspended, updated_at FROM github_installations ORDER BY installation_id ASC",
     );
     expect(installations).toEqual([
@@ -85,7 +104,12 @@ describe("syncGitHub", () => {
       { installation_id: 44, account_login: "sleepy", suspended: 1, updated_at: ctx.now() },
     ]);
 
-    const repositories = ctx.sql.all<{ installation_id: number; repository_id: number; full_name: string; enabled: number }>(
+    const repositories = ctx.sql.all<{
+      installation_id: number;
+      repository_id: number;
+      full_name: string;
+      enabled: number;
+    }>(
       "SELECT installation_id, repository_id, full_name, enabled FROM github_repositories ORDER BY installation_id ASC, repository_id ASC",
     );
     expect(repositories).toEqual([
@@ -124,9 +148,11 @@ describe("syncGitHub", () => {
     expect(
       ctx.sql.one("SELECT installation_id FROM github_installations WHERE installation_id = 42"),
     ).toBeDefined();
-    expect(ctx.sql.one<{ enabled: number }>(
-      "SELECT enabled FROM github_repositories WHERE repository_id = 100",
-    )?.enabled).toBe(0);
+    expect(
+      ctx.sql.one<{ enabled: number }>(
+        "SELECT enabled FROM github_repositories WHERE repository_id = 100",
+      )?.enabled,
+    ).toBe(0);
     expect(Number(getMeta(ctx, "next_github_sync_at"))).toBe(ctx.now() + DAY_MS);
     expect(ctx.fakes.logs.some((entry) => entry.event === "github_sync_failed")).toBe(true);
   });
@@ -154,11 +180,15 @@ describe("syncGitHub", () => {
     });
 
     // 42's repos untouched (not treated as "no longer listed"), 43 synced.
-    expect(ctx.sql.one<{ enabled: number }>(
-      "SELECT enabled FROM github_repositories WHERE installation_id = 42 AND repository_id = 100",
-    )?.enabled).toBe(0);
     expect(
-      ctx.sql.one("SELECT repository_id FROM github_repositories WHERE installation_id = 43 AND repository_id = 200"),
+      ctx.sql.one<{ enabled: number }>(
+        "SELECT enabled FROM github_repositories WHERE installation_id = 42 AND repository_id = 100",
+      )?.enabled,
+    ).toBe(0);
+    expect(
+      ctx.sql.one(
+        "SELECT repository_id FROM github_repositories WHERE installation_id = 43 AND repository_id = 200",
+      ),
     ).toBeDefined();
     expect(ctx.fakes.logs.some((entry) => entry.event === "github_sync_repos_failed")).toBe(true);
     expect(Number(getMeta(ctx, "next_github_sync_at"))).toBe(ctx.now() + DAY_MS);

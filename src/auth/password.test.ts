@@ -46,7 +46,13 @@ describe("password hashing", () => {
   });
 
   it("malformed stored hashes fail closed instead of throwing", async () => {
-    for (const stored of ["", "garbage", "pbkdf2-sha256$abc$x$y", "pbkdf2-sha256$0$x$y", "md5$1$a$b"]) {
+    for (const stored of [
+      "",
+      "garbage",
+      "pbkdf2-sha256$abc$x$y",
+      "pbkdf2-sha256$0$x$y",
+      "md5$1$a$b",
+    ]) {
       expect((await verifyPassword(PASSWORD, stored, PEPPER, 1000)).ok).toBe(false);
       expect(parsePasswordHash(stored)).toBeNull();
     }
@@ -95,7 +101,10 @@ describe("password policy", () => {
     expect(COMMON_PASSWORDS.size).toBeGreaterThan(100);
     for (const candidate of ["password123456", "Qwertyuiop123", "iloveyou123456", "123456789012"]) {
       const issues = validatePasswordPolicy(candidate, "jinzhongjia");
-      expect(issues.some((issue) => issue.message.includes("过于常见")), candidate).toBe(true);
+      expect(
+        issues.some((issue) => issue.message.includes("过于常见")),
+        candidate,
+      ).toBe(true);
     }
   });
 

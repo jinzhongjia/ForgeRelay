@@ -16,6 +16,7 @@ export interface PageHeaderProps {
    * surfaces as an error toast here, so handlers should throw on failure
    * instead of swallowing the error.
    */
+  // biome-ignore lint/suspicious/noConfusingVoidType: sync handlers return void
   onRefresh?: () => Promise<unknown> | void;
   /**
    * When the page's data was last successfully loaded (epoch ms), shown
@@ -31,8 +32,7 @@ export function PageHeader(props: PageHeaderProps) {
   const [refreshing, setRefreshing] = createSignal(false);
   const [internalUpdatedAt, setInternalUpdatedAt] = createSignal<number | null>(Date.now());
 
-  const updatedAt = () =>
-    props.updatedAt !== undefined ? props.updatedAt : internalUpdatedAt();
+  const updatedAt = () => (props.updatedAt !== undefined ? props.updatedAt : internalUpdatedAt());
 
   const handleRefresh = async () => {
     if (props.onRefresh === undefined || refreshing()) return;
@@ -41,8 +41,7 @@ export function PageHeader(props: PageHeaderProps) {
       await props.onRefresh();
       if (props.updatedAt === undefined) setInternalUpdatedAt(Date.now());
     } catch (error) {
-      const message =
-        error instanceof Error && error.message !== "" ? error.message : "未知错误";
+      const message = error instanceof Error && error.message !== "" ? error.message : "未知错误";
       toast.error(`刷新失败：${message}`);
     } finally {
       setRefreshing(false);

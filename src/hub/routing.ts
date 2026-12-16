@@ -116,10 +116,7 @@ function decision(
 }
 
 function lookupDaemon(ctx: HubContext, slug: string): DaemonRow | undefined {
-  return ctx.sql.one<DaemonRow>(
-    "SELECT id, slug, connected FROM daemons WHERE slug = ?",
-    slug,
-  );
+  return ctx.sql.one<DaemonRow>("SELECT id, slug, connected FROM daemons WHERE slug = ?", slug);
 }
 
 function queueDepthFor(ctx: HubContext, daemonId: string): number {
@@ -130,10 +127,7 @@ function queueDepthFor(ctx: HubContext, daemonId: string): number {
   return row?.c ?? 0;
 }
 
-export async function routeRun(
-  ctx: HubContext,
-  input: RouteRunInput,
-): Promise<RoutingDecision> {
+export async function routeRun(ctx: HubContext, input: RouteRunInput): Promise<RoutingDecision> {
   const { config, trigger, inputs, event } = input;
   const classified = input.classified ?? classifyGitHubEvent(event);
 
@@ -246,8 +240,7 @@ export async function routeRun(
     if (online.length >= 2) {
       const onlineNames = online.map((candidate) => candidate.name);
       let files: string[] = [];
-      const prNumber =
-        classified.item?.type === "pull_request" ? classified.item.number : null;
+      const prNumber = classified.item?.type === "pull_request" ? classified.item.number : null;
       if (prNumber !== null && prNumber !== undefined) {
         try {
           files = (
@@ -272,7 +265,9 @@ export async function routeRun(
         event.type === "pull_request_review" ||
         event.type === "pull_request_review_comment";
       const rawBody = isCommentLike
-        ? [classified.item?.body ?? "", classified.text].filter((part) => part.length > 0).join("\n")
+        ? [classified.item?.body ?? "", classified.text]
+            .filter((part) => part.length > 0)
+            .join("\n")
         : (classified.item?.body ?? classified.text);
 
       try {

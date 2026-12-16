@@ -12,7 +12,7 @@ function makeHistory(initial: string): MemoryHistory {
     get: () => current,
     set: ({ value }) => {
       current = value;
-      listeners.forEach((listener) => listener(value));
+      for (const listener of listeners) listener(value);
     },
     go: () => undefined,
     listen: (listener) => {

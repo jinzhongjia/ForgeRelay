@@ -104,10 +104,7 @@ export function githubPermissionWarnings(sql: Sql, config: CompiledConfig): Conf
         if (typeof level === "string") permissions[name] = level;
       }
       covering.push({ installationId: row.installation_id, permissions });
-    } catch {
-      // Unparseable stored permissions: treat as unknown, skip.
-      continue;
-    }
+    } catch {}
   }
   if (covering.length === 0) return [];
 
@@ -206,11 +203,7 @@ function nextVersion(sql: Sql, projectId: string): number {
   return row?.next_version ?? 1;
 }
 
-function getRevisionRow(
-  sql: Sql,
-  projectId: string,
-  version: number,
-): RevisionRow | undefined {
+function getRevisionRow(sql: Sql, projectId: string, version: number): RevisionRow | undefined {
   return sql.one<RevisionRow>(
     "SELECT project_id, version, yaml, compiled, author, note, base_version, created_at " +
       "FROM config_revisions WHERE project_id = ? AND version = ?",
@@ -258,11 +251,7 @@ export function getProjectByRepo(sql: Sql, repo: string): Project | undefined {
   return row === undefined ? undefined : rowToProject(row);
 }
 
-export function getRevision(
-  sql: Sql,
-  projectId: string,
-  version: number,
-): Revision | undefined {
+export function getRevision(sql: Sql, projectId: string, version: number): Revision | undefined {
   const row = getRevisionRow(sql, projectId, version);
   return row === undefined ? undefined : rowToRevision(row);
 }
@@ -294,10 +283,7 @@ export function getActiveConfig(
  * an existing project's repo cannot change. All reads/writes run in one
  * sql.transaction so the base_version check and the insert are atomic.
  */
-export function saveConfig(
-  ctx: StoreContext,
-  input: SaveConfigInput,
-): SaveConfigResult {
+export function saveConfig(ctx: StoreContext, input: SaveConfigInput): SaveConfigResult {
   // Save-time compilation always resolves includes against the current hub
   // partial library, so a config can only be saved when every partial it
   // includes exists right now. (A partial deleted later is a dispatch-time
@@ -470,9 +456,7 @@ export function diffLines(a: string, b: string): DiffLine[] {
   for (let i = n - 1; i >= 0; i -= 1) {
     for (let j = m - 1; j >= 0; j -= 1) {
       dp[i]![j] =
-        aLines[i] === bLines[j]
-          ? dp[i + 1]![j + 1]! + 1
-          : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+        aLines[i] === bLines[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
     }
   }
 

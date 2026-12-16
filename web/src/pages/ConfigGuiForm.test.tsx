@@ -158,7 +158,13 @@ beforeEach(() => {
         return {
           status: 200,
           ok: true,
-          text: async () => JSON.stringify({ available: true, reason: null, generatedAt: null, entries: PROVIDER_ENTRIES }),
+          text: async () =>
+            JSON.stringify({
+              available: true,
+              reason: null,
+              generatedAt: null,
+              entries: PROVIDER_ENTRIES,
+            }),
         } as unknown as Response;
       }
       if (String(input) === "/panel/api/devices/device-2/projects") {
@@ -213,11 +219,22 @@ describe("ConfigGuiForm", () => {
     expect(Array.from(providerPick.options).map((option) => option.value)).toEqual(["", "claude"]);
 
     // A model choice re-derives mode (kept: still offered) and thinking (model default).
-    fireEvent.change(document.getElementById("gui-step-0-0-model-pick")!, { target: { value: "opus" } });
-    expect(agentOf()).toMatchObject({ provider: "claude", model: "opus", mode: "bypassPermissions", thinkingOptionId: "max" });
+    fireEvent.change(document.getElementById("gui-step-0-0-model-pick")!, {
+      target: { value: "opus" },
+    });
+    expect(agentOf()).toMatchObject({
+      provider: "claude",
+      model: "opus",
+      mode: "bypassPermissions",
+      thinkingOptionId: "max",
+    });
     expect(agentOf()["options"]).toEqual({ fast: true });
     const thinkingPick = document.getElementById("gui-step-0-0-thinking-pick") as HTMLSelectElement;
-    expect(Array.from(thinkingPick.options).map((option) => option.value)).toEqual(["", "low", "max"]);
+    expect(Array.from(thinkingPick.options).map((option) => option.value)).toEqual([
+      "",
+      "low",
+      "max",
+    ]);
 
     // Free text stays available for values the daemon does not list.
     fireEvent.input(inputById("gui-step-0-0-provider"), { target: { value: "codex" } });
@@ -266,9 +283,7 @@ describe("ConfigGuiForm", () => {
     expect(inputById("gui-env-0-cwd").value).toBe("/Users/jin/code/other-repo");
 
     fireEvent.change(daemonSelect, { target: { value: "win-box" } });
-    expect(
-      (doc()["environments"] as Array<Record<string, unknown>>)[0]!["daemon"],
-    ).toBe("win-box");
+    expect((doc()["environments"] as Array<Record<string, unknown>>)[0]!["daemon"]).toBe("win-box");
     await waitFor(() => {
       const winSelect = document.getElementById("gui-env-0-cwd-project") as HTMLSelectElement;
       expect(Array.from(winSelect.options).map((option) => option.value)).toContain(
@@ -403,9 +418,7 @@ describe("ConfigGuiForm", () => {
     )[0]!;
     const prompt = steps["prompt"] as Array<Record<string, unknown>>;
     expect(prompt[2]).toEqual({ include: "partials/other.md" });
-    expect(screen.getByTestId("preview").textContent ?? "").toContain(
-      "include: partials/other.md",
-    );
+    expect(screen.getByTestId("preview").textContent ?? "").toContain("include: partials/other.md");
   });
 });
 

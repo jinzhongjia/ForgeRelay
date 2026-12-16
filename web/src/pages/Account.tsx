@@ -1,21 +1,9 @@
 import type { JSX } from "solid-js";
-import {
-  createResource,
-  createSignal,
-  For,
-  Match,
-  onCleanup,
-  Show,
-  Switch,
-} from "solid-js";
+import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { KeyRound, Plus } from "lucide-solid";
 import { api as defaultApi } from "../api/client";
 import type { ApiClient } from "../api/client";
-import type {
-  ApiKeyItem,
-  CreateApiKeyResponse,
-  SessionItem,
-} from "../../../src/panel/api/types";
+import type { ApiKeyItem, CreateApiKeyResponse, SessionItem } from "../../../src/panel/api/types";
 import {
   authErrorMessage,
   normalizeTotpCode,
@@ -201,7 +189,12 @@ export function CreateApiKeyDialog(props: {
                 {error()}
               </p>
             </Show>
-            <Field label="密钥名称" id="api-key-name" required help="便于识别用途，如“本机调试导出”。">
+            <Field
+              label="密钥名称"
+              id="api-key-name"
+              required
+              help="便于识别用途，如“本机调试导出”。"
+            >
               <Input
                 id="api-key-name"
                 name="name"
@@ -223,7 +216,12 @@ export function CreateApiKeyDialog(props: {
                 />
               </span>
             </Field>
-            <Field label="有效期（天）" id="api-key-expiry" required help="1–90 天，默认 30 天；到期后自动失效。">
+            <Field
+              label="有效期（天）"
+              id="api-key-expiry"
+              required
+              help="1–90 天，默认 30 天；到期后自动失效。"
+            >
               <Input
                 id="api-key-expiry"
                 name="expiresInDays"
@@ -236,7 +234,12 @@ export function CreateApiKeyDialog(props: {
                 onInput={(event) => setExpiresDays(event.currentTarget.value)}
               />
             </Field>
-            <Field label="验证器验证码" id="api-key-code" required help="创建密钥需要新鲜的 6 位验证码。">
+            <Field
+              label="验证器验证码"
+              id="api-key-code"
+              required
+              help="创建密钥需要新鲜的 6 位验证码。"
+            >
               <Input
                 id="api-key-code"
                 name="code"
@@ -257,7 +260,8 @@ export function CreateApiKeyDialog(props: {
         {(created) => (
           <div class="stack">
             <p class="banner banner-warning" role="alert">
-              API 密钥仅显示一次，关闭对话框后无法再查看。请立即保存到本机钥匙串，不要写入日志、截图分享或提交到代码仓库。
+              API
+              密钥仅显示一次，关闭对话框后无法再查看。请立即保存到本机钥匙串，不要写入日志、截图分享或提交到代码仓库。
             </p>
             <CodeBlock code={created().apiKey} title="API 密钥（仅显示一次）" wrap />
             <p class="muted">
@@ -555,7 +559,11 @@ export function AccountPage(props: { client?: ApiClient }) {
             label="新密码"
             id="account-new-password"
             required
-            help={newPassword() === "" ? "12–256 个字符，不要与用户名相同。" : passwordHint(newPassword())}
+            help={
+              newPassword() === ""
+                ? "12–256 个字符，不要与用户名相同。"
+                : passwordHint(newPassword())
+            }
           >
             <Input
               id="account-new-password"
@@ -580,7 +588,12 @@ export function AccountPage(props: { client?: ApiClient }) {
               onInput={(event) => setConfirmPassword(event.currentTarget.value)}
             />
           </Field>
-          <Field label="验证器验证码" id="account-password-code" required help="修改密码需要新鲜的 6 位验证码；成功后其他会话会被退出。">
+          <Field
+            label="验证器验证码"
+            id="account-password-code"
+            required
+            help="修改密码需要新鲜的 6 位验证码；成功后其他会话会被退出。"
+          >
             <Input
               id="account-password-code"
               name="code"
@@ -604,9 +617,7 @@ export function AccountPage(props: { client?: ApiClient }) {
       </Card>
 
       <Card title="恢复码">
-        <p class="muted">
-          重新生成后旧恢复码立即失效，新恢复码仅显示一次，请当场保存。
-        </p>
+        <p class="muted">重新生成后旧恢复码立即失效，新恢复码仅显示一次，请当场保存。</p>
         <Show when={regenError() !== null}>
           <p class="banner banner-error" role="alert">
             {regenError()}
@@ -661,7 +672,8 @@ export function AccountPage(props: { client?: ApiClient }) {
 
       <Card title="重置双因素认证">
         <p class="muted">
-          两步重置：先用密码与当前验证码（或恢复码）开始重置并保存新验证器到 App，再输入新验证器显示的验证码确认启用。确认前旧验证器仍有效，关闭/取消流程后旧验证器保持有效；确认后旧密钥失效，其他会话会被退出。
+          两步重置：先用密码与当前验证码（或恢复码）开始重置并保存新验证器到
+          App，再输入新验证器显示的验证码确认启用。确认前旧验证器仍有效，关闭/取消流程后旧验证器保持有效；确认后旧密钥失效，其他会话会被退出。
         </p>
         <Show when={resetError() !== null}>
           <p class="banner banner-error" role="alert">
@@ -674,82 +686,87 @@ export function AccountPage(props: { client?: ApiClient }) {
             <Show
               when={resetDone()}
               fallback={
-            <form
-              class="stack"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitTotpResetStart();
-              }}
-            >
-              <Field label="密码" id="account-reset-password" required>
-                <Input
-                  id="account-reset-password"
-                  name="password"
-                  type="password"
-                  value={resetPassword()}
-                  autocomplete="current-password"
-                  maxLength={1024}
-                  disabled={resetPending()}
-                  onInput={(event) => setResetPassword(event.currentTarget.value)}
-                />
-              </Field>
-              <Show
-                when={resetMode() === "totp"}
-                fallback={
-                  <Field label="恢复码" id="account-reset-recovery" required>
-                    <Input
-                      id="account-reset-recovery"
-                      name="recoveryCode"
-                      type="text"
-                      value={resetRecoveryCode()}
-                      placeholder="输入一次性恢复码"
-                      autocomplete="off"
-                      maxLength={128}
-                      disabled={resetPending()}
-                      onInput={(event) => setResetRecoveryCode(event.currentTarget.value)}
-                    />
-                  </Field>
-                }
-              >
-                <Field label="验证码" id="account-reset-code" required>
-                  <Input
-                    id="account-reset-code"
-                    name="code"
-                    type="text"
-                    value={resetCode()}
-                    placeholder="6 位验证码"
-                    autocomplete="one-time-code"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    disabled={resetPending()}
-                    onInput={(event) => setResetCode(normalizeTotpCode(event.currentTarget.value))}
-                  />
-                </Field>
-              </Show>
-              <div class="inline-flex">
-                <Button type="submit" variant="danger" loading={resetPending()} disabled={resetPending()}>
-                  开始重置验证器
-                </Button>
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    setResetError(null);
-                    setResetCode("");
-                    setResetRecoveryCode("");
-                    setResetMode((mode) => (mode === "totp" ? "recovery" : "totp"));
+                <form
+                  class="stack"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void submitTotpResetStart();
                   }}
                 >
-                  {resetMode() === "totp" ? "使用恢复码代替验证码" : "使用验证码"}
-                </Button>
-              </div>
-            </form>
+                  <Field label="密码" id="account-reset-password" required>
+                    <Input
+                      id="account-reset-password"
+                      name="password"
+                      type="password"
+                      value={resetPassword()}
+                      autocomplete="current-password"
+                      maxLength={1024}
+                      disabled={resetPending()}
+                      onInput={(event) => setResetPassword(event.currentTarget.value)}
+                    />
+                  </Field>
+                  <Show
+                    when={resetMode() === "totp"}
+                    fallback={
+                      <Field label="恢复码" id="account-reset-recovery" required>
+                        <Input
+                          id="account-reset-recovery"
+                          name="recoveryCode"
+                          type="text"
+                          value={resetRecoveryCode()}
+                          placeholder="输入一次性恢复码"
+                          autocomplete="off"
+                          maxLength={128}
+                          disabled={resetPending()}
+                          onInput={(event) => setResetRecoveryCode(event.currentTarget.value)}
+                        />
+                      </Field>
+                    }
+                  >
+                    <Field label="验证码" id="account-reset-code" required>
+                      <Input
+                        id="account-reset-code"
+                        name="code"
+                        type="text"
+                        value={resetCode()}
+                        placeholder="6 位验证码"
+                        autocomplete="one-time-code"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={6}
+                        disabled={resetPending()}
+                        onInput={(event) =>
+                          setResetCode(normalizeTotpCode(event.currentTarget.value))
+                        }
+                      />
+                    </Field>
+                  </Show>
+                  <div class="inline-flex">
+                    <Button
+                      type="submit"
+                      variant="danger"
+                      loading={resetPending()}
+                      disabled={resetPending()}
+                    >
+                      开始重置验证器
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        setResetError(null);
+                        setResetCode("");
+                        setResetRecoveryCode("");
+                        setResetMode((mode) => (mode === "totp" ? "recovery" : "totp"));
+                      }}
+                    >
+                      {resetMode() === "totp" ? "使用恢复码代替验证码" : "使用验证码"}
+                    </Button>
+                  </div>
+                </form>
               }
             >
               <div class="stack">
-                <p>
-                  验证器重置完成：新的验证器已生效，旧验证码立即失效，其他会话已退出登录。
-                </p>
+                <p>验证器重置完成：新的验证器已生效，旧验证码立即失效，其他会话已退出登录。</p>
                 <div>
                   <Button onClick={() => setResetDone(false)}>完成</Button>
                 </div>
@@ -789,11 +806,18 @@ export function AccountPage(props: { client?: ApiClient }) {
                     pattern="[0-9]*"
                     maxLength={6}
                     disabled={resetPending()}
-                    onInput={(event) => setResetConfirmCode(normalizeTotpCode(event.currentTarget.value))}
+                    onInput={(event) =>
+                      setResetConfirmCode(normalizeTotpCode(event.currentTarget.value))
+                    }
                   />
                 </Field>
                 <div class="inline-flex">
-                  <Button type="submit" variant="danger" loading={resetPending()} disabled={resetPending()}>
+                  <Button
+                    type="submit"
+                    variant="danger"
+                    loading={resetPending()}
+                    disabled={resetPending()}
+                  >
                     确认启用新验证器
                   </Button>
                   <Button
@@ -817,11 +841,21 @@ export function AccountPage(props: { client?: ApiClient }) {
             <Table
               loading
               caption="登录会话"
-              columns={[{ label: "状态" }, { label: "创建时间" }, { label: "最后活动" }, { label: "IP" }, { label: "设备" }, { label: "操作" }]}
+              columns={[
+                { label: "状态" },
+                { label: "创建时间" },
+                { label: "最后活动" },
+                { label: "IP" },
+                { label: "设备" },
+                { label: "操作" },
+              ]}
             />
           </Match>
           <Match when={sessionsRes.error !== undefined}>
-            <ErrorState message={errorMessage(sessionsRes.error, "会话列表加载失败")} onRetry={() => void refetchSessions()} />
+            <ErrorState
+              message={errorMessage(sessionsRes.error, "会话列表加载失败")}
+              onRetry={() => void refetchSessions()}
+            />
           </Match>
           <Match when={sessions() !== undefined}>
             <Table
@@ -829,7 +863,14 @@ export function AccountPage(props: { client?: ApiClient }) {
               empty={sessions().length === 0}
               emptyTitle="暂无会话"
               emptyDescription="登录后，这里会列出本账户的全部会话。"
-              columns={[{ label: "状态" }, { label: "创建时间" }, { label: "最后活动" }, { label: "IP" }, { label: "设备" }, { label: "操作" }]}
+              columns={[
+                { label: "状态" },
+                { label: "创建时间" },
+                { label: "最后活动" },
+                { label: "IP" },
+                { label: "设备" },
+                { label: "操作" },
+              ]}
             >
               <For each={sessions()}>
                 {(session) => (
@@ -847,11 +888,17 @@ export function AccountPage(props: { client?: ApiClient }) {
                     </td>
                     <td class="mono">{session.ip ?? "—"}</td>
                     <td>
-                      <span title={session.userAgent ?? ""}>{shortenUserAgent(session.userAgent)}</span>
+                      <span title={session.userAgent ?? ""}>
+                        {shortenUserAgent(session.userAgent)}
+                      </span>
                     </td>
                     <td>
                       <Show when={!session.current}>
-                        <Button variant="danger" size="sm" onClick={() => setRevokeSessionTarget(session)}>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => setRevokeSessionTarget(session)}
+                        >
                           吊销
                         </Button>
                       </Show>
@@ -871,20 +918,34 @@ export function AccountPage(props: { client?: ApiClient }) {
 
       <Card title="API 密钥">
         <p class="muted">
-          在本页创建的账户 API 密钥仍然只能获得 debug:read 作用域，仅用于本机只读拉取调试数据（Authorization:
-          Bearer），不能登录面板或修改任何数据。通过设备授权签发的令牌（名称以 “device: ” 开头）可获得 config:read /
-          config:write 作用域；其中 config:write 令牌可以读取并修改项目配置，保存后立即生效。这类设备令牌同样可在此吊销，密钥本身仅在创建/签发时显示一次。
+          在本页创建的账户 API 密钥仍然只能获得 debug:read
+          作用域，仅用于本机只读拉取调试数据（Authorization:
+          Bearer），不能登录面板或修改任何数据。通过设备授权签发的令牌（名称以 “device: ”
+          开头）可获得 config:read / config:write 作用域；其中 config:write
+          令牌可以读取并修改项目配置，保存后立即生效。这类设备令牌同样可在此吊销，密钥本身仅在创建/签发时显示一次。
         </p>
         <Switch>
           <Match when={apiKeysRes.loading && apiKeysRes.latest === undefined}>
             <Table
               loading
               caption="API 密钥"
-              columns={[{ label: "名称" }, { label: "前缀" }, { label: "作用域" }, { label: "过期" }, { label: "上次使用" }, { label: "创建时间" }, { label: "状态" }, { label: "操作" }]}
+              columns={[
+                { label: "名称" },
+                { label: "前缀" },
+                { label: "作用域" },
+                { label: "过期" },
+                { label: "上次使用" },
+                { label: "创建时间" },
+                { label: "状态" },
+                { label: "操作" },
+              ]}
             />
           </Match>
           <Match when={apiKeysRes.error !== undefined}>
-            <ErrorState message={errorMessage(apiKeysRes.error, "API 密钥列表加载失败")} onRetry={() => void refetchApiKeys()} />
+            <ErrorState
+              message={errorMessage(apiKeysRes.error, "API 密钥列表加载失败")}
+              onRetry={() => void refetchApiKeys()}
+            />
           </Match>
           <Match when={apiKeys() !== undefined}>
             <Table
@@ -892,7 +953,16 @@ export function AccountPage(props: { client?: ApiClient }) {
               empty={apiKeys().length === 0}
               emptyTitle="暂无 API 密钥"
               emptyDescription="点击右上方“创建密钥”生成一个用于本机调试数据拉取的密钥。"
-              columns={[{ label: "名称" }, { label: "前缀" }, { label: "作用域" }, { label: "过期" }, { label: "上次使用" }, { label: "创建时间" }, { label: "状态" }, { label: "操作" }]}
+              columns={[
+                { label: "名称" },
+                { label: "前缀" },
+                { label: "作用域" },
+                { label: "过期" },
+                { label: "上次使用" },
+                { label: "创建时间" },
+                { label: "状态" },
+                { label: "操作" },
+              ]}
             >
               <For each={apiKeys()}>
                 {(key) => (
@@ -915,7 +985,9 @@ export function AccountPage(props: { client?: ApiClient }) {
                         <For each={key.scopes}>
                           {(scope) => (
                             <span
-                              class={scope === "config:write" ? "pill pill-danger" : "pill pill-info"}
+                              class={
+                                scope === "config:write" ? "pill pill-danger" : "pill pill-info"
+                              }
                             >
                               {scope}
                             </span>

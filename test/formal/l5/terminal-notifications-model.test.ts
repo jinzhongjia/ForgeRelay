@@ -4,10 +4,7 @@ import { makeTestContext, type TestContext } from "../../helpers";
 import { GitHubApiError } from "../../../src/github/app-auth";
 import type { ReactionTarget } from "../../../src/github/types";
 import { HUB_REPLY_MARKER, hubNotificationMarker } from "../../../src/hub/comment-format";
-import {
-  NOTIFICATION_MAX_ATTEMPTS,
-  nextNotificationAlarmAt,
-} from "../../../src/hub/notifications";
+import { NOTIFICATION_MAX_ATTEMPTS, nextNotificationAlarmAt } from "../../../src/hub/notifications";
 import { runDue } from "../../../src/hub/scheduler";
 import { failExecution, succeedExecution } from "../../../src/executions/lifecycle";
 
@@ -42,11 +39,7 @@ const MAX_COMMANDS = 24;
 const FUTURE = 4_102_444_800_000;
 
 type FaultOp =
-  | "createComment"
-  | "listIssueComments"
-  | "getAppBotLogin"
-  | "addReaction"
-  | "deleteReaction";
+  "createComment" | "listIssueComments" | "getAppBotLogin" | "addReaction" | "deleteReaction";
 type FaultMode = "network" | "server" | "rateLimit" | "permanent" | "lost";
 type Scope = "comment" | "reaction";
 
@@ -121,10 +114,6 @@ function scopeForOp(op: FaultOp): Scope {
   return op === "addReaction" || op === "deleteReaction" ? "reaction" : "comment";
 }
 
-function targetKeyFromArgs(args: unknown[]): string {
-  return targetKey(args[2] as ReactionTarget);
-}
-
 interface RemoteGitHub {
   violations: string[];
   activeFault: Fault | undefined;
@@ -139,9 +128,7 @@ function installRemoteGitHub(ctx: TestContext): RemoteGitHub {
   const base = ctx.fakes.github;
   const violations: string[] = [];
   const consumedFaults: Array<Fault & { scope: Scope }> = [];
-  const reactions: RemoteReaction[] = [
-    { id: 900, key: "comment:99:eyes", content: "eyes" },
-  ];
+  const reactions: RemoteReaction[] = [{ id: 900, key: "comment:99:eyes", content: "eyes" }];
   let activeFault: Fault | undefined;
   let nextCommentId = 1;
   let nextReactionId = 1000;
@@ -301,7 +288,8 @@ function assertNotificationInvariants(
     reaction_id: number | null;
     reaction_content: string | null;
   }>("SELECT status, reaction_id, reaction_content FROM trigger_runs WHERE id = ?", runId);
-  if (run === undefined) throw new Error(`terminal-notification invariant violated ${where}: run missing`);
+  if (run === undefined)
+    throw new Error(`terminal-notification invariant violated ${where}: run missing`);
   const runRow = run;
   const rows = notificationRows(ctx, runId);
   if (rows.length !== 2) fail(`expected two durable rows, saw ${rows.length}`);
@@ -331,13 +319,16 @@ function assertNotificationInvariants(
       "test-installation-token",
       "test-key",
     ]) {
-      if ((row.last_error ?? "").includes(secret)) fail(`${row.type} stored a secret in last_error`);
+      if ((row.last_error ?? "").includes(secret))
+        fail(`${row.type} stored a secret in last_error`);
     }
     if (row.type === "final_comment") commentRow = row;
     if (row.type === "terminal_reaction") reactionRow = row;
   }
   if (commentRow === undefined || reactionRow === undefined) {
-    throw new Error(`terminal-notification invariant violated ${where}: missing a terminal notification type`);
+    throw new Error(
+      `terminal-notification invariant violated ${where}: missing a terminal notification type`,
+    );
   }
   const finalCommentRow = commentRow;
   const terminalReactionRow = reactionRow;
@@ -345,12 +336,16 @@ function assertNotificationInvariants(
   const payload = JSON.parse(finalCommentRow.payload) as { body?: unknown };
   const payloadBody = payload.body;
   if (typeof payloadBody !== "string") {
-    throw new Error(`terminal-notification invariant violated ${where}: final_comment payload has no body string`);
+    throw new Error(
+      `terminal-notification invariant violated ${where}: final_comment payload has no body string`,
+    );
   }
   const finalCommentBody = payloadBody;
   const marker = hubNotificationMarker(finalCommentRow.id);
-  if (!finalCommentBody.includes(marker)) fail("stored final comment lacks its per-notification marker");
-  if (!finalCommentBody.includes(HUB_REPLY_MARKER)) fail("stored final comment lost the loop-guard marker");
+  if (!finalCommentBody.includes(marker))
+    fail("stored final comment lacks its per-notification marker");
+  if (!finalCommentBody.includes(HUB_REPLY_MARKER))
+    fail("stored final comment lost the loop-guard marker");
   const botMarked = ctx.fakes.github.results.issueComments.filter(
     (comment) =>
       comment.body.includes(marker) &&
@@ -373,7 +368,8 @@ function assertNotificationInvariants(
     if (terminalReactions.length !== 1 || eyesPresent) {
       fail("local terminal reaction recorded before the remote terminal state was complete");
     }
-    if (runRow.reaction_id !== terminalReactions[0]?.id) fail("local terminal reaction id mismatch");
+    if (runRow.reaction_id !== terminalReactions[0]?.id)
+      fail("local terminal reaction id mismatch");
   }
   if (terminalReactionRow.status === "delivered") {
     if (
@@ -413,7 +409,9 @@ async function drainAlarms(
     assertNotificationInvariants(ctx, runId, remote, settled, `drain step ${step}`);
   }
   if (nextNotificationAlarmAt(ctx) !== null) {
-    throw new Error("terminal-notification invariant violated drain: work still pending after 48 alarm jumps");
+    throw new Error(
+      "terminal-notification invariant violated drain: work still pending after 48 alarm jumps",
+    );
   }
 }
 
@@ -536,7 +534,9 @@ describe("L5 terminal-notification model", () => {
 
     // Recreate the pre-issue-#21 shape: the hub recorded +1 even though the
     // remote terminal reaction is absent and 👀 is still present.
-    const terminalIndex = remote.reactions.findIndex((reaction) => reaction.key === "comment:99:+1");
+    const terminalIndex = remote.reactions.findIndex(
+      (reaction) => reaction.key === "comment:99:+1",
+    );
     if (terminalIndex >= 0) remote.reactions.splice(terminalIndex, 1);
     remote.reactions.push({ id: 900, key: "comment:99:eyes", content: "eyes" });
     expect(() => assertNotificationInvariants(ctx, runId, remote, settled, "non-vacuity")).toThrow(
@@ -558,5 +558,4 @@ describe("L5 terminal-notification model", () => {
       /app-bot copies of the final comment/u,
     );
   });
-
 });

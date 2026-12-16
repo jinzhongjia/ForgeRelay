@@ -2,12 +2,7 @@ import { z } from "zod";
 import type { HubContext } from "../hub/context";
 import { audit } from "../hub/audit";
 import { checkRateLimit, clientIp } from "../auth/ratelimit";
-import {
-  insertApiKeyRow,
-  mintApiKey,
-  type ApiKeyScope,
-  type CreatedApiKey,
-} from "../auth/apikeys";
+import { insertApiKeyRow, mintApiKey, type ApiKeyScope, type CreatedApiKey } from "../auth/apikeys";
 import {
   createDeviceAuthorization,
   deleteDeviceAuthorization,
@@ -80,18 +75,27 @@ async function readDeviceBody(
 ): Promise<BodyReadOutcome> {
   const read = await readBoundedJsonBody(request, BODY_LIMIT_DEVICE);
   if (read.kind === "wrong_content_type") {
-    return { ok: false, response: deviceError(400, "invalid_request", "request body must be JSON") };
+    return {
+      ok: false,
+      response: deviceError(400, "invalid_request", "request body must be JSON"),
+    };
   }
   if (read.kind === "too_large") {
-    return { ok: false, response: deviceError(413, "payload_too_large", "request body is too large") };
+    return {
+      ok: false,
+      response: deviceError(413, "payload_too_large", "request body is too large"),
+    };
   }
   if (read.kind === "invalid_json") {
-    return { ok: false, response: deviceError(400, "invalid_request", "request body must be valid JSON") };
+    return {
+      ok: false,
+      response: deviceError(400, "invalid_request", "request body must be valid JSON"),
+    };
   }
   if (!schema.safeParse(read.value).success) {
     return { ok: false, response: deviceError(400, "invalid_request", "request body is invalid") };
   }
-  return { ok: true, value: (schema.parse(read.value) as unknown) };
+  return { ok: true, value: schema.parse(read.value) as unknown };
 }
 
 export async function handleDeviceCode(ctx: HubContext, request: Request): Promise<Response> {
@@ -115,7 +119,7 @@ export async function handleDeviceCode(ctx: HubContext, request: Request): Promi
     return deviceError(
       400,
       "invalid_request",
-      "scopes must be [\"config:read\"] or [\"config:read\",\"config:write\"]",
+      'scopes must be ["config:read"] or ["config:read","config:write"]',
     );
   }
 
@@ -246,7 +250,11 @@ export async function handleDeviceToken(ctx: HubContext, request: Request): Prom
     case "authorization_pending":
       return deviceError(400, "authorization_pending", "the user has not completed approval yet");
     case "slow_down":
-      return deviceError(400, "slow_down", "poll at most once per interval; the interval has increased");
+      return deviceError(
+        400,
+        "slow_down",
+        "poll at most once per interval; the interval has increased",
+      );
     case "access_denied":
       return deviceError(400, "access_denied", "the user denied this authorization");
     case "expired_token":
