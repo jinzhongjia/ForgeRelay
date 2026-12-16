@@ -53,9 +53,7 @@ describe("schema", () => {
     migrate(sql);
     migrate(sql);
 
-    const meta = sql.one<{ value: string }>(
-      "SELECT value FROM meta WHERE key = 'schema_version'",
-    );
+    const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
     expect(meta?.value).toBe("11");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
@@ -319,7 +317,9 @@ describe("schema", () => {
     migrate(sql);
 
     expect(
-      sql.one("SELECT id, status, review_key, reaction_content FROM trigger_runs WHERE id = 'old-run'"),
+      sql.one(
+        "SELECT id, status, review_key, reaction_content FROM trigger_runs WHERE id = 'old-run'",
+      ),
     ).toEqual({ id: "old-run", status: "running", review_key: null, reaction_content: null });
     expect(
       sql.one(
@@ -336,5 +336,4 @@ describe("schema", () => {
       status: "cancelled",
     });
   });
-
 });

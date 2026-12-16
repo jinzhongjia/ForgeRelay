@@ -266,10 +266,12 @@ function columnNames(sql: Sql, table: string): Set<string> {
 }
 
 function tableSql(sql: Sql, table: string): string {
-  return sql.one<{ sql: string | null }>(
-    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-    table,
-  )?.sql ?? "";
+  return (
+    sql.one<{ sql: string | null }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+      table,
+    )?.sql ?? ""
+  );
 }
 
 /**

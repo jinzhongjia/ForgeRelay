@@ -836,7 +836,9 @@ function TriggerCard(props: {
                   label="执行结束后自动归档 workspace（auto_archive）"
                   checked={readBoolean(step(), "auto_archive")}
                   onChange={(checked) =>
-                    mutateStep(si(), (target) => setOptionalBoolean(target, "auto_archive", checked))
+                    mutateStep(si(), (target) =>
+                      setOptionalBoolean(target, "auto_archive", checked),
+                    )
                   }
                 />
 

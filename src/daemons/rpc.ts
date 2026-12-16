@@ -6,10 +6,7 @@ import {
   buildSessionCapabilityMcpServer,
   deriveCompletionToken,
 } from "../executions/completion";
-import {
-  getAgentSessionById,
-  updateAgentSessionAgent,
-} from "../executions/sessions";
+import { getAgentSessionById, updateAgentSessionAgent } from "../executions/sessions";
 import {
   clearSupersededRunReactions,
   failExecution,
@@ -1159,7 +1156,10 @@ export async function resolveRpc(
       ctx,
       pending.executionId,
       rejected
-        ? { ok: false, error: genericError ?? (isRpcError ? "rpc_error" : "daemon request rejected") }
+        ? {
+            ok: false,
+            error: genericError ?? (isRpcError ? "rpc_error" : "daemon request rejected"),
+          }
         : { ok: true },
       daemonId,
     );

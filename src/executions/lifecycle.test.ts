@@ -310,12 +310,13 @@ describe("reaction lifecycle on run terminal states", () => {
       reaction_id: null,
       reaction_content: null,
     });
-    expect(
-      ctx.sql.one("SELECT status, error FROM executions WHERE id = ?", exec2),
-    ).toEqual({ status: "cancelled", error: SUPERSEDED_REASON });
-    expect(
-      ctx.sql.one("SELECT status FROM step_runs WHERE id = 'step-2'"),
-    ).toEqual({ status: "cancelled" });
+    expect(ctx.sql.one("SELECT status, error FROM executions WHERE id = ?", exec2)).toEqual({
+      status: "cancelled",
+      error: SUPERSEDED_REASON,
+    });
+    expect(ctx.sql.one("SELECT status FROM step_runs WHERE id = 'step-2'")).toEqual({
+      status: "cancelled",
+    });
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(commentBodies(ctx)[0]).toContain("first done");
     expect(githubCalls(ctx, "deleteReaction")).toEqual(
