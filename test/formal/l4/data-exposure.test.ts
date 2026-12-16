@@ -10,6 +10,12 @@ import { handlePanelApi, type PanelApiDeps } from "../../../src/panel/api/router
 import type { RunDetailResponse } from "../../../src/panel/api/types";
 import { makeStubServices } from "../../auth-panel";
 import type { PanelDeps } from "../../../src/panel/services";
+import { makeFormalClient, runFormalSetup } from "../helpers";
+import {
+  deriveGitHubCredentialToken,
+  handleExecutionGitHubCredential,
+} from "../../../src/executions/github-credential";
+import { sendCreateAgentRequest } from "../../../src/daemons/rpc";
 
 // L4.2 — Data exposure (docs/security/formal-plan.md L4; docs/auth-plan.md
 // §6, panel-spa-plan §2 "secrets and data exposure").
@@ -1290,4 +1296,129 @@ describe("L4 data exposure: behavioural sweep", () => {
       );
     expect(problems).toEqual([]);
   }, 120_000);
+});
+
+describe("L4 data exposure: github credential token and capability (issue #26)", () => {
+  it("never appear in any log, audit row, panel response or debug export", async () => {
+    const ctx = makeTestContext();
+    const client = makeFormalClient(ctx);
+    const setup = await runFormalSetup(client, ctx);
+    const now = ctx.now();
+    const secretToken = "ghs_canary_token_never_exposed_9f27";
+    const runId = "run-gh-canary";
+    const executionId = "exec-gh-canary";
+    const daemonId = "daemon-gh-canary";
+
+    ctx.fakes.github.results.mintScopedToken = {
+      token: secretToken,
+      expiresAt: now + 3_600_000,
+    };
+    ctx.fakes.sockets.setConnected(daemonId, 1);
+    ctx.sql.run(
+      "INSERT INTO daemons (id, slug, machine_id, name, permissions, credential_verifier, status, generation, max_concurrent, connected, created_at) " +
+        "VALUES (?, 'gh-canary', 'machine-gh-canary', 'Canary', '[\"hub.execute\"]', 'verifier', 'active', 1, 1, 1, ?)",
+      daemonId,
+      now,
+    );
+    ctx.sql.run(
+      "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, repo_full_name, installation_id, item_number, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+        "VALUES (?, 'receipt-gh-canary', 'project-gh-canary', 1, 'fix', 'running', 'owner/repo', 42, 7, '{}', 'prompt', '{}', ?, ?, ?)",
+      runId,
+      now + 3_600_000,
+      now,
+      now,
+    );
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('step-gh-canary', ?, 0, 'fix', ?, 'running', ?, ?)",
+      runId,
+      executionId,
+      now,
+      now,
+    );
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES (?, ?, 'step-gh-canary', ?, 'running', 'agent-canary', 'ws-canary', ?, 'hash', ?, ?, ?)",
+      executionId,
+      runId,
+      daemonId,
+      JSON.stringify({
+        github: { permissions: { contents: "write", issues: "read" } },
+        refreshableCredentials: true,
+        temporaryCredentials: true,
+        prompt: "canary prompt",
+      }),
+      now + 3_600_000,
+      now,
+      now,
+    );
+
+    const capability = await deriveGitHubCredentialToken(ctx.secrets.completionSecret, {
+      kind: "execution",
+      id: executionId,
+    });
+    const credentialRes = await handleExecutionGitHubCredential(
+      ctx,
+      executionId,
+      new Request(`https://hub.test/agent-executions/${executionId}/github-credential`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${capability}` },
+      }),
+    );
+    expect(credentialRes.status).toBe(200);
+    const credentialBody = await credentialRes.text();
+    expect(credentialBody).toContain(secretToken);
+    expect(credentialBody).not.toContain(capability);
+
+    // Exercise the create_agent path too so the capability passes through
+    // the env builder + persisted pending_rpcs redaction.
+    expect(await sendCreateAgentRequest(ctx, executionId)).not.toBeNull();
+    const pendingRow = ctx.sql.one<{ payload: string }>(
+      "SELECT payload FROM pending_rpcs WHERE execution_id = ? AND kind = 'create_agent'",
+      executionId,
+    );
+    expect(pendingRow?.payload).not.toContain(capability);
+    expect(pendingRow?.payload).not.toContain(secretToken);
+
+    const bodies: string[] = [];
+    const paths = [
+      "/panel/api/overview",
+      "/panel/api/runs",
+      `/panel/api/runs/${runId}`,
+      "/panel/api/audit",
+      "/panel/api/debug/tables",
+      "/panel/api/system",
+    ];
+    for (const path of paths) {
+      const res = await client.request("GET", path, null, { cookie: setup.sessionCookie });
+      bodies.push(await res.text());
+    }
+    for (const table of Object.keys(DEBUG_EXPORT_COLUMNS)) {
+      const res = await client.request(
+        "GET",
+        `/panel/api/debug/snapshot?table=${encodeURIComponent(table)}&limit=1000`,
+        null,
+        { cookie: setup.sessionCookie },
+      );
+      bodies.push(await res.text());
+    }
+    const panelAndDebug = bodies.join("\n");
+    expect(panelAndDebug).not.toContain(secretToken);
+    expect(panelAndDebug).not.toContain(capability);
+    // The token also never lands in stored launch intent / lease plaintext.
+    const storedRows = JSON.stringify({
+      executions: ctx.sql.all("SELECT * FROM executions"),
+      leases: ctx.sql.all("SELECT * FROM token_leases"),
+      pending: ctx.sql.all("SELECT * FROM pending_rpcs"),
+      meta: ctx.sql.all("SELECT * FROM meta"),
+    });
+    expect(storedRows).not.toContain(secretToken);
+    expect(storedRows).not.toContain(capability);
+    const logs = JSON.stringify(ctx.fakes.logs);
+    expect(logs).not.toContain(secretToken);
+    expect(logs).not.toContain(capability);
+    const auditRows = JSON.stringify(ctx.sql.all("SELECT * FROM audit_log"));
+    expect(auditRows).not.toContain(secretToken);
+    expect(auditRows).not.toContain(capability);
+  });
 });

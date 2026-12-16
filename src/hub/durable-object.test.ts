@@ -275,6 +275,44 @@ describe("HubDO migrate gate (R7)", () => {
   });
 });
 
+describe("HubDO github credential routes (issue #26)", () => {
+  it("routes both credential paths through the secrets gate and the endpoint auth", async () => {
+    const control = makeControl();
+    const hub = new HubDO(
+      makeFakeState(control) as never,
+      {
+        PEPPER: "test-pepper",
+        COMPLETION_SECRET: "test-completion-secret",
+      } as never,
+    );
+    for (const path of [
+      "/agent-executions/unknown-exec/github-credential",
+      "/agent-sessions/unknown-sess/github-credential",
+    ]) {
+      const unauthorized = await hub.fetch(
+        new Request(`https://hub.test${path}`, { method: "POST" }),
+      );
+      expect(unauthorized.status).toBe(401);
+      expect(unauthorized.headers.get("cache-control")).toBe("no-store");
+      await unauthorized.text();
+      const methodNotAllowed = await hub.fetch(
+        new Request(`https://hub.test${path}`, { method: "GET" }),
+      );
+      expect(methodNotAllowed.status).toBe(405);
+      expect(methodNotAllowed.headers.get("cache-control")).toBe("no-store");
+      await methodNotAllowed.text();
+    }
+
+    // Same secrets gate as the /mcp routes: unconfigured secrets -> 503.
+    const unconfigured = new HubDO(makeFakeState(makeControl()) as never, {} as never);
+    const gated = await unconfigured.fetch(
+      new Request("https://hub.test/agent-sessions/s/github-credential", { method: "POST" }),
+    );
+    expect(gated.status).toBe(503);
+    await expect(gated.json()).resolves.toEqual({ error: "hub_secrets_unconfigured" });
+  });
+});
+
 describe("HubDO alarm write dedupe", () => {
   it("writes once for 100 frames when the trigger time does not change", async () => {
     const clock = mockNow();

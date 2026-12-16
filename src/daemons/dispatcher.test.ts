@@ -10,6 +10,7 @@ import { putPromptPartial } from "../config/partials-store";
 import { hashPromptPartialContent } from "../config/partials";
 import { base64urlEncode, sha256Bytes } from "../security/crypto";
 import { deriveCompletionToken } from "../executions/completion";
+import { deriveGitHubCredentialToken } from "../executions/github-credential";
 import { handleMcp } from "../executions/mcp";
 import { formatHubComment } from "../hub/comment-format";
 
@@ -1854,6 +1855,190 @@ describe("dispatcher", () => {
         version: 1,
       },
     ]);
+  });
+
+  it("issue #26: github step env carries credential URL/capability + git config and redacts them from storage", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const message = messageOf(frames(ctx, daemonId)[0] as Record<string, unknown>);
+    const env = message["env"] as Record<string, string>;
+    const capability = await deriveGitHubCredentialToken(ctx.secrets.completionSecret, {
+      kind: "execution",
+      id: "exec-1",
+    });
+    expect(env["GH_TOKEN"]).toBe("test-installation-token");
+    expect(env["GITHUB_TOKEN"]).toBe("test-installation-token");
+    expect(env["FORGE_RELAY_GITHUB_CREDENTIAL_URL"]).toBe(
+      "https://hub.test/agent-executions/exec-1/github-credential",
+    );
+    expect(env["FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN"]).toBe(capability);
+    expect(env["GIT_CONFIG_GLOBAL"]).toBe("/dev/null");
+    expect(env["GIT_CONFIG_NOSYSTEM"]).toBe("1");
+    expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
+    expect(env["GIT_CONFIG_COUNT"]).toBe("8");
+    expect(env["GIT_CONFIG_KEY_0"]).toBe("user.name");
+    expect(env["GIT_CONFIG_VALUE_0"]).toBe("forge-relay-test[bot]");
+    expect(env["GIT_CONFIG_KEY_1"]).toBe("user.email");
+    expect(env["GIT_CONFIG_VALUE_1"]).toBe("987654+forge-relay-test[bot]@users.noreply.github.com");
+    expect(env["GIT_CONFIG_KEY_2"]).toBe("url.https://github.com/.insteadOf");
+    expect(env["GIT_CONFIG_VALUE_2"]).toBe("git@github.com:");
+    expect(env["GIT_CONFIG_KEY_3"]).toBe("url.https://github.com/.insteadOf");
+    expect(env["GIT_CONFIG_VALUE_3"]).toBe("ssh://git@github.com/");
+    expect(env["GIT_CONFIG_KEY_4"]).toBe("http.https://github.com/.extraheader");
+    expect(env["GIT_CONFIG_VALUE_4"]).toBe("");
+    expect(env["GIT_CONFIG_KEY_5"]).toBe("credential.helper");
+    expect(env["GIT_CONFIG_VALUE_5"]).toBe("");
+    expect(env["GIT_CONFIG_KEY_6"]).toBe("credential.https://github.com.helper");
+    expect(env["GIT_CONFIG_VALUE_6"]).toContain("$FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN");
+    expect(env["GIT_CONFIG_VALUE_6"]).not.toContain(capability);
+    expect(env["GIT_CONFIG_KEY_7"]).toBe("alias.forge-gh");
+    expect(env["GIT_CONFIG_VALUE_7"]).toContain("git credential fill");
+    expect(env["GIT_CONFIG_VALUE_7"]).not.toContain(capability);
+
+    const pending = ctx.sql.one<{ payload: string }>(
+      "SELECT payload FROM pending_rpcs WHERE execution_id = 'exec-1' AND kind = 'create_agent'",
+    );
+    expect(pending?.payload).not.toContain(capability);
+    expect(pending?.payload).not.toContain("test-installation-token");
+    expect(pending?.payload).toContain("FORGE_RELAY_GITHUB_CREDENTIAL_URL");
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.launch_intent).not.toContain(capability);
+    const intent = JSON.parse(exec.launch_intent) as Record<string, unknown>;
+    expect(intent["github"]).toEqual({
+      permissions: { contents: "write", issues: "write" },
+    });
+    expect(intent["refreshableCredentials"]).toBe(true);
+    expect(JSON.stringify(ctx.fakes.logs)).not.toContain(capability);
+  });
+
+  it("issue #26: Hub env values win over a hostile intent.env carrying reserved keys", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const row = ctx.sql.one<{ launch_intent: string }>(
+      "SELECT launch_intent FROM executions WHERE id = 'exec-1'",
+    );
+    const intent = JSON.parse(row?.launch_intent ?? "{}") as Record<string, unknown>;
+    intent["env"] = {
+      GH_TOKEN: "evil-token",
+      GITHUB_TOKEN: "evil-token",
+      FORGE_RELAY_GITHUB_CREDENTIAL_URL: "https://evil.example/credential",
+      FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN: "evil-capability",
+      FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN_EXTRA: "kept",
+      GIT_CONFIG_COUNT: "0",
+      GIT_CONFIG_KEY_0: "evil.key",
+      GIT_CONFIG_VALUE_0: "evil-value",
+      GIT_TERMINAL_PROMPT: "1",
+    };
+    ctx.sql.run(
+      "UPDATE executions SET launch_intent = ? WHERE id = 'exec-1'",
+      JSON.stringify(intent),
+    );
+    expect(await sendCreateAgentRequest(ctx, "exec-1")).not.toBeNull();
+
+    const sent = framesOfType(ctx, daemonId, "create_agent_request").at(-1) as Record<
+      string,
+      unknown
+    >;
+    const env = sent["env"] as Record<string, string>;
+    const capability = await deriveGitHubCredentialToken(ctx.secrets.completionSecret, {
+      kind: "execution",
+      id: "exec-1",
+    });
+    expect(env["GH_TOKEN"]).toBe("test-installation-token");
+    expect(env["GITHUB_TOKEN"]).toBe("test-installation-token");
+    expect(env["FORGE_RELAY_GITHUB_CREDENTIAL_URL"]).toBe(
+      "https://hub.test/agent-executions/exec-1/github-credential",
+    );
+    expect(env["FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN"]).toBe(capability);
+    expect(env["GIT_CONFIG_COUNT"]).toBe("8");
+    expect(env["GIT_CONFIG_KEY_0"]).toBe("user.name");
+    expect(env["GIT_CONFIG_VALUE_0"]).toBe("forge-relay-test[bot]");
+    expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
+  });
+
+  it("issue #26: bot identity failure fails the dispatch like a failed mint", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    ctx.fakes.github.getBotIdentity = async () => {
+      throw new Error("app identity unavailable");
+    };
+
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("failed");
+    const exec = executionRow(ctx, "exec-1");
+    expect(exec.status).toBe("failed");
+    expect(exec.error).toBe("github_token_mint_failed");
+    expect(runStatus(ctx, "run-1")).toBe("failed");
+    expect(framesOfType(ctx, daemonId, "create_agent_request")).toEqual([]);
+    expect(ctx.fakes.github.calls.filter((c) => c.method === "mintScopedToken")).toEqual([]);
+    expect(ctx.fakes.logs.some((l) => l.event === "dispatcher.bot_identity_failed")).toBe(true);
+  });
+
+  it("issue #26: github instructions are appended only for github steps and included when steering a continued session", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    await respondCreateOk(ctx, daemonId, generation, "exec-1", "agent-1");
+    const prompt = String(
+      framesOfType(ctx, daemonId, "send_agent_message_request").at(-1)?.["text"] ?? "",
+    );
+    expect(prompt).toContain("git forge-gh");
+    expect(prompt).toContain("already authenticated as the ForgeRelay GitHub App");
+    expect(prompt).toContain("Do not change git credentials");
+    expect(prompt).toContain("report it");
+
+    // A non-github step never gets the github block.
+    const noGithub = makeTestContext();
+    const d2 = installDispatcher(noGithub);
+    const session2 = await openSession(noGithub);
+    await sendServerInfo(noGithub, session2.daemonId, session2.generation);
+    const saved = saveConfig(
+      { sql: noGithub.sql, now: noGithub.now, uuid: noGithub.uuid },
+      {
+        yaml: configYaml(false).replace(
+          "        github: { permissions: { contents: write, issues: write } }\n",
+          "",
+        ),
+        author: "test",
+        baseVersion: null,
+      },
+    );
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) throw new Error("seed non-github config failed");
+    seedRun(
+      noGithub,
+      { projectId: saved.projectId, version: saved.version },
+      {
+        waitingForDaemonId: session2.daemonId,
+      },
+    );
+    expect(await d2.tryDispatch(noGithub, "run-1")).toBe("dispatched");
+    const noGithubMessage = messageOf(
+      frames(noGithub, session2.daemonId)[0] as Record<string, unknown>,
+    );
+    const env = noGithubMessage["env"] as Record<string, string>;
+    expect(env["FORGE_RELAY_GITHUB_CREDENTIAL_URL"]).toBeUndefined();
+    expect(env["GIT_CONFIG_COUNT"]).toBeUndefined();
+    expect(env["GH_TOKEN"]).toBeUndefined();
   });
 
   it("partials: editing a partial does not reset a continuation conversation", async () => {

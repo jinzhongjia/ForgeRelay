@@ -37,6 +37,10 @@ import {
 } from "../daemons/session";
 import { createDispatcher } from "../daemons/dispatcher";
 import { handleMcp, handleSessionMcp } from "../executions/mcp";
+import {
+  handleExecutionGitHubCredential,
+  handleSessionGitHubCredential,
+} from "../executions/github-credential";
 import { handleDeviceRequest } from "../api/device";
 import { handleV1Request } from "../api/v1";
 import { handlePanel } from "../panel/router";
@@ -378,6 +382,26 @@ export class HubDO extends DurableObject<Env> {
       return handleSessionMcp(this.hub, decodeSegment(sessionMcpMatch[1]!), request);
     }
 
+    // On-demand GitHub credentials for agents (issue #26): same secrets
+    // gate as the MCP routes above (the /agent-* prefixes), own HMAC
+    // capability labels. The Worker forwards these untouched to the DO.
+    const execCredentialMatch = /^\/agent-executions\/([^/]+)\/github-credential$/u.exec(path);
+    if (execCredentialMatch !== null) {
+      return handleExecutionGitHubCredential(
+        this.hub,
+        decodeSegment(execCredentialMatch[1]!),
+        request,
+      );
+    }
+    const sessionCredentialMatch = /^\/agent-sessions\/([^/]+)\/github-credential$/u.exec(path);
+    if (sessionCredentialMatch !== null) {
+      return handleSessionGitHubCredential(
+        this.hub,
+        decodeSegment(sessionCredentialMatch[1]!),
+        request,
+      );
+    }
+
     // Panel (owns "/" redirect, "/panel" and "/panel/*"; null otherwise).
     const panelResponse = await handlePanel(request, this.panelDeps());
     if (panelResponse !== null) return panelResponse;
@@ -408,7 +432,10 @@ export class HubDO extends DurableObject<Env> {
         completionSecretSet: completionSecret !== "",
       });
     }
-    return Response.json({ error: "hub_secrets_unconfigured" }, { status: 503 });
+    return Response.json(
+      { error: "hub_secrets_unconfigured" },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
   }
 
   private async handleDaemonSocket(request: Request): Promise<Response> {

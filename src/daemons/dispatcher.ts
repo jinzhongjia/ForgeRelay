@@ -15,6 +15,7 @@ import {
   sendCreateAgentRequest,
 } from "./rpc";
 import { createLease, nextLeaseTimerAt, runLeaseRevocations } from "../executions/leases";
+import { toInstallationPermissions } from "../executions/github-credential";
 import { nextArchiveTimerAt } from "../executions/archive";
 import { deriveCompletionToken, hashCompletionToken } from "../executions/completion";
 import {
@@ -580,7 +581,20 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     // restored on the next turn (workspace.recovery.*).
     autoArchive: step.autoArchive === true,
     ...(continuationKey !== null ? { continuationKey } : {}),
-    ...(step.github !== undefined ? { temporaryCredentials: true } : {}),
+    // Frozen github intent (issue #26): the credential endpoint reads the
+    // permissions from here — never from the request or a newer config.
+    // `refreshableCredentials` marks that the agent can re-mint on demand
+    // via that endpoint, so a finished session may be reused (its initial
+    // GH_TOKEN expiring is expected) instead of being reset. The intent
+    // is stored for steered/continued executions too, so the endpoint can
+    // find it for the newest live execution of a session.
+    ...(step.github !== undefined
+      ? {
+          temporaryCredentials: true,
+          refreshableCredentials: true,
+          github: { permissions: { ...step.github.permissions } },
+        }
+      : {}),
     idleTimeoutMs: step.idleTimeoutMs,
     startupTimeoutMs: step.startupTimeoutMs ?? DEFAULT_STEP_STARTUP_TIMEOUT_MS,
     maxRuntimeMs: step.maxRuntimeMs,
@@ -796,9 +810,21 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
   // enter an agent environment (design I10). A continuation that reuses an
   // active agent keeps the token/lease of the execution that created it.
   if (sessionClaim.needsCreate && step.github !== undefined) {
-    const permissions: Record<string, "read" | "write"> = {};
-    for (const [name, level] of Object.entries(step.github.permissions)) {
-      permissions[name] = level === "read" ? "read" : "write";
+    // Shared mapping with the on-demand credential endpoint (admin/write ->
+    // write, read -> read).
+    const permissions = toInstallationPermissions(step.github.permissions);
+    // Issue #26: the agent git identity needs the App bot identity; if it
+    // cannot be fetched, fail exactly like a failed token mint below.
+    try {
+      await ctx.github.getBotIdentity(run.installation_id);
+    } catch {
+      ctx.log("warn", "dispatcher.bot_identity_failed", {
+        runId: run.id,
+        executionId,
+        outcome: "bot_identity_failed",
+      });
+      await failExecution(ctx, executionId, "github_token_mint_failed");
+      return "failed";
     }
     let minted: { token: string; expiresAt: number };
     try {

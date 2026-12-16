@@ -185,6 +185,10 @@ const RESERVED_ENVIRONMENT_KEYS = new Set([
   "GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_NOSYSTEM",
   "GIT_TERMINAL_PROMPT",
+  // Issue #26: Hub-owned on-demand credential coordinates; the Hub
+  // values also win over authored env at launch.
+  "FORGE_RELAY_GITHUB_CREDENTIAL_URL",
+  "FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN",
 ]);
 const INDEXED_GIT_CONFIG_KEY = /^GIT_CONFIG_(?:KEY|VALUE)_[0-9]+$/u;
 
@@ -853,6 +857,19 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       // GitHub permission vocabulary + reserved env keys (upstream
       // validateGitHubPermissions / validateStepEnvironmentContract).
       const permissions = step.github?.permissions;
+      if (permissions !== undefined && Object.keys(permissions).length === 0) {
+        // Explicit `permissions: {}` must not compile: GitHub may treat an
+        // empty permissions object on a token request as "all permissions
+        // of the installation". Omit the field to get the default instead.
+        errors.push({
+          path: [...stepPath, "github", "permissions"],
+          message: `trigger ${trigger.name} step ${step.id} github.permissions must not be empty; omit permissions to use the default (${Object.entries(
+            DEFAULT_GITHUB_PERMISSIONS,
+          )
+            .map(([name, level]) => `${name}: ${level}`)
+            .join(", ")})`,
+        });
+      }
       if (permissions !== undefined) {
         for (const [name, level] of Object.entries(permissions)) {
           try {

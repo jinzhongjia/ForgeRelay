@@ -5,6 +5,9 @@
 
 import { base64urlDecode, base64urlEncode, decryptToken, encryptToken } from "../security/crypto";
 import type { Sql } from "../db/sql";
+import type { GitHubAppBotIdentity } from "./types";
+
+export type { GitHubAppBotIdentity } from "./types";
 import {
   UpstreamFailure,
   classifyFailure,
@@ -525,6 +528,15 @@ export class InstallationTokens {
     repos: readonly string[],
     permissions: Record<string, "read" | "write" | "admin">,
   ): Promise<{ token: string; expiresAt: number }> {
+    // Fail closed: GitHub may treat an omitted/empty permissions object as
+    // "all permissions of the installation", and an empty repository list
+    // would widen the token beyond the trigger repository.
+    if (repos.length === 0) {
+      throw new Error("mintScoped requires at least one repository");
+    }
+    if (Object.keys(permissions).length === 0) {
+      throw new Error("mintScoped requires at least one permission");
+    }
     const repositories = repos.map((repo) => repositoryNameOnly(repo));
     return this.requestToken(installationId, {
       repositories,
@@ -651,3 +663,86 @@ export class InstallationTokens {
 export function createInstallationTokens(options: InstallationTokensOptions): InstallationTokens {
   return new InstallationTokens(options);
 }
+
+// ---------------------------------------------------------------------------
+// App bot identity: GET /app (slug) + GET /users/<slug>[bot] (user id)
+// ---------------------------------------------------------------------------
+
+export interface FetchAppBotIdentityOptions {
+  appId: string | number;
+  privateKeyPem?: string;
+  privateKey?: string;
+  fetch?: FetchLike;
+  fetchFn?: FetchLike;
+  now?: NowOption;
+  apiBase?: string;
+  /** Installation access token used ONLY for GET /users/<slug>[bot]. */
+  installationToken: string;
+}
+
+function botIdFrom(value: unknown): number | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  if (typeof value === "string" && /^[1-9][0-9]*$/u.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Fetch the App's bot identity: the slug from GET /app with the App JWT,
+ * then the numeric user id from GET /users/<slug>[bot] (URL-encoded) with
+ * an installation access token. GitHub accepts an App JWT only on App
+ * endpoints — GET /users/... with the JWT returns 401 in production.
+ * Throws GitHubApiError / UpstreamFailure exactly like a token mint, so
+ * callers can fail the same way.
+ */
+export async function fetchAppBotIdentity(
+  options: FetchAppBotIdentityOptions,
+): Promise<GitHubAppBotIdentity> {
+  const fetchFn: FetchLike =
+    options.fetch ?? options.fetchFn ?? ((input, init) => fetch(input as string, init));
+  const apiBase = (options.apiBase ?? "https://api.github.com").replace(/\/+$/, "");
+  if (options.installationToken === "") {
+    throw new GitHubApiError(401, "GitHub installation token is required for bot user lookup", {
+      kind: "authentication",
+    });
+  }
+  const jwt = await createAppJwtInternal(
+    options.appId,
+    options.privateKeyPem ?? options.privateKey ?? "",
+    resolveNow(options.now),
+  );
+  const appResult = await githubFetchJson({
+    fetchFn,
+    url: `${apiBase}/app`,
+    method: "GET",
+    token: jwt,
+    now: options.now,
+  });
+  const appData = (appResult.data ?? {}) as { slug?: unknown };
+  if (typeof appData.slug !== "string" || appData.slug.trim() === "") {
+    throw new GitHubApiError(appResult.status, "GitHub App response missing slug", {
+      kind: "upstreamUnavailable",
+    });
+  }
+  const slug = appData.slug;
+  const userResult = await githubFetchJson({
+    fetchFn,
+    url: `${apiBase}/users/${encodeURIComponent(`${slug}[bot]`)}`,
+    method: "GET",
+    token: options.installationToken,
+    now: options.now,
+  });
+  const userData = (userResult.data ?? {}) as { id?: unknown };
+  const userId = botIdFrom(userData.id);
+  if (userId === null) {
+    throw new GitHubApiError(userResult.status, "GitHub bot user response missing id", {
+      kind: "upstreamUnavailable",
+    });
+  }
+  return { slug, userId };
+}
+
+/** Alias. */
+export const fetchGitHubAppBotIdentity = fetchAppBotIdentity;

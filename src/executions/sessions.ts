@@ -166,7 +166,14 @@ export function sessionHasActiveExecutions(ctx: HubContext, sessionId: string): 
   return sessionActiveExecutionIds(ctx, sessionId).length > 0;
 }
 
-/** Upstream isFinishedCredentialedSession: a finished session whose agent env carried a short-lived token. */
+/**
+ * Upstream isFinishedCredentialedSession: a finished session whose agent
+ * env carried a short-lived token. Executions launched with
+ * `refreshableCredentials: true` (issue #26: the agent re-mints via the
+ * Hub credential endpoint on demand, so the dead initial GH_TOKEN in its
+ * environment is expected and harmless) do NOT force a reset; old
+ * sessions without the mark still reset.
+ */
 export function sessionHasTemporaryCredentials(ctx: HubContext, sessionId: string): boolean {
   const executions = listSessionExecutions(ctx, sessionId);
   if (executions.length === 0) return false;
@@ -181,7 +188,8 @@ export function sessionHasTemporaryCredentials(ctx: HubContext, sessionId: strin
     try {
       const parsed: unknown = JSON.parse(row.launchIntent);
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
-      return (parsed as Record<string, unknown>)["temporaryCredentials"] === true;
+      const record = parsed as Record<string, unknown>;
+      return record["temporaryCredentials"] === true && record["refreshableCredentials"] !== true;
     } catch {
       return false;
     }

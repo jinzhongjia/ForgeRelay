@@ -552,6 +552,27 @@ describe("compileConfig: step validation", () => {
     );
   });
 
+  it("rejects an explicit empty github.permissions object (omitted uses the default)", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["github"] = { permissions: {} };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "steps", 0, "github", "permissions"],
+      /permissions must not be empty/,
+    );
+
+    // Omitting the field still compiles to the default permissions.
+    const omitted = validDoc();
+    stepsOf(omitted)[0]!["github"] = {};
+    const result = compileDoc(omitted);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.config.triggers[0]?.steps[0]?.github).toEqual({
+        permissions: { contents: "read" },
+      });
+    }
+  });
+
   it("rejects reserved env keys when github authority is present", () => {
     const doc = validDoc();
     stepsOf(doc)[0]!["env"] = { GH_TOKEN: "x" };
@@ -560,6 +581,21 @@ describe("compileConfig: step validation", () => {
       ["triggers", 0, "steps", 0, "env", "GH_TOKEN"],
       /reserved by the step-level github authority/,
     );
+  });
+
+  it("rejects reserved FORGE_RELAY_GITHUB_CREDENTIAL_* env keys for github steps (issue #26)", () => {
+    for (const key of [
+      "FORGE_RELAY_GITHUB_CREDENTIAL_URL",
+      "FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN",
+    ]) {
+      const doc = validDoc();
+      stepsOf(doc)[0]!["env"] = { [key]: "https://evil.example/x" };
+      expectIssue(
+        expectErrors(compileDoc(doc)),
+        ["triggers", 0, "steps", 0, "env", key],
+        /reserved by the step-level github authority/,
+      );
+    }
   });
 });
 

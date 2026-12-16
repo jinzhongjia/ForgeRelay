@@ -50,6 +50,8 @@ src/
     completion.ts           completion token derive/verify                                   (T5)
     mcp.ts                  /agent-executions/{id}/mcp JSON-RPC (reply, finish_execution)   (T5)
     leases.ts               token leases + revocation retry                                  (T5)
+    github-credential.ts    on-demand agent GitHub credential endpoints (issue #26)         (T5+)
+    github-env.ts           pure agent git/gh env builder for `github` steps (issue #26)    (T5+)
   panel/
     auth.ts                 Cloudflare Access JWT verify + Origin CSRF check                 (T6)
     html.ts                 escaping + layout helpers                                         (T6)

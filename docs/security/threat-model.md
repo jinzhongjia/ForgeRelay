@@ -58,6 +58,7 @@ installation token under a lease, while `webhook.received` runs never mint one.
 | `SETUP_TOKEN`, `PEPPER`, webhook secret, completion secret, GitHub App private key | Root secrets | Cloudflare secrets only, never in DO SQLite, config, logs, or responses |
 | Daemon credentials, enrollment tokens | Device identity | Only HMAC-SHA256(pepper, credential) verifiers stored; enrollment tokens 10-min, single-use, verifier-only |
 | GitHub installation tokens | Repo write access as the App | Scoped to trigger repo × declared permissions, ≤1 h, AES-GCM encrypted in leases, revoked at terminal |
+| Agent GitHub credential capability | Lets an agent fetch a fresh scoped installation token | HMAC-SHA256(completionSecret, `github-credential:<scope>:<id>`) derived, never stored; Bearer only, no-store, live execution/run only, id/outcome-only logs |
 | Completion tokens | “This agent finished this execution” | `HMAC(completionSecret, executionId)`, only hash stored |
 | Dispatch integrity (receipts, runs, routing decisions, wakeups, pending RPCs, config revisions) | Exactly-once, stable, auditable automation | DO SQLite transactions + unique keys; decisions/config version pinned per run |
 | Audit log | Attribution of admin/auth/dispatch actions | Append-only in DO; no secrets ever written |
@@ -87,9 +88,13 @@ installation token under a lease, while `webhook.received` runs never mint one.
   assumed leakable: verifiers/hashes/ciphertext only, export allowlist
   default-deny (S21, S23).
 - **TB8 HubDO → agent environment on a daemon.** Prompt text (attacker-
-  influenced issue/comment bodies), scoped GitHub token, completion-token
-  MCP config. The agent is prompt-injectable; containment is token scope,
-  mode, and the completion binding (S12, S13), not prompt hygiene.
+  influenced issue/comment bodies), scoped GitHub token/credential
+  capability, git/gh config, completion-token MCP config. The agent is
+  prompt-injectable; containment is token scope, mode, and the completion
+  binding (S12, S13), not prompt hygiene. The env/git config steers
+  well-behaved git/gh away from device-owner personal credentials; it is
+  NOT isolation (the agent runs as that OS user and can clear the
+  variables or edit the config).
 - **TB9 Operator ↔ Cloudflare secrets.** `SETUP_TOKEN`/`PEPPER`/webhook
   and completion secrets, GitHub App key. Compromise here is out of scope
   (§5); presence/absence of `SETUP_TOKEN` is itself security-relevant (S14).
@@ -192,7 +197,7 @@ a fully compromised owner device *outside* its daemon protocol role
 | S10 | **Prompt only after watch.** The agent prompt is sent only after the per-generation watch sequence (fetch_agents → timeline subscription → fetch_agent snapshot) has been answered; a lost prompt RPC is resent only after re-watching on the new generation. | L2 `PromptOnlyAfterWatch`; L5 |
 | S11 | **Terminal stability.** Once an execution/run is terminal (`succeeded`/`failed`/`timed_out`/`rejected`), no late, stale, or duplicate message (agent update, RPC response, MCP finish, event replay) changes its status. | L2 `TerminalExecutionStable`, `TerminalRunStable`; L5 |
 | S12 | **Completion-token binding.** `finish_execution` succeeds only with the token derived from `completionSecret` for that `executionId` (hash compared); a token for execution A cannot finish B, and a leaked database hash cannot be replayed as a token. | L3 primary (binding/secrecy); L2 `CompletionTokenBinding`; L4/L5 |
-| S13 | **Least-privilege GitHub tokens under lease.** The installation token minted per execution is scoped to the trigger repository and the trigger's declared permissions (compile-checked against installation permissions), lives ≤1 h, is lease-persisted (encrypted) before it can enter an agent environment, and is revoked on terminal state — deletion on revoke success or expiry, with capped backoff between. | L2 `LeaseBeforeAgent`, `LeaseBounded`; L4 (scope/compile); L5 |
+| S13 | **Least-privilege GitHub tokens under lease (on-demand for agents, issue #26).** The installation token minted per execution is scoped to the trigger repository and the trigger's declared permissions (compile-checked against installation permissions), lives ≤1 h, is lease-persisted (encrypted) before it can enter an agent environment, and is revoked on terminal state — deletion on revoke success or expiry, with capped backoff between. Agents fetch fresh tokens from `POST /agent-{executions,sessions}/{id}/github-credential` with an HMAC capability under its own label (never stored; distinct from MCP completion tokens), no-store, rate-limited, single-flight, only for a live execution/run and revoked if the execution finishes during the mint; responses ignore the request body so repo/installation/permissions come only from server state. `contents: read` steps cannot push via personal credentials, `.github/workflows` changes need `workflows: write`, and fork branches are outside the App installation scope. The git config is not isolation: an agent running as the owner's OS user can clear the env/config. | L2 `LeaseBeforeAgent`, `LeaseBounded`; L4 (scope/compile/authorization/data exposure); L5 |
 | S14 | **Setup is single-shot; break-glass is the only reopening.** `setup/start|finish` work only while no account exists (404 forever after, even with the correct token) and only with a configured `SETUP_TOKEN`. Break-glass `POST /auth/reset` requires a freshly configured token, atomically deletes account/sessions/keys/codes/challenges, and is audited; with no token configured it does not exist. | L2 `SetupAtMostOnce`; L4 (endpoint table); L5 |
 | S15 | **Password + MFA in the same challenge; no fixation.** No session is created without a correct password *and* a fresh TOTP or unused recovery code within the same live MFA challenge (5-min TTL, ≤5 attempts, superseded by any newer password login, consumed on success). MFA-challenge-only principals authorize nothing else. Every login mints a brand-new session id. | L2 `NoSessionWithoutPasswordAndMfa`, `DistinctChallengePerActiveSession`; L3 (fixation); L4 (principal table) |
 | S16 | **TOTP replay protection.** RFC 6238 codes are accepted only in the ±1-step window and only with counter strictly greater than `totp_last_counter`; every counter is accepted at most once across login/step-up operations (MFA, password change, recovery regeneration, TOTP reset, API-key creation). | L2 `TotpCounterAcceptedAtMostOnce`; L5 |

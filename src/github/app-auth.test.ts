@@ -1,5 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { createAppJwt, GitHubApiError, InstallationTokens, githubFetchJson } from "./app-auth";
+import {
+  createAppJwt,
+  fetchAppBotIdentity,
+  GitHubApiError,
+  InstallationTokens,
+  githubFetchJson,
+} from "./app-auth";
 import { UpstreamFailure, retryAdvice } from "../failures";
 import type { FetchLike } from "./app-auth";
 import { base64urlDecode, decryptToken } from "../security/crypto";
@@ -110,6 +116,116 @@ describe("createAppJwt", () => {
   });
 });
 
+describe("fetchAppBotIdentity (issue #26)", () => {
+  /** A JWT is three base64url parts separated by dots (App JWT shape). */
+  function looksLikeJwt(authorization: string | null | undefined): boolean {
+    if (
+      authorization === null ||
+      authorization === undefined ||
+      !authorization.startsWith("Bearer ")
+    ) {
+      return false;
+    }
+    return authorization.slice("Bearer ".length).split(".").length === 3;
+  }
+
+  function botGithubFetch(
+    handler: (request: RecordedRequest) => Response | undefined,
+    recorded: RecordedRequest[],
+  ): FetchLike {
+    return makeFakeFetch((request) => {
+      const path = new URL(request.url).pathname;
+      const auth = request.headers.get("authorization");
+      if (path === "/users/forge-relay%5Bbot%5D" && looksLikeJwt(auth)) {
+        // Real GitHub: an App JWT is accepted only on App endpoints.
+        return Response.json({ message: "Bad credentials" }, { status: 401 });
+      }
+      return handler(request) ?? Response.json({ message: "not found" }, { status: 404 });
+    }, recorded);
+  }
+
+  it("uses the App JWT only on GET /app and an installation token for GET /users/<slug>[bot]", async () => {
+    const recorded: RecordedRequest[] = [];
+    const fetchFn = botGithubFetch((request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/app") {
+        return Response.json({ id: 1, slug: "forge-relay" });
+      }
+      if (path === "/users/forge-relay%5Bbot%5D") {
+        return Response.json({ id: 4815162342, login: "forge-relay[bot]" });
+      }
+      return undefined;
+    }, recorded);
+
+    const identity = await fetchAppBotIdentity({
+      appId: "12345",
+      privateKeyPem: keyPair.pem,
+      fetch: fetchFn,
+      now: () => NOW,
+      installationToken: "ghs_installation_token_1",
+    });
+    expect(identity).toEqual({ slug: "forge-relay", userId: 4815162342 });
+    expect(recorded).toHaveLength(2);
+    expect(new URL(recorded[0]?.url ?? "").pathname).toBe("/app");
+    expect(new URL(recorded[1]?.url ?? "").pathname).toBe("/users/forge-relay%5Bbot%5D");
+    for (const request of recorded) {
+      expect(request.method).toBe("GET");
+    }
+    const appAuth = recorded[0]?.headers.get("authorization") ?? "";
+    expect(looksLikeJwt(appAuth)).toBe(true);
+    const userAuth = recorded[1]?.headers.get("authorization");
+    expect(userAuth).toBe("Bearer ghs_installation_token_1");
+    expect(looksLikeJwt(userAuth ?? undefined)).toBe(false);
+  });
+
+  it("fails when the user lookup is attempted with an App JWT (fake GitHub answers 401)", async () => {
+    const recorded: RecordedRequest[] = [];
+    const fetchFn = botGithubFetch((request) => {
+      if (new URL(request.url).pathname === "/app") {
+        return Response.json({ slug: "forge-relay" });
+      }
+      return Response.json({ id: 1 });
+    }, recorded);
+    await expect(
+      fetchAppBotIdentity({
+        appId: "12345",
+        privateKeyPem: keyPair.pem,
+        fetch: fetchFn,
+        now: () => NOW,
+        installationToken: "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NSJ9.c2ln",
+      }),
+    ).rejects.toMatchObject({ name: "GitHubApiError", status: 401 });
+  });
+
+  it("throws like a failed mint when /app has no slug or the bot user has no id", async () => {
+    const recorded: RecordedRequest[] = [];
+    const noSlug = makeFakeFetch(() => Response.json({ id: 1 }), recorded);
+    await expect(
+      fetchAppBotIdentity({
+        appId: "12345",
+        privateKeyPem: keyPair.pem,
+        fetch: noSlug,
+        installationToken: "ghs_installation_token_1",
+      }),
+    ).rejects.toMatchObject({ name: "GitHubApiError", status: 200, kind: "upstreamUnavailable" });
+
+    const noId = botGithubFetch((request) => {
+      if (new URL(request.url).pathname === "/app") {
+        return Response.json({ slug: "forge-relay" });
+      }
+      return Response.json({ login: "forge-relay[bot]" });
+    }, []);
+    await expect(
+      fetchAppBotIdentity({
+        appId: "12345",
+        privateKeyPem: keyPair.pem,
+        fetch: noId,
+        installationToken: "ghs_installation_token_1",
+      }),
+    ).rejects.toBeInstanceOf(GitHubApiError);
+  });
+});
+
 describe("InstallationTokens", () => {
   it("caches tokens in memory and refreshes inside the 60s window", async () => {
     let nowMs = NOW;
@@ -208,6 +324,27 @@ describe("InstallationTokens", () => {
       repositories: ["app", "docs"],
       permissions: { contents: "write", pull_requests: "write", issues: "read" },
     });
+  });
+
+  it("mintScoped fails closed when repositories or permissions are empty (no fetch)", async () => {
+    let fetchCalls = 0;
+    const fetchFn = makeFakeFetch(() => {
+      fetchCalls += 1;
+      return tokenResponse("ghs_should_not_mint", NOW);
+    }, []);
+    const tokens = new InstallationTokens({
+      appId: "12345",
+      privateKeyPem: keyPair.pem,
+      fetch: fetchFn,
+      now: () => NOW,
+    });
+    await expect(tokens.mintScoped(142, [], { contents: "read" })).rejects.toThrow(
+      /at least one repository/,
+    );
+    await expect(tokens.mintScoped(142, ["acme/app"], {})).rejects.toThrow(
+      /at least one permission/,
+    );
+    expect(fetchCalls).toBe(0);
   });
 
   it("revoke uses DELETE /installation/token with the token itself as auth", async () => {

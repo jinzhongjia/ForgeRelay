@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { createGitHubClient, GitHubApiError } from "./client";
+import { nodeSql } from "../../test/sql-node";
+import { migrate } from "../db/schema";
 import type { FetchLike } from "./app-auth";
 
 const NOW = Date.parse("2026-07-28T12:00:00.000Z");
@@ -467,6 +469,167 @@ describe("delivery reconciliation", () => {
 
     expect(failed.map((d) => d.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(requestsTo(recorded, "/app/hook/deliveries")).toHaveLength(10);
+  });
+
+  /** The client's user lookup must send an installation token, never the App JWT. */
+  function rejectsJwt(authorization: string | null): boolean {
+    if (authorization === null || !authorization.startsWith("Bearer ")) return false;
+    return authorization.slice("Bearer ".length).split(".").length === 3;
+  }
+
+  it("getBotIdentity uses /app with JWT, /users with the installation token, and caches in memory", async () => {
+    let appCalls = 0;
+    let userCalls = 0;
+    const { fetchFn, recorded } = makeFetch((request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/users/my-app%5Bbot%5D" && rejectsJwt(request.headers.get("authorization"))) {
+        return Response.json({ message: "Bad credentials" }, { status: 401 });
+      }
+      if (path === "/app") {
+        appCalls += 1;
+        return Response.json({ slug: "my-app" });
+      }
+      if (path === "/users/my-app%5Bbot%5D") {
+        userCalls += 1;
+        return Response.json({ id: 314159 });
+      }
+      return Response.json({ message: "not found" }, { status: 404 });
+    });
+    const client = makeClient(fetchFn);
+    await expect(client.getBotIdentity(142)).resolves.toEqual({
+      slug: "my-app",
+      userId: 314159,
+    });
+    await expect(client.getBotIdentity(142)).resolves.toEqual({
+      slug: "my-app",
+      userId: 314159,
+    });
+    expect(appCalls).toBe(1);
+    expect(userCalls).toBe(1);
+    const appCall = recorded.find((r) => new URL(r.url).pathname === "/app");
+    const userCall = recorded.find((r) => new URL(r.url).pathname === "/users/my-app%5Bbot%5D");
+    expect(rejectsJwt(appCall?.headers.get("authorization") ?? null)).toBe(true);
+    expect(userCall?.headers.get("authorization")).toBe("Bearer inst-token");
+    expect(rejectsJwt(userCall?.headers.get("authorization") ?? null)).toBe(false);
+  });
+
+  it("getBotIdentity caches in meta bound to the appId so a fresh same-app client reuses it", async () => {
+    const sql = nodeSql();
+    migrate(sql);
+    let calls = 0;
+    const firstFetch = makeFetch((request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/users/meta-app%5Bbot%5D" && rejectsJwt(request.headers.get("authorization"))) {
+        return Response.json({ message: "Bad credentials" }, { status: 401 });
+      }
+      calls += 1;
+      if (path === "/app") return Response.json({ slug: "meta-app" });
+      if (path === "/users/meta-app%5Bbot%5D") return Response.json({ id: 2718 });
+      return Response.json({ message: "not found" }, { status: 404 });
+    }).fetchFn;
+    const options = {
+      appId: "12345",
+      privateKeyPem: pem,
+      now: () => NOW,
+      sql,
+      pepper: "test-pepper",
+    };
+    const first = createGitHubClient({ ...options, fetch: firstFetch });
+    await expect(first.getBotIdentity(142)).resolves.toEqual({
+      slug: "meta-app",
+      userId: 2718,
+    });
+    expect(calls).toBe(2);
+    const metaRow = sql.one<{ value: string }>(
+      "SELECT value FROM meta WHERE key = 'github_app_bot_identity'",
+    );
+    expect(JSON.parse(metaRow?.value ?? "{}")).toEqual({
+      appId: "12345",
+      slug: "meta-app",
+      userId: 2718,
+    });
+
+    const neverFetch: FetchLike = async () => {
+      throw new Error("must not fetch when meta cache is populated");
+    };
+    const second = createGitHubClient({ ...options, fetch: neverFetch });
+    await expect(second.getBotIdentity(142)).resolves.toEqual({
+      slug: "meta-app",
+      userId: 2718,
+    });
+  });
+
+  it("ignores a cached bot identity from a different appId and refetches", async () => {
+    const sql = nodeSql();
+    migrate(sql);
+    const makeBotFetch = (slug: string, userId: number, onCall: () => void): FetchLike =>
+      makeFetch((request) => {
+        const path = new URL(request.url).pathname;
+        if (
+          path === `/users/${encodeURIComponent(`${slug}[bot]`)}` &&
+          rejectsJwt(request.headers.get("authorization"))
+        ) {
+          return Response.json({ message: "Bad credentials" }, { status: 401 });
+        }
+        onCall();
+        if (path === "/app") return Response.json({ slug });
+        if (path === `/users/${encodeURIComponent(`${slug}[bot]`)}`) {
+          return Response.json({ id: userId });
+        }
+        return Response.json({ message: "not found" }, { status: 404 });
+      }).fetchFn;
+    let oldCalls = 0;
+    const oldClient = createGitHubClient({
+      appId: "12345",
+      privateKeyPem: pem,
+      now: () => NOW,
+      sql,
+      pepper: "test-pepper",
+      fetch: makeBotFetch("old-app", 100, () => {
+        oldCalls += 1;
+      }),
+    });
+    await expect(oldClient.getBotIdentity(1)).resolves.toEqual({ slug: "old-app", userId: 100 });
+    expect(oldCalls).toBe(2);
+
+    // Same meta row belongs to appId 12345; app 99999 must not reuse it.
+    let newCalls = 0;
+    const newClient = createGitHubClient({
+      appId: "99999",
+      privateKeyPem: pem,
+      now: () => NOW,
+      sql,
+      pepper: "test-pepper",
+      fetch: makeBotFetch("new-app", 200, () => {
+        newCalls += 1;
+      }),
+    });
+    await expect(newClient.getBotIdentity(1)).resolves.toEqual({
+      slug: "new-app",
+      userId: 200,
+    });
+    expect(newCalls).toBe(2);
+    const metaRow = sql.one<{ value: string }>(
+      "SELECT value FROM meta WHERE key = 'github_app_bot_identity'",
+    );
+    expect(JSON.parse(metaRow?.value ?? "{}")).toMatchObject({
+      appId: "99999",
+      slug: "new-app",
+      userId: 200,
+    });
+  });
+
+  it("getBotIdentity failures propagate like a failed mint", async () => {
+    const { fetchFn } = makeFetch(() =>
+      Response.json({ message: "bad credentials" }, { status: 401 }),
+    );
+    const client = makeClient(fetchFn);
+    const failure = await client.getBotIdentity(1).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    expect((failure as GitHubApiError).status).toBe(401);
   });
 
   it("redeliver posts to the delivery attempts endpoint with the app JWT", async () => {

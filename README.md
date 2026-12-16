@@ -114,6 +114,29 @@ pnpm exec wrangler login
 30 minutes, the deadline is extended by 30 minutes at a time (no overall cap) and the run deadline
 moves with it. A run still waiting for an offline device expires at its run deadline as before.
 
+### GitHub credentials for agents
+
+Steps with a `github` block (for example `github: { permissions: { contents: write, issues: write } }`) give
+their agent a short-lived GitHub App installation token scoped to that step's repository and declared permissions.
+The agent environment also gets `FORGE_RELAY_GITHUB_CREDENTIAL_URL` / `FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN` and
+Hub-owned git config: agents authenticate `git` and `gh` against a Hub endpoint that mints a fresh token on demand,
+so work that outlives GitHub's 1-hour token lifetime keeps working. `git push`/`git fetch` on `github.com` use the
+App identity, and `git forge-gh ...` replaces `gh ...` (the initial `GH_TOKEN`/`GITHUB_TOKEN` expires after an hour).
+
+Behaviour and limits:
+
+- **`contents: read` steps cannot push.** Before this behaviour existed (issue #26), git ignored the token in
+  `GH_TOKEN`/`GITHUB_TOKEN` and silently fell back to the device owner's personal SSH key or credential helper.
+  Agents now get `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, earlier credential helpers cleared, and
+  only the Hub credential helper for GitHub, so a read-only step fails to push instead of using personal credentials.
+- **Declare every permission the agent needs.** Pushing commits that modify `.github/workflows/*` requires
+  `workflows: write` in `github.permissions` (GitHub rejects the push otherwise).
+- **Repository scope.** The installation token is scoped to the configured repository. The App cannot write to
+  branches in forks or other repositories.
+- **Not isolation.** The agent runs as your OS user on the device and can read or clear these environment variables
+  and revert the git config; this stops accidental personal-credential fallback, not a hostile agent. If prompts may
+  be untrusted, keep personal credentials off the device user account.
+
 The panel's System page lists any remaining setup problems. For edge protection, add Cloudflare WAF rate-limit
 rules for `/api/daemons/*` and `/panel/api/auth/*`. Roll back the Worker with `pnpm exec wrangler rollback`.
 Roll back a config by activating an older revision in the panel.

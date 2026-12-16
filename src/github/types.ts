@@ -4,6 +4,16 @@
 export type RepoRef = { owner: string; name: string }; // full name "owner/name"
 
 /**
+ * The GitHub App's own bot identity: `slug` from GET /app and `userId`
+ * from GET /users/<slug>[bot]. Used for the agent git identity
+ * (`<slug>[bot]` / `<userId>+<slug>[bot]@users.noreply.github.com`).
+ */
+export interface GitHubAppBotIdentity {
+  slug: string;
+  userId: number;
+}
+
+/**
  * Reaction target. `comment` is an issue/PR conversation comment
  * (`/issues/comments/{id}/reactions`); `review_comment` is a PR review
  * comment (`/pulls/comments/{id}/reactions`) — GitHub uses different
@@ -51,6 +61,13 @@ export interface GitHubClient {
     permissions: Record<string, "read" | "write">,
   ): Promise<{ token: string; expiresAt: number }>;
   revokeToken(token: string): Promise<void>;
+  /**
+   * The App's bot identity (slug + numeric user id). Uses the App JWT for
+   * GET /app and an installation access token for GET /users/<slug>[bot];
+   * cached in memory (and in `meta`, bound to the App id). Throws like a
+   * failed token mint when it cannot be fetched.
+   */
+  getBotIdentity(installationId: number): Promise<GitHubAppBotIdentity>;
   listInstallations(): Promise<
     Array<{
       id: number;
