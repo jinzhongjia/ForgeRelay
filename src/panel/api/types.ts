@@ -38,6 +38,8 @@ export interface ApiErrorBody {
     code: string;
     message: string;
     details?: unknown;
+    /** Log-correlation id for unexpected retryable/internal failures. */
+    reference?: string;
   };
 }
 
@@ -418,6 +420,60 @@ export interface CreatePairingKeyResponse {
   key: string;
   expiresAt: number;
   command: string;
+}
+
+// --- Inbound webhooks ---------------------------------------------------------
+
+/** Inbound webhook endpoint (never includes the secret hash or secret). */
+export interface WebhookEndpoint {
+  endpointId: string;
+  projectId: string;
+  repo: string | null;
+  triggerName: string;
+  enabled: boolean;
+  /** True while the active config still declares this trigger as webhook.received. */
+  triggerActive: boolean;
+  url: string;
+  lastUsedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WebhookTriggerCandidate {
+  projectId: string;
+  repo: string;
+  triggerName: string;
+  endpointId: string | null;
+}
+
+export interface WebhooksResponse {
+  endpoints: WebhookEndpoint[];
+  triggers: WebhookTriggerCandidate[];
+}
+
+export interface CreateWebhookEndpointRequest {
+  projectId: string;
+  triggerName: string;
+}
+
+/** The secret is returned exactly once, by create and rotate only. */
+export interface WebhookSecretResponse {
+  endpoint: WebhookEndpoint;
+  secret: string;
+}
+
+export interface SetWebhookEnabledRequest {
+  enabled: boolean;
+}
+
+export interface SetWebhookEnabledResponse {
+  ok: true;
+  endpoint: WebhookEndpoint;
+}
+
+export interface DeleteWebhookEndpointResponse {
+  ok: true;
+  endpointId: string;
 }
 
 export interface SetDeviceExecuteRequest {
@@ -864,12 +920,44 @@ export interface RoutingDecisionResponse {
   createdAt: number;
 }
 
+/**
+ * Whitelisted agent selection fields from a step config or launch intent.
+ * Never carries free-form `options` or any execution env values.
+ */
+export interface AgentSelection {
+  provider: string | null;
+  model: string | null;
+  mode: string | null;
+  thinkingOptionId: string | null;
+}
+
+/**
+ * Where a run came from: the GitHub item in `trigger_runs.context` plus
+ * receipt event metadata. All selected fields are already panel-safe.
+ */
+export interface RunTriggerInfo {
+  eventName: string | null;
+  action: string | null;
+  senderLogin: string | null;
+  receivedAt: number | null;
+  itemType: "issue" | "pull_request" | null;
+  itemNumber: number | null;
+  title: string | null;
+  url: string | null;
+  actor: string | null;
+  labels: string[];
+  headSha: string | null;
+  isPullRequest: boolean;
+}
+
 export interface StepRunSummary {
   id: string;
   ordinal: number;
   stepId: string;
   executionId: string;
   status: string;
+  /** Agent/provider/model configured for this step (from the run's config revision). */
+  agent: AgentSelection | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -880,9 +968,12 @@ export interface ExecutionSummary {
   daemonId: string;
   agentId: string | null;
   workspaceId: string | null;
+  /** Agent actually dispatched (whitelisted from launch_intent; null if never sent). */
+  agent: AgentSelection | null;
   startupDeadlineAt: number | null;
   idleDeadlineAt: number | null;
   hardDeadlineAt: number;
+  lastActivityAt: number | null;
   summary: string | null;
   error: string | null;
   createdAt: number;
@@ -891,6 +982,7 @@ export interface ExecutionSummary {
 
 export interface RunDetailResponse {
   run: RunDetail;
+  trigger: RunTriggerInfo;
   routing: RoutingDecisionResponse | null;
   stepRuns: StepRunSummary[];
   executions: ExecutionSummary[];

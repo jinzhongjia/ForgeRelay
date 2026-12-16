@@ -439,6 +439,7 @@ const PARAM_NAMES: Record<string, string> = {
   "github.b": "installationId",
   "github.c": "repositoryId",
   "account.b": "sessionOrKeyId",
+  "webhooks.a": "endpointId",
 };
 
 function templateFromCondition(area: string, cond: string | null): string {
@@ -581,6 +582,7 @@ const PARAM_VALUES: Record<string, string> = {
   repositoryId: "123",
   sessionOrKeyId: "x-id",
   partialPath: "x-partial",
+  endpointId: "whk_missingendpoint000000",
   a: "x-a",
   b: "x-b",
   c: "x-c",

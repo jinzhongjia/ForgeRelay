@@ -22,10 +22,24 @@ import { planWorkspaceArchive } from "./archive";
 //     execution with step_idle_timeout (the agent stopped without
 //     reporting). finish_execution (MCP) is the success path; the hard
 //     deadline still applies.
+//   - issue #29: at the hard deadline an execution that was active
+//     within ACTIVITY_WINDOW_MS (or whose idle deadline is still armed
+//     in the future) is extended by DEADLINE_EXTENSION_MS at a time —
+//     no overall cap; the run deadline is raised with it in the same
+//     transaction. Activity is recorded (throttled) from agent_update
+//     running/initializing, any agent_stream event, and authenticated
+//     Hub MCP calls; see recordExecutionActivity below.
 
 export { HUB_REPLY_MARKER };
 export const DEFAULT_IDLE_SUMMARY = "agent finished without calling finish_execution";
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+
+/** Issue #29: activity recency window for automatic deadline extension. */
+export const ACTIVITY_WINDOW_MS = 30 * 60_000;
+/** Issue #29: each extension pushes the hard deadline this far past now. */
+export const DEADLINE_EXTENSION_MS = 30 * 60_000;
+/** Issue #29: last_activity_at is written at most once per this interval. */
+export const ACTIVITY_THROTTLE_MS = 60_000;
 
 export type ExecutionStatus =
   "pending" | "spawning" | "running" | "succeeded" | "failed" | "cancelled";
@@ -66,6 +80,7 @@ export interface ExecutionRecord {
   startupDeadlineAt: number | null;
   idleDeadlineAt: number | null;
   hardDeadlineAt: number;
+  lastActivityAt: number | null;
   summary: string | null;
   error: string | null;
   createdAt: number;
@@ -86,6 +101,7 @@ interface ExecutionRow {
   startup_deadline_at: number | null;
   idle_deadline_at: number | null;
   hard_deadline_at: number;
+  last_activity_at?: number | null;
   summary: string | null;
   error: string | null;
   created_at: number;
@@ -94,7 +110,8 @@ interface ExecutionRow {
 
 const EXECUTION_COLUMNS =
   "id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, agent_session_id, launch_intent, " +
-  "completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, summary, error, created_at, updated_at";
+  "completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, " +
+  "summary, error, created_at, updated_at, last_activity_at";
 
 export function parseLaunchIntent(text: string): LaunchIntent {
   try {
@@ -124,6 +141,7 @@ export function rowToExecution(row: ExecutionRow): ExecutionRecord {
     startupDeadlineAt: row.startup_deadline_at,
     idleDeadlineAt: row.idle_deadline_at,
     hardDeadlineAt: row.hard_deadline_at,
+    lastActivityAt: row.last_activity_at ?? null,
     summary: row.summary,
     error: row.error,
     createdAt: row.created_at,
@@ -178,6 +196,113 @@ export function listLiveExecutionsByAgentId(
 
 export function isTerminalExecutionStatus(status: string): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
+}
+
+/**
+ * Issue #29 activity bookkeeping: stamp `last_activity_at` on a live
+ * execution, throttled — one conditional UPDATE writes only when the
+ * stored value is NULL or at least ACTIVITY_THROTTLE_MS old, and only on
+ * non-terminal rows (finish/cancel/supersede always win). Callers decide
+ * what counts as activity: agent_update running/initializing, any
+ * agent_stream event, authenticated Hub MCP calls. Idle/closed/error
+ * updates and pre-prompt snapshots are NOT activity.
+ */
+export function recordExecutionActivity(
+  ctx: HubContext,
+  executionId: string,
+  at: number = ctx.now(),
+): void {
+  ctx.sql.run(
+    "UPDATE executions SET last_activity_at = ? WHERE id = ? " +
+      "AND status NOT IN ('succeeded', 'failed', 'cancelled') " +
+      "AND (last_activity_at IS NULL OR last_activity_at <= ?)",
+    at,
+    executionId,
+    at - ACTIVITY_THROTTLE_MS,
+  );
+}
+
+/** Activity baseline: NULL means "never stamped" — fall back to created_at. */
+export function executionLastActivityAt(execution: ExecutionRecord): number {
+  return execution.lastActivityAt ?? execution.createdAt;
+}
+
+export function isStartupDeadlineDue(execution: ExecutionRecord, now: number): boolean {
+  return (
+    execution.status === "spawning" &&
+    execution.startupDeadlineAt !== null &&
+    execution.startupDeadlineAt <= now
+  );
+}
+
+export function isIdleDeadlineDue(execution: ExecutionRecord, now: number): boolean {
+  return execution.idleDeadlineAt !== null && execution.idleDeadlineAt <= now;
+}
+
+/**
+ * Shared extension predicate (issue #29) — the ONE place the rule lives,
+ * used by both expireDueExecutions and expireRunDeadlines so the result
+ * does not depend on sweep order. An execution may be extended when it
+ * is live, no startup/idle deadline is already due (those win over
+ * extension), and either it was active within ACTIVITY_WINDOW_MS
+ * (boundary inclusive) or its idle deadline is armed in the future
+ * (the idle timer will decide). Daemon connectivity is irrelevant.
+ */
+export function executionEligibleForExtension(execution: ExecutionRecord, now: number): boolean {
+  if (isTerminalExecutionStatus(execution.status)) return false;
+  if (isStartupDeadlineDue(execution, now)) return false;
+  if (isIdleDeadlineDue(execution, now)) return false;
+  if (now - executionLastActivityAt(execution) <= ACTIVITY_WINDOW_MS) return true;
+  return execution.idleDeadlineAt !== null && execution.idleDeadlineAt > now;
+}
+
+/**
+ * Extend one execution's hard deadline to now + DEADLINE_EXTENSION_MS
+ * (never shortened) in the same transaction that raises its run's
+ * deadline_at to at least the new hard deadline. Guarded by the old
+ * hard_deadline_at and a non-terminal status, so a racing
+ * finish/cancel/supersede (or a repeated alarm) can never revive or
+ * double-extend it. Returns true only when the extension was applied.
+ * Logs ids and times only (issue #29).
+ */
+export function tryExtendExecutionDeadline(ctx: HubContext, executionId: string): boolean {
+  const execution = getExecution(ctx, executionId);
+  if (execution === undefined || isTerminalExecutionStatus(execution.status)) return false;
+  const now = ctx.now();
+  if (!executionEligibleForExtension(execution, now)) return false;
+  const previousHardDeadlineAt = execution.hardDeadlineAt;
+  const newHardDeadlineAt = Math.max(previousHardDeadlineAt, now + DEADLINE_EXTENSION_MS);
+  const lastActivityAt = executionLastActivityAt(execution);
+  const changed = ctx.sql.transaction((): boolean => {
+    const updated = ctx.sql.run(
+      "UPDATE executions SET hard_deadline_at = ?, updated_at = ? WHERE id = ? " +
+        "AND hard_deadline_at = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+      newHardDeadlineAt,
+      now,
+      executionId,
+      previousHardDeadlineAt,
+    );
+    if (updated.changes === 0) return false;
+    ctx.sql.run(
+      "UPDATE trigger_runs SET deadline_at = MAX(deadline_at, ?), updated_at = ? WHERE id = ? " +
+        "AND status IN ('accepted', 'queued', 'running')",
+      newHardDeadlineAt,
+      now,
+      execution.runId,
+    );
+    return true;
+  });
+  if (!changed) return false;
+  ctx.log("info", "execution.deadline_extended", {
+    executionId,
+    runId: execution.runId,
+    stepRunId: execution.stepRunId,
+    previousHardDeadlineAt,
+    newHardDeadlineAt,
+    lastActivityAt,
+    extendedAt: now,
+  });
+  return true;
 }
 
 /** Error code stored on runs/executions superseded by a newer steering message. */
@@ -318,7 +443,10 @@ function transitionToRunning(ctx: HubContext, execution: ExecutionRecord): void 
 
 function armIdleDeadline(ctx: HubContext, execution: ExecutionRecord): void {
   const idleTimeoutMs = execution.launchIntent.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
-  const deadline = Math.min(ctx.now() + idleTimeoutMs, execution.hardDeadlineAt);
+  // Issue #29: the idle deadline is NO LONGER capped by the hard
+  // deadline — an idle timer armed past the hard deadline gets to
+  // decide (the hard deadline extends instead of failing it).
+  const deadline = ctx.now() + idleTimeoutMs;
   ctx.sql.run(
     "UPDATE executions SET idle_deadline_at = ?, updated_at = ? WHERE id = ?",
     deadline,
@@ -355,6 +483,23 @@ export interface AgentSnapshotLike {
 }
 
 /**
+ * A closed or failed agent interrupts only work it already holds (upstream
+ * AgentSessions.attachAgent). Before the prompt of a continued execution is
+ * sent, that state belongs to an earlier turn: restoring an auto-archived
+ * workspace publishes the stored agent as "closed", and sending the prompt
+ * resumes it. An agent created for this execution is always held; the
+ * startup deadline still bounds a continued one that never starts.
+ */
+function isStateOfEarlierTurn(ctx: HubContext, execution: ExecutionRecord): boolean {
+  if (execution.launchIntent._promptSent === true) return false;
+  const created = ctx.sql.one<{ request_id: string }>(
+    "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'create_agent' LIMIT 1",
+    execution.id,
+  );
+  return created === undefined;
+}
+
+/**
  * Handle a daemon `agent_update` (payload.kind === "upsert") for one
  * execution. Ported from upstream handleAgentStatus.
  */
@@ -369,16 +514,21 @@ export async function handleAgentUpdate(
   execution = getExecution(ctx, executionId) ?? execution;
 
   if (agent.status === "error" || agent.status === "closed") {
+    if (isStateOfEarlierTurn(ctx, execution)) return;
     await failExecution(ctx, executionId, "agent_interrupted");
     return;
   }
   if (agent.status === "initializing") {
+    // Issue #29: initializing counts as activity for deadline extension.
+    recordExecutionActivity(ctx, executionId);
     // Non-idle statuses clear the idle deadline (upstream
     // idleDeadlineForStatus returns null for them).
     clearIdleDeadline(ctx, execution);
     return;
   }
   if (agent.status === "running") {
+    // Issue #29: running counts as activity (idle does not, below).
+    recordExecutionActivity(ctx, executionId);
     updateIntentFlags(ctx, execution, { _agentStarted: true });
     transitionToRunning(ctx, execution);
     const current = getExecution(ctx, executionId) ?? execution;
@@ -438,6 +588,10 @@ export async function handleAgentStream(
   if (execution === undefined || isTerminalExecutionStatus(execution.status)) return;
   attachAgent(ctx, execution, agentId, execution.workspaceId);
   execution = getExecution(ctx, executionId) ?? execution;
+
+  // Issue #29: ANY agent_stream event is activity for deadline
+  // extension (throttled inside recordExecutionActivity).
+  recordExecutionActivity(ctx, executionId);
 
   const type = typeof event.type === "string" ? event.type : "";
   const known = [
@@ -796,7 +950,14 @@ export function deadlineReasonFor(kind: "startup" | "hard" | "idle"): string {
   return "step_idle_timeout";
 }
 
-/** Expire every non-terminal execution whose earliest deadline has passed. */
+/**
+ * Expire every non-terminal execution whose deadline has passed.
+ * Issue #29 ordering: a due startup or idle deadline wins over
+ * extension (startup/idle behave exactly as before); at the hard
+ * deadline an eligible execution (recent activity, or an idle deadline
+ * still armed in the future) is extended instead of failed, and only
+ * an ineligible one fails with step_hard_timeout.
+ */
 export async function expireDueExecutions(ctx: HubContext): Promise<void> {
   const now = ctx.now();
   const rows = ctx.sql.all<ExecutionRow>(
@@ -805,24 +966,31 @@ export async function expireDueExecutions(ctx: HubContext): Promise<void> {
   for (const row of rows) {
     const execution = getExecution(ctx, row.id);
     if (execution === undefined || isTerminalExecutionStatus(execution.status)) continue;
-    const candidates: Array<{ at: number; kind: "startup" | "hard" | "idle" }> = [];
-    if (
-      execution.status === "spawning" &&
-      execution.startupDeadlineAt !== null &&
-      execution.startupDeadlineAt <= now
-    ) {
-      candidates.push({ at: execution.startupDeadlineAt, kind: "startup" });
+    if (isStartupDeadlineDue(execution, now)) {
+      await failExecution(ctx, execution.id, deadlineReasonFor("startup"));
+      continue;
     }
-    if (execution.hardDeadlineAt <= now) {
-      candidates.push({ at: execution.hardDeadlineAt, kind: "hard" });
+    if (isIdleDeadlineDue(execution, now)) {
+      await failExecution(ctx, execution.id, deadlineReasonFor("idle"));
+      continue;
     }
-    if (execution.idleDeadlineAt !== null && execution.idleDeadlineAt <= now) {
-      candidates.push({ at: execution.idleDeadlineAt, kind: "idle" });
+    if (execution.hardDeadlineAt > now) continue;
+    if (executionEligibleForExtension(execution, now)) {
+      if (tryExtendExecutionDeadline(ctx, execution.id)) continue;
+      // The extension lost a race (terminal, or no longer eligible):
+      // re-read once and fail only if it is still live and hard-due.
+      const current = getExecution(ctx, execution.id);
+      if (current === undefined || isTerminalExecutionStatus(current.status)) continue;
+      if (isStartupDeadlineDue(current, now)) {
+        await failExecution(ctx, execution.id, deadlineReasonFor("startup"));
+      } else if (isIdleDeadlineDue(current, now)) {
+        await failExecution(ctx, execution.id, deadlineReasonFor("idle"));
+      } else if (current.hardDeadlineAt <= now) {
+        await failExecution(ctx, execution.id, deadlineReasonFor("hard"));
+      }
+      continue;
     }
-    if (candidates.length === 0) continue;
-    candidates.sort((a, b) => a.at - b.at);
-    const first = candidates[0] as { at: number; kind: "startup" | "hard" | "idle" };
-    await failExecution(ctx, execution.id, deadlineReasonFor(first.kind));
+    await failExecution(ctx, execution.id, deadlineReasonFor("hard"));
   }
 }
 
@@ -847,6 +1015,9 @@ export const RUN_TIMEOUT_REASON = "run_timeout";
  * failed (which releases the token lease), the wakeup is deleted, and a
  * failure comment is posted exactly once — the conditional claim below
  * is what makes the comment once-only across repeated timer passes.
+ * Issue #29: a run whose live execution is eligible for extension is
+ * extended instead (see executionEligibleForExtension); a run with no
+ * live execution, or only inactive ones, times out exactly as before.
  */
 export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
   const now = ctx.now();
@@ -856,6 +1027,22 @@ export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
     now,
   );
   for (const run of rows) {
+    // Issue #29: evaluate/extend first (shared predicate) so the result
+    // is independent of whether expireDueExecutions already ran in this
+    // pass. A run with a live execution eligible for extension is never
+    // timed out here — extending raises run.deadline_at past now.
+    const liveBeforeClaim = ctx.sql.all<{ id: string }>(
+      "SELECT id FROM executions WHERE run_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY created_at ASC, id ASC",
+      run.id,
+    );
+    let extendedAny = false;
+    for (const entry of liveBeforeClaim) {
+      const live = getExecution(ctx, entry.id);
+      if (live === undefined || isTerminalExecutionStatus(live.status)) continue;
+      if (!executionEligibleForExtension(live, now)) continue;
+      if (tryExtendExecutionDeadline(ctx, live.id)) extendedAny = true;
+    }
+    if (extendedAny) continue;
     const claimed = ctx.sql.transaction((): boolean => {
       const updated = ctx.sql.run(
         "UPDATE trigger_runs SET status = 'timed_out', error = ?, updated_at = ? WHERE id = ? " +

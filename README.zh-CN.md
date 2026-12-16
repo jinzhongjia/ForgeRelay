@@ -100,6 +100,29 @@ pnpm exec wrangler login
              - text: "${{ paseo.context }}"
    ```
 
+`max_runtime` 是首次截止检查的时刻：agent 近 30 分钟内有活动时，截止时间每次延长 30 分钟（无总上限），run 的截止时间同步延长。仍在等待离线设备的 run 仍按原 run 截止时间超时。
+
+### Agent 的 GitHub 凭据
+
+带 `github` 块的步骤（例如 `github: { permissions: { contents: write, issues: write } }`）会给 agent 一个
+短期、限定到该步骤仓库和声明权限的 GitHub App 安装 token。agent 环境里还会得到
+`FORGE_RELAY_GITHUB_CREDENTIAL_URL` / `FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN` 和 Hub 管理的 git 配置：
+agent 的 `git` 和 `gh` 会按需向 Hub 端点获取新 token，所以运行超过 GitHub token 的 1 小时有效期也能继续工作。
+`github.com` 上的 `git push`/`git fetch` 使用 App 身份，用 `git forge-gh ...` 代替 `gh ...`（初始
+`GH_TOKEN`/`GITHUB_TOKEN` 一小时后过期）。
+
+行为与限制：
+
+- **`contents: read` 的步骤无法推送。** 在 issue #26 之前，git 会忽略 `GH_TOKEN`/`GITHUB_TOKEN`，悄悄使用
+  设备主人的个人 SSH key 或 credential helper。现在 agent 会拿到 `GIT_CONFIG_GLOBAL=/dev/null`、
+  `GIT_CONFIG_NOSYSTEM=1`，清空所有更早的 credential helper，只保留 Hub 的 GitHub helper；只读步骤推送会失败，
+  不会改用个人凭据。
+- **按需声明权限。** 如果推送的提交要改 `.github/workflows/*`，必须在 `github.permissions` 里加上
+  `workflows: write`，否则 GitHub 会拒绝推送。
+- **仓库范围。** 安装 token 只作用于配置的仓库；App 无法写入 fork 或其他仓库的分支。
+- **这不是隔离。** agent 以你的系统用户身份运行，仍然可以读取或清除这些环境变量、改回 git 配置；
+  它防止的是误用个人凭据，不是恶意 agent。如果 prompt 可能不可信，请让该用户账号上不要保存个人凭据。
+
 面板「系统」页会列出还没处理好的部署问题。建议在 Cloudflare WAF 给 `/api/daemons/*` 和 `/panel/api/auth/*`
 加限流规则，作为边缘防护。Worker 回滚用 `pnpm exec wrangler rollback`；配置回滚就是在面板里把旧修订设为生效。
 

@@ -1,0 +1,60 @@
+(* =====================================================================
+ * inbound-webhook-broken.pv — BROKEN VARIANT (verifier-as-secret bug)
+ *
+ * Identical to inbound-webhook.pv except Hub compares the presented
+ * bearer directly with the stored verifier:
+ *     if bearer = stored then accepted
+ * This is the concrete bug class for webhook endpoints: storing/leaking a
+ * verifier that also works as the credential. With the verifier published
+ * (DB/debug leak), the network attacker authenticates without the secret.
+ *
+ * Expected results (scripts/formal/proverif.sh):
+ *   Q1 correspondence FALSE (attack found).
+ *   Q2/Q3 secrecy still TRUE (the attack never needs the plaintext secret
+ *   or pepper — the failure is verifier-as-bearer acceptance).
+ * ===================================================================== *)
+
+free c: channel.
+free pepper: bitstring [private].
+free webhookSecret: bitstring [private].
+free endpointId: bitstring.
+free authReq: bitstring.
+free acceptedOk: bitstring.
+free error: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+
+table endpoints(bitstring, bitstring).
+
+event clientSent(bitstring, bitstring).
+event accepted(bitstring, bitstring).
+
+query ep:bitstring, s:bitstring;
+      event(accepted(ep, s)) ==> event(clientSent(ep, s)).
+query attacker(webhookSecret).
+query attacker(pepper).
+
+let Client(ch:channel) =
+  event clientSent(endpointId, webhookSecret);
+  out(ch, (authReq, endpointId, webhookSecret));
+  in(ch, resp:bitstring).
+
+let Hub(ch:channel) =
+  in(ch, (=authReq, ep:bitstring, bearer:bitstring));
+  get endpoints(ep, stored:bitstring) in
+  if bearer = stored then
+    (event accepted(ep, bearer); out(ch, acceptedOk))
+  else out(ch, error)
+  else out(ch, error).
+
+process
+  new sec: channel;
+  insert endpoints(endpointId, hmac(pepper, webhookSecret));
+  (
+    Client(sec)
+    | (!Hub(sec)) | (!Hub(c))
+    |
+    out(c, endpointId)
+    |
+    out(c, hmac(pepper, webhookSecret))
+  )

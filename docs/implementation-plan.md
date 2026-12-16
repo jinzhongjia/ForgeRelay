@@ -50,6 +50,8 @@ src/
     completion.ts           completion token derive/verify                                   (T5)
     mcp.ts                  /agent-executions/{id}/mcp JSON-RPC (reply, finish_execution)   (T5)
     leases.ts               token leases + revocation retry                                  (T5)
+    github-credential.ts    on-demand agent GitHub credential endpoints (issue #26)         (T5+)
+    github-env.ts           pure agent git/gh env builder for `github` steps (issue #26)    (T5+)
   panel/
     auth.ts                 Cloudflare Access JWT verify + Origin CSRF check                 (T6)
     html.ts                 escaping + layout helpers                                         (T6)
@@ -149,7 +151,7 @@ All times INTEGER epoch ms. JSON columns are TEXT.
 - `routing_decisions(run_id TEXT PK, source TEXT NOT NULL CHECK(source IN ('explicit','label','single','ai','default')), environment TEXT NOT NULL, daemon_slug TEXT NOT NULL, confidence REAL, reason TEXT, model TEXT, created_at INTEGER NOT NULL)`
 - `step_runs(id TEXT PK, run_id TEXT NOT NULL, ordinal INTEGER NOT NULL, step_id TEXT NOT NULL, execution_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(run_id, ordinal))`
 - `wakeups(run_id TEXT PK, available_at INTEGER NOT NULL, waiting_for_daemon_id TEXT)` + index on waiting_for_daemon_id
-- `executions(id TEXT PK, run_id TEXT NOT NULL, step_run_id TEXT NOT NULL, daemon_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed')), agent_id TEXT, workspace_id TEXT, launch_intent TEXT NOT NULL, completion_token_hash TEXT NOT NULL, startup_deadline_at INTEGER, idle_deadline_at INTEGER, hard_deadline_at INTEGER NOT NULL, summary TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`
+- `executions(id TEXT PK, run_id TEXT NOT NULL, step_run_id TEXT NOT NULL, daemon_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed')), agent_id TEXT, workspace_id TEXT, launch_intent TEXT NOT NULL, completion_token_hash TEXT NOT NULL, startup_deadline_at INTEGER, idle_deadline_at INTEGER, hard_deadline_at INTEGER NOT NULL, summary TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_activity_at INTEGER)` (v13: last activity stamp for deadline extension; baseline is `COALESCE(last_activity_at, created_at)`)
 - `pending_rpcs(request_id TEXT PK, daemon_id TEXT NOT NULL, generation INTEGER NOT NULL, kind TEXT NOT NULL, execution_id TEXT, payload TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('sent','answered','timed_out','lost')), response TEXT, deadline_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`
 - `daemons(id TEXT PK, slug TEXT NOT NULL UNIQUE, machine_id TEXT UNIQUE, name TEXT NOT NULL, hostname TEXT, platform TEXT, version TEXT, permissions TEXT NOT NULL, credential_verifier TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('active','revoked')), generation INTEGER NOT NULL DEFAULT 0, max_concurrent INTEGER NOT NULL DEFAULT 1, connected INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER, created_at INTEGER NOT NULL)`
 - `enrollment_tokens(id TEXT PK, verifier TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`
@@ -234,7 +236,7 @@ Ownership of tables and state transitions:
 
 Shared conventions:
 - `trigger_runs.context` JSON: `{ repo, number, title, url, actor, headSha, labels: string[], body, isPullRequest, contextText }`. `contextText` is the formatted issue/PR context (title, url, body, labels) given to the agent as `paseo.context`. `trigger_runs.prompt` = full raw triggering comment, including the wake word, any text before it, and any signature (`paseo.prompt`). `trigger_runs.inputs` JSON = parsed invocation inputs (still parsed from the post-mention `key=value` headers).
-- `trigger_runs.deadline_at` = created_at + trigger maxRuntimeMs. `startup_deadline_at` = created_at + first step startupTimeoutMs (default 30 min if unset).
+- `trigger_runs.deadline_at` = created_at + trigger maxRuntimeMs. `startup_deadline_at` = created_at + first step startupTimeoutMs (default 30 min if unset). Issue #29: `max_runtime` is the time of the first deadline check — at dispatch a step gets its full `maxRuntimeMs` (`hard_deadline_at = now + step.maxRuntimeMs`, run `deadline_at` raised to at least that, in the claim transaction), and while the agent had activity in the last 30 min the hard deadline is extended by 30 min at a time (no overall cap, run deadline raised in the same transaction). Idle deadlines are no longer capped by the hard deadline; due startup/idle deadlines win over extension.
 - `step_runs.execution_id` = deterministic id: `executionIdFor(runId, configVersion, triggerName, stepRunId)` exported by T4 from `src/hub/ids.ts`, ported from `.reference/hub/src/daemons/lifecycle.ts` ~1805-1826 (SHA-256 → UUID-v5-style string, WebCrypto; make it async).
 - Template vars for steps (T5 renders at dispatch): `paseo.prompt`, `paseo.context` (= contextText), `event.repo|number|title|url|actor|head_sha`, `inputs.*`, `routing.environment`, `routing.daemon`.
 - Compiled config for a run: `getRevision(sql, projectId, run.config_version)` from `src/config/store.ts` (the run keeps the version it was accepted with — design §8.1).

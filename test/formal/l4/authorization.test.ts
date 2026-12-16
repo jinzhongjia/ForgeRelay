@@ -1,5 +1,15 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { makeTestContext } from "../../helpers";
+import { makeTestContext, type TestContext } from "../../helpers";
+import {
+  deriveGitHubCredentialToken,
+  handleExecutionGitHubCredential,
+  handleSessionGitHubCredential,
+} from "../../../src/executions/github-credential";
+import { deriveCompletionToken, hashCompletionToken } from "../../../src/executions/completion";
+import { createLease } from "../../../src/executions/leases";
+import { handleMcp, handleSessionMcp } from "../../../src/executions/mcp";
 import {
   concretize,
   makeFormalClient,
@@ -140,6 +150,10 @@ const SPEC: Record<string, RouteSpec> = {
   },
   "/panel/api/simulate": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/inbox": { access: "session", methods: ["GET"], allow: [200] },
+  "/panel/api/webhooks": { access: "session", methods: ["GET", "POST"], allow: [200, 400] },
+  "/panel/api/webhooks/:endpointId/rotate": { access: "session", methods: ["POST"], allow: [404] },
+  "/panel/api/webhooks/:endpointId/enabled": { access: "session", methods: ["POST"], allow: [400] },
+  "/panel/api/webhooks/:endpointId": { access: "session", methods: ["DELETE"], allow: [404] },
   "/panel/api/system": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/audit": { access: "session", methods: ["GET"], allow: [200] },
 };
@@ -299,4 +313,181 @@ describe("L4 authorization table", () => {
     }
     expect(mismatches).toEqual([]);
   }, 300_000);
+});
+
+// ---------------------------------------------------------------------------
+// Agent capability routes (issue #26): same route table requirement for the
+// non-panel `/agent-*` entry points routed in src/hub/durable-object.ts.
+// Every parsed route must be classified below with its capability scheme and
+// scope; the behavioral checks prove the MCP and github-credential
+// capabilities are never interchangeable.
+// ---------------------------------------------------------------------------
+
+type AgentRouteSpec = {
+  capability: "mcp" | "github-credential";
+  scope: "execution" | "session";
+};
+
+const AGENT_ROUTE_SPEC: Record<string, AgentRouteSpec> = {
+  "/agent-executions/:id/mcp": { capability: "mcp", scope: "execution" },
+  "/agent-sessions/:id/mcp": { capability: "mcp", scope: "session" },
+  "/agent-executions/:id/github-credential": {
+    capability: "github-credential",
+    scope: "execution",
+  },
+  "/agent-sessions/:id/github-credential": {
+    capability: "github-credential",
+    scope: "session",
+  },
+};
+
+function parseAgentRoutesFromDurableObject(): string[] {
+  const source = readFileSync(join(process.cwd(), "src/hub/durable-object.ts"), "utf8");
+  const pattern =
+    /const \w+ = \/\^\\\/agent-(executions|sessions)\\\/\(\[\^\/\]\+\)\\\/([a-z-]+)\$\/u\.exec\(path\);/g;
+  const templates: string[] = [];
+  for (const match of source.matchAll(pattern)) {
+    templates.push(`/agent-${match[1]}/:id/${match[2]}`);
+  }
+  return templates.sort();
+}
+
+function seedAgentRouteTarget(ctx: TestContext): void {
+  const now = ctx.now();
+  ctx.sql.run(
+    "INSERT INTO daemons (id, slug, machine_id, name, permissions, credential_verifier, status, generation, max_concurrent, connected, created_at) " +
+      "VALUES ('daemon-auth', 'auth', 'machine-auth', 'Auth', '[\"hub.execute\"]', 'verifier', 'active', 1, 1, 1, ?)",
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO agent_sessions (id, project_id, continuation_key, daemon_id, agent_id, workspace_id, compatibility, capability_token_hash, created_at, updated_at) " +
+      "VALUES ('sess-auth', 'project-auth', 'key-auth', 'daemon-auth', 'agent-auth', NULL, 'compat', 'hash', ?, ?)",
+    now,
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, repo_full_name, installation_id, item_number, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+      "VALUES ('run-auth', 'receipt-auth', 'project-auth', 1, 'fix', 'running', 'owner/repo', 42, 7, '{}', 'prompt', '{}', ?, ?, ?)",
+    now + 3_600_000,
+    now,
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+      "VALUES ('step-auth', 'run-auth', 0, 'fix', 'exec-auth', 'running', ?, ?)",
+    now,
+    now,
+  );
+  ctx.sql.run(
+    "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, agent_session_id, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+      "VALUES ('exec-auth', 'run-auth', 'step-auth', 'daemon-auth', 'running', 'agent-auth', NULL, 'sess-auth', ?, 'hash', ?, ?, ?)",
+    JSON.stringify({ github: { permissions: { contents: "write" } } }),
+    now + 3_600_000,
+    now,
+    now,
+  );
+}
+
+describe("L4 authorization: agent capability routes (issue #26)", () => {
+  it("parses every /agent-* route from durable-object.ts and requires it to be classified", () => {
+    const parsed = parseAgentRoutesFromDurableObject();
+    expect(parsed).toEqual(Object.keys(AGENT_ROUTE_SPEC).sort());
+    for (const route of parsed) {
+      const spec = AGENT_ROUTE_SPEC[route];
+      expect(spec?.capability).toMatch(/^(mcp|github-credential)$/u);
+      expect(spec?.scope).toMatch(/^(execution|session)$/u);
+    }
+  });
+
+  it("routes are capability-gated and never accept the other capability scheme", async () => {
+    const ctx = makeTestContext();
+    seedAgentRouteTarget(ctx);
+    await createLease(ctx, "exec-auth", 42, "route_token", ctx.now() + 3_600_000);
+    const mcpExecution = await deriveCompletionToken(ctx.secrets.completionSecret, "exec-auth");
+    const mcpSession = await deriveCompletionToken(
+      ctx.secrets.completionSecret,
+      "session:sess-auth",
+    );
+    ctx.sql.run(
+      "UPDATE executions SET completion_token_hash = ? WHERE id = 'exec-auth'",
+      await hashCompletionToken(mcpExecution),
+    );
+    ctx.sql.run(
+      "UPDATE agent_sessions SET capability_token_hash = ? WHERE id = 'sess-auth'",
+      await hashCompletionToken(mcpSession),
+    );
+    const credentialExecution = await deriveGitHubCredentialToken(ctx.secrets.completionSecret, {
+      kind: "execution",
+      id: "exec-auth",
+    });
+    const credentialSession = await deriveGitHubCredentialToken(ctx.secrets.completionSecret, {
+      kind: "session",
+      id: "sess-auth",
+    });
+
+    const callCredential = (scope: "execution" | "session", token?: string) => {
+      const id = scope === "execution" ? "exec-auth" : "sess-auth";
+      const path = `/agent-${scope === "execution" ? "executions" : "sessions"}/${id}/github-credential`;
+      const req = new Request(`https://hub.test${path}`, {
+        method: "POST",
+        headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
+      });
+      return scope === "execution"
+        ? handleExecutionGitHubCredential(ctx, id, req)
+        : handleSessionGitHubCredential(ctx, id, req);
+    };
+    const callMcp = (scope: "execution" | "session", token?: string) => {
+      const id = scope === "execution" ? "exec-auth" : "sess-auth";
+      const path = `/agent-${scope === "execution" ? "executions" : "sessions"}/${id}/mcp`;
+      const req = new Request(`https://hub.test${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      return scope === "execution" ? handleMcp(ctx, id, req) : handleSessionMcp(ctx, id, req);
+    };
+
+    for (const [route, spec] of Object.entries(AGENT_ROUTE_SPEC)) {
+      expect(route).toBeDefined();
+      if (spec.capability === "github-credential") {
+        const valid = spec.scope === "execution" ? credentialExecution : credentialSession;
+        const otherScope = spec.scope === "execution" ? credentialSession : credentialExecution;
+        const mcpToken = spec.scope === "execution" ? mcpExecution : mcpSession;
+
+        const missing = await callCredential(spec.scope);
+        expect(missing.status, `${route} missing bearer`).toBe(401);
+        expect(missing.headers.get("cache-control")).toBe("no-store");
+        await missing.text();
+        const wrong = await callCredential(spec.scope, "wrong-token");
+        expect(wrong.status, `${route} wrong bearer`).toBe(401);
+        await wrong.text();
+        const crossScope = await callCredential(spec.scope, otherScope);
+        expect(crossScope.status, `${route} other-scope capability`).toBe(401);
+        await crossScope.text();
+        const foreignMcp = await callCredential(spec.scope, mcpToken);
+        expect(foreignMcp.status, `${route} mcp capability`).toBe(401);
+        await foreignMcp.text();
+        const ok = await callCredential(spec.scope, valid);
+        expect(ok.status, `${route} valid capability`).toBe(200);
+        expect(ok.headers.get("cache-control")).toBe("no-store");
+        await ok.text();
+      } else {
+        const valid = spec.scope === "execution" ? mcpExecution : mcpSession;
+        const foreignCredential =
+          spec.scope === "execution" ? credentialExecution : credentialSession;
+        const missing = await callMcp(spec.scope);
+        expect(missing.status, `${route} missing bearer`).toBe(401);
+        await missing.text();
+        const foreign = await callMcp(spec.scope, foreignCredential);
+        expect(foreign.status, `${route} github-credential capability`).toBe(401);
+        await foreign.text();
+        const ok = await callMcp(spec.scope, valid);
+        expect(ok.status, `${route} valid mcp capability`).toBe(200);
+        await ok.text();
+      }
+    }
+  });
 });

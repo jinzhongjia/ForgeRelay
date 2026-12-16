@@ -17,6 +17,8 @@ import { nextSent } from "../../../test/daemon-providers";
 import { responseCookieValue } from "./http";
 import { PANEL_CONTENT_SECURITY_POLICY } from "../security-headers";
 import type { PanelDeps, PanelServices } from "../services";
+import { UpstreamFailure } from "../../failures";
+import type { SqlValue } from "../../db/sql";
 
 // Panel JSON API tests (docs/panel-spa-plan.md §2/§3): every endpoint's
 // happy path through the real router wiring (Access check -> API), plus
@@ -1013,6 +1015,91 @@ describe("panel API: github", () => {
     expect(actions).toContain("github.repository.enabled.set");
     expect(actions).toContain("receipt.replay");
   });
+
+  it("unexpected handler failure returns a correlated redacted internal error", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const secret = "ghp_0123456789abcdefABCDEF0123";
+    services.syncGitHub = async () => {
+      throw new Error(`SQL UPDATE secrets SET token='${secret}' failed`);
+    };
+    const deps = makeDeps(ctx, services);
+
+    const response = await api(postJson("/panel/api/github/sync", {}), deps);
+    expect(response.status).toBe(500);
+    const body = await jsonBody(response);
+    expect(body.error.code).toBe("internal_error");
+    expect(body.error.reference).toMatch(/^[0-9a-f]{16}$/u);
+    expect(body.error.message).toContain(`quote reference ${body.error.reference}`);
+    expect(JSON.stringify(body)).not.toContain(secret);
+    expect(JSON.stringify(body)).not.toContain("SQL UPDATE");
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "panel_api.handler_error");
+    expect(log).toBeDefined();
+    expect(log?.level).toBe("error");
+    expect(log?.fields?.["reference"]).toBe(body.error.reference);
+    expect(log?.fields?.["failureKind"]).toBe("internal");
+    expect(log?.fields?.["path"]).toBe("/panel/api/github/sync");
+    expect(JSON.stringify(log?.fields)).not.toContain(secret);
+  });
+
+  it("unexpected session-resolution failure returns a correlated redacted internal error", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const secret = "ghp_0123456789abcdefABCDEF0123";
+    const originalOne = ctx.sql.one;
+    ctx.sql.one = <T = Record<string, SqlValue>>(
+      query: string,
+      ...bindings: SqlValue[]
+    ): T | undefined => {
+      if (query.includes("FROM sessions")) {
+        throw new Error(`SQL SELECT sessions WHERE token='${secret}' failed`);
+      }
+      return originalOne<T>(query, ...bindings);
+    };
+    const deps = makeDeps(ctx, services);
+    const request = get("/panel/api/me");
+    request.headers.set("cookie", `${sessionCookieName(ctx.publicUrl)}=bogus-session`);
+
+    const response = await handlePanelApi(request, { ...deps });
+    expect(response.status).toBe(500);
+    const body = await jsonBody(response);
+    expect(body.error.code).toBe("internal_error");
+    expect(body.error.reference).toMatch(/^[0-9a-f]{16}$/u);
+    expect(body.error.message).toContain(`quote reference ${body.error.reference}`);
+    expect(JSON.stringify(body)).not.toContain(secret);
+    expect(JSON.stringify(body)).not.toContain("SQL SELECT");
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "panel_api.handler_error");
+    expect(log).toBeDefined();
+    expect(log?.level).toBe("error");
+    expect(log?.fields?.["reference"]).toBe(body.error.reference);
+    expect(log?.fields?.["failureKind"]).toBe("internal");
+    expect(log?.fields?.["path"]).toBe("/panel/api/me");
+    expect(JSON.stringify(log?.fields)).not.toContain(secret);
+  });
+
+  it("unexpected forbidden failure has fixed copy and no user-facing reference", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    services.syncGitHub = async () => {
+      throw new UpstreamFailure("permission denied by GitHub", "forbidden");
+    };
+    const deps = makeDeps(ctx, services);
+
+    const response = await api(postJson("/panel/api/github/sync", {}), deps);
+    expect(response.status).toBe(500);
+    const body = await jsonBody(response);
+    expect(body.error).toEqual({
+      code: "internal_error",
+      message: "upstream permission denied",
+    });
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "panel_api.handler_error");
+    expect(log?.level).toBe("warn");
+    expect(log?.fields?.["failureKind"]).toBe("forbidden");
+    expect(typeof log?.fields?.["reference"]).toBe("string");
+  });
 });
 
 describe("panel API: configs", () => {
@@ -1481,6 +1568,134 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
 
     const missing = await api(get("/panel/api/runs/nope"), deps);
     expect(missing.status).toBe(404);
+  });
+
+  it("run detail exposes trigger source metadata and the configured/dispatched agent model", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const saved = saveConfig(ctx, {
+      yaml: stringify({
+        repo: "owner/repo",
+        environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+        triggers: [
+          {
+            name: "fix",
+            on: "github.issue_comment_created",
+            max_runtime: "2h",
+            filters: { pattern: "@forge", from_users: ["me"] },
+            steps: [
+              {
+                id: "fix",
+                environment: "linux",
+                max_runtime: "1h",
+                idle_timeout: "10m",
+                agent: { provider: "claude", model: "sonnet", mode: "bypassPermissions" },
+                prompt: [{ text: "fix it" }],
+              },
+            ],
+          },
+        ],
+      }),
+      author: USERNAME,
+      baseVersion: null,
+    });
+    if (!saved.ok) throw new Error("seed project failed");
+    const receiptId = seedReceipt(ctx, {
+      id: "receipt-source",
+      event_name: "issue_comment",
+      sender_login: "alice",
+    });
+    const runId = seedRun(ctx, {
+      id: "run-source",
+      receipt_id: receiptId,
+      project_id: saved.projectId,
+      item_number: 42,
+      comment_id: 12345,
+    });
+    ctx.sql.run(
+      "UPDATE trigger_runs SET context = ? WHERE id = ?",
+      JSON.stringify({
+        repo: "owner/repo",
+        number: 42,
+        title: "Widget breaks on Windows",
+        url: "https://github.com/owner/repo/issues/42",
+        actor: "alice",
+        headSha: null,
+        labels: ["bug", "windows"],
+        isPullRequest: false,
+        contextText: "Title: Widget breaks on Windows",
+      }),
+      runId,
+    );
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('step-source', ?, 0, 'fix', 'exec-source', 'running', ?, ?)",
+      runId,
+      ctx.now(),
+      ctx.now(),
+    );
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('exec-source', ?, 'step-source', 'daemon-1', 'running', 'agent-9', 'ws-9', ?, 'hash', ?, ?, ?)",
+      runId,
+      JSON.stringify({
+        agent: {
+          provider: "codex",
+          model: "gpt-5",
+          mode: "auto",
+          thinkingOptionId: "high",
+          options: { secret: "agent-options-secret" },
+        },
+        env: { TOKEN: "launch-env-secret" },
+      }),
+      ctx.now() + 3_600_000,
+      ctx.now(),
+      ctx.now(),
+    );
+
+    const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    expect(detail.trigger).toEqual({
+      eventName: "issue_comment",
+      action: "created",
+      senderLogin: "alice",
+      receivedAt: ctx.now(),
+      itemType: "issue",
+      itemNumber: 42,
+      title: "Widget breaks on Windows",
+      url: "https://github.com/owner/repo/issues/42",
+      actor: "alice",
+      labels: ["bug", "windows"],
+      headSha: null,
+      isPullRequest: false,
+    });
+    expect(detail.stepRuns[0].agent).toEqual({
+      provider: "claude",
+      model: "sonnet",
+      mode: "bypassPermissions",
+      thinkingOptionId: null,
+    });
+    expect(detail.executions[0].agent).toEqual({
+      provider: "codex",
+      model: "gpt-5",
+      mode: "auto",
+      thinkingOptionId: "high",
+    });
+    expect(JSON.stringify(detail)).not.toContain("agent-options-secret");
+    expect(JSON.stringify(detail)).not.toContain("launch-env-secret");
+
+    ctx.sql.run(
+      "UPDATE executions SET launch_intent = ? WHERE id = 'exec-source'",
+      JSON.stringify({ runId, stepRunId: "step-source", stepId: "fix" }),
+    );
+    const undispatchedDetail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    expect(undispatchedDetail.stepRuns[0].agent).toEqual({
+      provider: "claude",
+      model: "sonnet",
+      mode: "bypassPermissions",
+      thinkingOptionId: null,
+    });
+    expect(undispatchedDetail.executions[0].agent).toBeNull();
   });
 
   it("inbox lists dropped receipts; system returns checklist, last sync and counts", async () => {

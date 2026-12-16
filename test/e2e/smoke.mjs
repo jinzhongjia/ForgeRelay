@@ -516,6 +516,7 @@ async function main() {
             // finish_execution call at the end of the run.
             daemon.executionId = message.idempotencyKey;
             daemon.completionAuth = message.config?.mcpServers?.hub?.headers?.Authorization ?? null;
+            daemon.createAgentEnv = message.env ?? {};
             ws.send(
               JSON.stringify({
                 type: "session",
@@ -671,6 +672,47 @@ async function main() {
           typeof daemon.executionId === "string" && daemon.executionId !== "",
           "create_agent_request did not carry an execution idempotencyKey",
         );
+        // Issue #26: github step env carries the Hub credential endpoint and
+        // git hardening; POSTing there with the capability returns git
+        // credential format text with no-store and never echoes the capability.
+        const ghEnv = daemon.createAgentEnv ?? {};
+        const credentialUrl = ghEnv.FORGE_RELAY_GITHUB_CREDENTIAL_URL;
+        const credentialToken = ghEnv.FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN;
+        assert(
+          typeof credentialUrl === "string" &&
+            credentialUrl.endsWith(
+              `/agent-executions/${encodeURIComponent(daemon.executionId)}/github-credential`,
+            ),
+          `unexpected FORGE_RELAY_GITHUB_CREDENTIAL_URL: ${credentialUrl}`,
+        );
+        assert(
+          ghEnv.GIT_CONFIG_COUNT === "8" &&
+            ghEnv.GIT_CONFIG_KEY_6 === "credential.https://github.com.helper" &&
+            String(ghEnv.GIT_CONFIG_VALUE_6 ?? "").includes("$FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN"),
+          "create_agent_request env missing git credential helper config",
+        );
+        assert(
+          typeof credentialToken === "string" && credentialToken.length > 20,
+          "create_agent_request env missing credential capability",
+        );
+        const credRes = await fetch(credentialUrl, {
+          method: "POST",
+          headers: { authorization: `Bearer ${credentialToken}` },
+        });
+        const credText = await credRes.text();
+        assert(
+          credRes.status === 200,
+          `credential endpoint failed: ${credRes.status} ${credText.slice(0, 200)}`,
+        );
+        assert(
+          credRes.headers.get("cache-control") === "no-store",
+          "credential endpoint must be Cache-Control: no-store",
+        );
+        assert(
+          /^username=x-access-token\npassword=ghs_fake_\d+\n$/u.test(credText),
+          `unexpected credential response: ${credText.slice(0, 200)}`,
+        );
+        assert(!credText.includes(credentialToken), "credential response echoed the capability");
         const sendUpdate = (status) =>
           ws.send(
             JSON.stringify({

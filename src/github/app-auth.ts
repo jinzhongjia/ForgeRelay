@@ -5,36 +5,59 @@
 
 import { base64urlDecode, base64urlEncode, decryptToken, encryptToken } from "../security/crypto";
 import type { Sql } from "../db/sql";
+import type { GitHubAppBotIdentity } from "./types";
+import {
+  UpstreamFailure,
+  classifyFailure,
+  classifyHttpStatus,
+  mergeRetryTiming,
+  parseRateLimitRemainingHeader,
+  parseRateLimitResetHeader,
+  parseRetryAfterHeader,
+  type FailureKind,
+  type RetryTiming,
+} from "../failures";
+
+export type { GitHubAppBotIdentity } from "./types";
 
 export interface GitHubApiErrorOptions {
+  kind?: FailureKind;
   /** Milliseconds the upstream asked the client to wait, measured at response time. */
   retryAfterMs?: number;
   /** Absolute epoch milliseconds after which the upstream accepts a retry. */
+  retryAtMs?: number;
+  /** Legacy absolute form of the same retry lower bound. */
   retryAfterAt?: number;
-  /** Absolute epoch milliseconds from x-ratelimit-reset, when present. */
+  /** Absolute epoch milliseconds from an applicable x-ratelimit-reset. */
   rateLimitResetAt?: number;
   /** True for 429 and for GitHub's 403 primary/secondary rate-limit responses. */
   rateLimited?: boolean;
+  cause?: unknown;
 }
 
-export class GitHubApiError extends Error {
+export class GitHubApiError extends UpstreamFailure {
   readonly status: number;
   /** Alias for `status` (some callers use the statusCode name). */
   readonly statusCode: number;
-  readonly retryAfterMs: number | undefined;
   readonly retryAfterAt: number | undefined;
   readonly rateLimitResetAt: number | undefined;
   readonly rateLimited: boolean;
 
   constructor(status: number, message: string, options: GitHubApiErrorOptions = {}) {
-    super(message);
+    const rateLimited =
+      options.rateLimited === true || status === 429 || options.kind === "rateLimited";
+    const kind = options.kind ?? classifyHttpStatus(status, rateLimited) ?? "internal";
+    super(message, kind, {
+      retryAfterMs: options.retryAfterMs,
+      retryAtMs: options.retryAtMs,
+      cause: options.cause,
+    });
     this.name = "GitHubApiError";
     this.status = status;
     this.statusCode = status;
-    this.retryAfterMs = options.retryAfterMs;
     this.retryAfterAt = options.retryAfterAt;
     this.rateLimitResetAt = options.rateLimitResetAt;
-    this.rateLimited = options.rateLimited === true;
+    this.rateLimited = rateLimited;
   }
 }
 
@@ -172,8 +195,8 @@ export interface GitHubFetchOptions {
   method?: string;
   token: string;
   body?: unknown;
-  /** Injected response-time clock used to interpret rate-limit reset headers. */
-  now: () => number;
+  /** Injected response-time clock used to interpret retry and rate-limit headers. */
+  now?: NowOption;
 }
 
 export interface GitHubFetchResult {
@@ -234,9 +257,9 @@ export interface GitHubRateLimitMetadata {
 }
 
 /**
- * Extract Retry-After / x-ratelimit-reset metadata and recognise GitHub's
- * rate-limited 403s (primary or secondary) in addition to HTTP 429.
- * `nowMs` is injected by the client; no wall clock is read here.
+ * Extract retry metadata in the legacy shape used by the durable-notification
+ * scheduler. The underlying classification lives below so the absolute
+ * `retryAtMs` form and this compatibility form cannot disagree.
  */
 export function gitHubRateLimitMetadata(
   status: number,
@@ -244,45 +267,16 @@ export function gitHubRateLimitMetadata(
   headers: unknown,
   nowMs: number,
 ): GitHubRateLimitMetadata {
-  let retryAfterMs: number | undefined;
-  let retryAfterAt: number | undefined;
-  const retryAfter = getResponseHeader(headers, "retry-after");
-  if (retryAfter !== null && retryAfter.trim() !== "") {
-    const seconds = Number(retryAfter);
-    if (Number.isFinite(seconds) && seconds >= 0) {
-      retryAfterMs = Math.ceil(seconds * 1000);
-      retryAfterAt = nowMs + retryAfterMs;
-    } else {
-      const dateAt = Date.parse(retryAfter);
-      if (!Number.isNaN(dateAt)) {
-        retryAfterMs = Math.max(0, dateAt - nowMs);
-        retryAfterAt = dateAt;
-      }
-    }
-  }
+  return legacyRateLimitMetadata(classifyGitHubHttpError(status, headers, message, nowMs));
+}
 
-  let rateLimitResetAt: number | undefined;
-  const reset = getResponseHeader(headers, "x-ratelimit-reset");
-  if (reset !== null && reset.trim() !== "") {
-    const epochSeconds = Number(reset);
-    if (Number.isFinite(epochSeconds) && epochSeconds > 0) {
-      rateLimitResetAt = Math.ceil(epochSeconds * 1000);
-      if (retryAfterMs === undefined) {
-        retryAfterMs = Math.max(0, rateLimitResetAt - nowMs);
-        retryAfterAt = rateLimitResetAt;
-      }
-    }
-  }
-
-  const remaining = getResponseHeader(headers, "x-ratelimit-remaining");
-  const rateLimited =
-    status === 429 ||
-    (status === 403 &&
-      (remaining === "0" ||
-        retryAfterMs !== undefined ||
-        /\b(?:secondary\s+rate|rate\s+limit|abuse\s+detection)\b/iu.test(message)));
-
-  return { retryAfterMs, retryAfterAt, rateLimitResetAt, rateLimited };
+function legacyRateLimitMetadata(classified: GitHubErrorClassification): GitHubRateLimitMetadata {
+  return {
+    retryAfterMs: classified.timing.retryAfterMs,
+    retryAfterAt: classified.retryAfterAt,
+    rateLimitResetAt: classified.rateLimitResetAt,
+    rateLimited: classified.rateLimited,
+  };
 }
 
 async function readResponseBody(response: Response): Promise<unknown> {
@@ -312,10 +306,78 @@ async function readResponseBody(response: Response): Promise<unknown> {
 /** Hard timeout for every GitHub API fetch (F14). */
 export const GITHUB_FETCH_TIMEOUT_MS = 10_000;
 
+const RATE_LIMIT_MESSAGE = /rate[ -]?limit|secondary rate/iu;
+
+interface GitHubErrorClassification {
+  kind: FailureKind;
+  timing: RetryTiming;
+  rateLimited: boolean;
+  retryAfterAt: number | undefined;
+  rateLimitResetAt: number | undefined;
+}
+
+function hasRetryTiming(timing: RetryTiming): boolean {
+  return timing.retryAfterMs !== undefined || timing.retryAtMs !== undefined;
+}
+
+/**
+ * GitHub can report either primary or secondary rate limiting as a 403. The
+ * distinguishing evidence is explicit: remaining=0, a valid Retry-After, or
+ * GitHub's rate-limit message. x-ratelimit-reset alone is not evidence — it
+ * is present on ordinary responses — so a plain permission 403 stays forbidden.
+ */
+function classifyGitHubHttpError(
+  status: number,
+  headers: unknown,
+  message: string,
+  nowMs: number,
+): GitHubErrorClassification {
+  const retryAfter = parseRetryAfterHeader(getResponseHeader(headers, "retry-after"), nowMs);
+  const resetAtMs = parseRateLimitResetHeader(getResponseHeader(headers, "x-ratelimit-reset"));
+  const remaining = parseRateLimitRemainingHeader(
+    getResponseHeader(headers, "x-ratelimit-remaining"),
+  );
+  const rateLimitSignal =
+    status === 429 ||
+    (status === 403 &&
+      (remaining === 0 || hasRetryTiming(retryAfter) || RATE_LIMIT_MESSAGE.test(message)));
+  const kind = classifyHttpStatus(status, rateLimitSignal) ?? "internal";
+  const primaryResetAtMs = kind === "rateLimited" && remaining === 0 ? resetAtMs : undefined;
+  const timing = mergeRetryTiming(
+    retryAfter,
+    primaryResetAtMs !== undefined ? { retryAtMs: primaryResetAtMs } : {},
+  );
+  let retryAfterAt: number | undefined;
+  if (timing.retryAfterMs !== undefined) {
+    retryAfterAt = Math.min(Number.MAX_SAFE_INTEGER, nowMs + timing.retryAfterMs);
+  }
+  if (timing.retryAtMs !== undefined) {
+    retryAfterAt =
+      retryAfterAt === undefined ? timing.retryAtMs : Math.max(retryAfterAt, timing.retryAtMs);
+  }
+  return {
+    kind,
+    timing,
+    rateLimited: kind === "rateLimited",
+    retryAfterAt,
+    rateLimitResetAt: primaryResetAtMs,
+  };
+}
+
+function transportFailure(error: unknown): UpstreamFailure {
+  const kind = classifyFailure(error) === "timeout" ? "timeout" : "network";
+  return new UpstreamFailure(
+    kind === "timeout" ? "GitHub API request timed out" : "GitHub API network request failed",
+    kind,
+    { cause: error },
+  );
+}
+
 /**
  * One GitHub API request with the standard headers. Never logs tokens.
- * Non-2xx -> GitHubApiError(status, message-from-body). Every fetch carries
- * an AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS) (F14).
+ * Non-2xx -> GitHubApiError(status, message-from-body, failure kind/timing).
+ * Fetch rejection/timeout -> UpstreamFailure(network/timeout) with the original
+ * error as cause. Every fetch carries AbortSignal.timeout(10s) (F14).
  */
 export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitHubFetchResult> {
   const headers: Record<string, string> = {
@@ -333,18 +395,35 @@ export async function githubFetchJson(options: GitHubFetchOptions): Promise<GitH
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
-  const response = (await options.fetchFn(options.url, init)) as Response;
+
+  let response: Response;
+  try {
+    response = (await options.fetchFn(options.url, init)) as Response;
+  } catch (error) {
+    throw transportFailure(error);
+  }
+
   const status = typeof response.status === "number" ? response.status : response.ok ? 200 : 500;
-  const data = await readResponseBody(response);
+  let data: unknown;
+  try {
+    data = await readResponseBody(response);
+  } catch (error) {
+    throw transportFailure(error);
+  }
   const ok = status >= 200 && status < 300;
   if (!ok) {
     const message = messageFromBody(data, status);
-    const responseAt = options.now();
-    throw new GitHubApiError(
-      status,
-      message,
-      gitHubRateLimitMetadata(status, message, response.headers, responseAt),
-    );
+    const responseAt = resolveNow(options.now);
+    const classified = classifyGitHubHttpError(status, response.headers, message, responseAt);
+    const legacy = legacyRateLimitMetadata(classified);
+    throw new GitHubApiError(status, message, {
+      kind: classified.kind,
+      retryAfterMs: legacy.retryAfterMs,
+      retryAtMs: classified.timing.retryAtMs,
+      retryAfterAt: legacy.retryAfterAt,
+      rateLimitResetAt: legacy.rateLimitResetAt,
+      rateLimited: legacy.rateLimited,
+    });
   }
   return { data, status, headers: response.headers };
 }
@@ -510,6 +589,15 @@ export class InstallationTokens {
     repos: readonly string[],
     permissions: Record<string, "read" | "write" | "admin">,
   ): Promise<{ token: string; expiresAt: number }> {
+    // Fail closed: GitHub may treat an omitted/empty permissions object as
+    // "all permissions of the installation", and an empty repository list
+    // would widen the token beyond the trigger repository.
+    if (repos.length === 0) {
+      throw new Error("mintScoped requires at least one repository");
+    }
+    if (Object.keys(permissions).length === 0) {
+      throw new Error("mintScoped requires at least one permission");
+    }
     const repositories = repos.map((repo) => repositoryNameOnly(repo));
     return this.requestToken(installationId, {
       repositories,
@@ -623,7 +711,9 @@ export class InstallationTokens {
       expiresAt?: unknown;
     };
     if (typeof data.token !== "string" || data.token.length === 0) {
-      throw new GitHubApiError(result.status, "GitHub installation token response missing token");
+      throw new GitHubApiError(result.status, "GitHub installation token response missing token", {
+        kind: "upstreamUnavailable",
+      });
     }
     const parsedExpiry = parseGitHubTime(data.expires_at ?? data.expiresAt);
     const expiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : this.nowMs() + 60 * 60 * 1000;
@@ -634,3 +724,86 @@ export class InstallationTokens {
 export function createInstallationTokens(options: InstallationTokensOptions): InstallationTokens {
   return new InstallationTokens(options);
 }
+
+// ---------------------------------------------------------------------------
+// App bot identity: GET /app (slug) + GET /users/<slug>[bot] (user id)
+// ---------------------------------------------------------------------------
+
+export interface FetchAppBotIdentityOptions {
+  appId: string | number;
+  privateKeyPem?: string;
+  privateKey?: string;
+  fetch?: FetchLike;
+  fetchFn?: FetchLike;
+  now?: NowOption;
+  apiBase?: string;
+  /** Installation access token used ONLY for GET /users/<slug>[bot]. */
+  installationToken: string;
+}
+
+function botIdFrom(value: unknown): number | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  if (typeof value === "string" && /^[1-9][0-9]*$/u.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Fetch the App's bot identity: the slug from GET /app with the App JWT,
+ * then the numeric user id from GET /users/<slug>[bot] (URL-encoded) with
+ * an installation access token. GitHub accepts an App JWT only on App
+ * endpoints — GET /users/... with the JWT returns 401 in production.
+ * Throws GitHubApiError / UpstreamFailure exactly like a token mint, so
+ * callers can fail the same way.
+ */
+export async function fetchAppBotIdentity(
+  options: FetchAppBotIdentityOptions,
+): Promise<GitHubAppBotIdentity> {
+  const fetchFn: FetchLike =
+    options.fetch ?? options.fetchFn ?? ((input, init) => fetch(input as string, init));
+  const apiBase = (options.apiBase ?? "https://api.github.com").replace(/\/+$/, "");
+  if (options.installationToken === "") {
+    throw new GitHubApiError(401, "GitHub installation token is required for bot user lookup", {
+      kind: "authentication",
+    });
+  }
+  const jwt = await createAppJwtInternal(
+    options.appId,
+    options.privateKeyPem ?? options.privateKey ?? "",
+    resolveNow(options.now),
+  );
+  const appResult = await githubFetchJson({
+    fetchFn,
+    url: `${apiBase}/app`,
+    method: "GET",
+    token: jwt,
+    now: options.now,
+  });
+  const appData = (appResult.data ?? {}) as { slug?: unknown };
+  if (typeof appData.slug !== "string" || appData.slug.trim() === "") {
+    throw new GitHubApiError(appResult.status, "GitHub App response missing slug", {
+      kind: "upstreamUnavailable",
+    });
+  }
+  const slug = appData.slug;
+  const userResult = await githubFetchJson({
+    fetchFn,
+    url: `${apiBase}/users/${encodeURIComponent(`${slug}[bot]`)}`,
+    method: "GET",
+    token: options.installationToken,
+    now: options.now,
+  });
+  const userData = (userResult.data ?? {}) as { id?: unknown };
+  const userId = botIdFrom(userData.id);
+  if (userId === null) {
+    throw new GitHubApiError(userResult.status, "GitHub bot user response missing id", {
+      kind: "upstreamUnavailable",
+    });
+  }
+  return { slug, userId };
+}
+
+/** Alias. */
+export const fetchGitHubAppBotIdentity = fetchAppBotIdentity;

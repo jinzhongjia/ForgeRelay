@@ -7,8 +7,15 @@ import { sessionCookieName } from "../../../src/auth/sessions";
 import { compileConfig } from "../../../src/config/compile";
 import { buildConfigYaml } from "../../acceptance/harness";
 import { handlePanelApi, type PanelApiDeps } from "../../../src/panel/api/router";
+import type { RunDetailResponse } from "../../../src/panel/api/types";
 import { makeStubServices } from "../../auth-panel";
 import type { PanelDeps } from "../../../src/panel/services";
+import { makeFormalClient, runFormalSetup } from "../helpers";
+import {
+  deriveGitHubCredentialToken,
+  handleExecutionGitHubCredential,
+} from "../../../src/executions/github-credential";
+import { sendCreateAgentRequest } from "../../../src/daemons/rpc";
 
 // L4.2 — Data exposure (docs/security/formal-plan.md L4; docs/auth-plan.md
 // §6, panel-spa-plan §2 "secrets and data exposure").
@@ -295,6 +302,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "archive_state",
       "archive_due_at",
       "archive_attempts",
+      "last_activity_at",
     ],
     api: [
       "id",
@@ -305,6 +313,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "startup_deadline_at",
       "idle_deadline_at",
       "hard_deadline_at",
+      "last_activity_at",
       "summary",
       "error",
       "created_at",
@@ -322,6 +331,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "startup_deadline_at",
       "idle_deadline_at",
       "hard_deadline_at",
+      "last_activity_at",
       "summary",
       "error",
       "prompt_partials",
@@ -596,6 +606,47 @@ const EXPECTED: Record<string, TableSpec> = {
     api: ["client_name", "scopes", "client_ip", "created_at", "expires_at"],
     debug: [],
   },
+  // v12 inbound webhook endpoints: GET /panel/api/webhooks exposes the
+  // endpoint id, project/trigger association, enabled flag, last use and
+  // timestamps. secret_hash and the per-endpoint rate window counters are
+  // never returned or debug-exported (the table is a DEBUG_NEVER_TABLES).
+  trigger_webhooks: {
+    columns: [
+      "endpoint_id",
+      "project_id",
+      "trigger_name",
+      "secret_hash",
+      "enabled",
+      "rate_window_start",
+      "rate_window_count",
+      "last_used_at",
+      "created_at",
+      "updated_at",
+    ],
+    api: [
+      "endpoint_id",
+      "project_id",
+      "trigger_name",
+      "enabled",
+      "last_used_at",
+      "created_at",
+      "updated_at",
+    ],
+    debug: [],
+  },
+  // Idempotency-Key ledger: internal only (request hash, run/receipt ids).
+  webhook_requests: {
+    columns: [
+      "endpoint_id",
+      "idempotency_key",
+      "request_hash",
+      "run_id",
+      "receipt_id",
+      "created_at",
+    ],
+    api: [],
+    debug: [],
+  },
 };
 
 describe("L4 data exposure: classification completeness", () => {
@@ -675,9 +726,17 @@ const PRESENCE_TOKEN: Record<string, { panel?: string; debug?: string }> = {
   "prompt_partial_revisions.deleted": { panel: '"deleted":true', debug: '"deleted":1' },
   "meta.key": { debug: '"schema_version"' },
   "audit_log.id": {},
+  "trigger_webhooks.enabled": { panel: '"enabled":true,"triggerActive"' },
 };
 /** Columns seeded NULL (or otherwise unobservable) — presence checks skipped. */
 const SKIP_PRESENCE = new Set(["sessions.revoked_at", "recovery_codes.used_at", "audit_log.id"]);
+
+const LAUNCH_AGENT_PROVIDER_CANARY = "CANARY_launch_intent_agent_provider_x9f27";
+const LAUNCH_AGENT_MODEL_CANARY = "CANARY_launch_intent_agent_model_x9f27";
+const LAUNCH_AGENT_MODE_CANARY = "CANARY_launch_intent_agent_mode_x9f27";
+const LAUNCH_AGENT_THINKING_CANARY = "CANARY_launch_intent_agent_thinking_x9f27";
+const LAUNCH_ENV_CANARY = "CANARY_executions_launch_intent_env_x9f27";
+const LAUNCH_OPTIONS_CANARY = "CANARY_executions_launch_intent_options_x9f27";
 
 function ins(ctx: TestContext, table: string, row: Record<string, string | number | null>): void {
   const cols = Object.keys(row);
@@ -937,7 +996,6 @@ async function seedCanaries(ctx: TestContext): Promise<{
     waiting_for_daemon_id: C("daemons", "id"),
   });
 
-  const launchEnvCanary = "CANARY_executions_launch_intent_env_x9f27";
   ins(ctx, "executions", {
     id: C("executions", "id"),
     run_id: C("trigger_runs", "id"),
@@ -948,13 +1006,21 @@ async function seedCanaries(ctx: TestContext): Promise<{
     workspace_id: C("executions", "workspace_id"),
     agent_session_id: C("executions", "agent_session_id"),
     launch_intent: JSON.stringify({
-      agent: C("executions", "launch_intent"),
-      env: { TOKEN: launchEnvCanary },
+      agent: {
+        provider: LAUNCH_AGENT_PROVIDER_CANARY,
+        model: LAUNCH_AGENT_MODEL_CANARY,
+        mode: LAUNCH_AGENT_MODE_CANARY,
+        thinkingOptionId: LAUNCH_AGENT_THINKING_CANARY,
+        options: { secret: LAUNCH_OPTIONS_CANARY },
+      },
+      env: { TOKEN: LAUNCH_ENV_CANARY },
+      plainField: C("executions", "launch_intent"),
     }),
     completion_token_hash: C("executions", "completion_token_hash"),
     startup_deadline_at: N("executions", "startup_deadline_at"),
     idle_deadline_at: N("executions", "idle_deadline_at"),
     hard_deadline_at: N("executions", "hard_deadline_at"),
+    last_activity_at: N("executions", "last_activity_at"),
     summary: C("executions", "summary"),
     error: C("executions", "error"),
     created_at: N("executions", "created_at"),
@@ -1046,6 +1112,29 @@ async function seedCanaries(ctx: TestContext): Promise<{
     detail: JSON.stringify({ x: C("audit_log", "detail") }),
   });
 
+  // v12 inbound webhooks: public view fields are classified api; the
+  // secret verifier / rate windows stay hidden and the ledger is internal.
+  ins(ctx, "trigger_webhooks", {
+    endpoint_id: C("trigger_webhooks", "endpoint_id"),
+    project_id: C("projects", "id"),
+    trigger_name: C("trigger_webhooks", "trigger_name"),
+    secret_hash: C("trigger_webhooks", "secret_hash"),
+    enabled: 1,
+    rate_window_start: N("trigger_webhooks", "rate_window_start"),
+    rate_window_count: N("trigger_webhooks", "rate_window_count"),
+    last_used_at: N("trigger_webhooks", "last_used_at"),
+    created_at: N("trigger_webhooks", "created_at"),
+    updated_at: N("trigger_webhooks", "updated_at"),
+  });
+  ins(ctx, "webhook_requests", {
+    endpoint_id: C("webhook_requests", "endpoint_id"),
+    idempotency_key: C("webhook_requests", "idempotency_key"),
+    request_hash: C("webhook_requests", "request_hash"),
+    run_id: C("webhook_requests", "run_id"),
+    receipt_id: C("webhook_requests", "receipt_id"),
+    created_at: N("webhook_requests", "created_at"),
+  });
+
   // Prompt-partial canaries: the path canary is a single valid relative
   // segment so the panel detail endpoint (`/panel/api/partials/<path>`)
   // resolves it in the sweep below.
@@ -1123,13 +1212,18 @@ describe("L4 data exposure: behavioural sweep", () => {
       `/panel/api/partials/${encodeURIComponent(C("prompt_partial_revisions", "path"))}?version=${N("prompt_partial_revisions", "version")}`,
       "/panel/api/account/sessions",
       "/panel/api/account/api-keys",
+      "/panel/api/webhooks",
       "/panel/api/system",
       "/panel/api/audit",
     ];
     const panelBodies: string[] = [];
+    const runDetailPath = `/panel/api/runs/${ids.runId}`;
+    let runDetail: RunDetailResponse | undefined;
     for (const path of panelPaths) {
       const res = await call(path, sessionCookie);
-      panelBodies.push(await res.text());
+      const text = await res.text();
+      panelBodies.push(text);
+      if (path === runDetailPath) runDetail = JSON.parse(text) as RunDetailResponse;
     }
     // Device lookup is a POST panel endpoint (not in the GET sweep
     // above): include it so the device_authorizations api/debug
@@ -1178,9 +1272,30 @@ describe("L4 data exposure: behavioural sweep", () => {
     );
     const logsText = JSON.stringify(ctx.fakes.logs);
 
+    // launch_intent projection: only the four whitelisted agent selection
+    // fields may reach the panel run detail; env/options canaries never do.
+    expect(runDetail?.executions[0]?.agent).toEqual({
+      provider: LAUNCH_AGENT_PROVIDER_CANARY,
+      model: LAUNCH_AGENT_MODEL_CANARY,
+      mode: LAUNCH_AGENT_MODE_CANARY,
+      thinkingOptionId: LAUNCH_AGENT_THINKING_CANARY,
+    });
+    expect(panelText, "launch_intent env canary leaked into panel API").not.toContain(
+      LAUNCH_ENV_CANARY,
+    );
+    expect(panelText, "launch_intent agent.options canary leaked into panel API").not.toContain(
+      LAUNCH_OPTIONS_CANARY,
+    );
+    expect(logsText, "launch_intent env canary leaked into ctx.log").not.toContain(
+      LAUNCH_ENV_CANARY,
+    );
+    expect(logsText, "launch_intent agent.options canary leaked into ctx.log").not.toContain(
+      LAUNCH_OPTIONS_CANARY,
+    );
+
     // launch_intent.env sanitization (column exported, env values stripped).
     expect(debugText, "launch_intent env canary must be stripped from debug export").not.toContain(
-      "CANARY_executions_launch_intent_env_x9f27",
+      LAUNCH_ENV_CANARY,
     );
     expect(panelText, "launch_intent must not appear in panel API").not.toContain(
       C("executions", "launch_intent"),
@@ -1234,4 +1349,129 @@ describe("L4 data exposure: behavioural sweep", () => {
       );
     expect(problems).toEqual([]);
   }, 120_000);
+});
+
+describe("L4 data exposure: github credential token and capability (issue #26)", () => {
+  it("never appear in any log, audit row, panel response or debug export", async () => {
+    const ctx = makeTestContext();
+    const client = makeFormalClient(ctx);
+    const setup = await runFormalSetup(client, ctx);
+    const now = ctx.now();
+    const secretToken = "ghs_canary_token_never_exposed_9f27";
+    const runId = "run-gh-canary";
+    const executionId = "exec-gh-canary";
+    const daemonId = "daemon-gh-canary";
+
+    ctx.fakes.github.results.mintScopedToken = {
+      token: secretToken,
+      expiresAt: now + 3_600_000,
+    };
+    ctx.fakes.sockets.setConnected(daemonId, 1);
+    ctx.sql.run(
+      "INSERT INTO daemons (id, slug, machine_id, name, permissions, credential_verifier, status, generation, max_concurrent, connected, created_at) " +
+        "VALUES (?, 'gh-canary', 'machine-gh-canary', 'Canary', '[\"hub.execute\"]', 'verifier', 'active', 1, 1, 1, ?)",
+      daemonId,
+      now,
+    );
+    ctx.sql.run(
+      "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, repo_full_name, installation_id, item_number, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+        "VALUES (?, 'receipt-gh-canary', 'project-gh-canary', 1, 'fix', 'running', 'owner/repo', 42, 7, '{}', 'prompt', '{}', ?, ?, ?)",
+      runId,
+      now + 3_600_000,
+      now,
+      now,
+    );
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('step-gh-canary', ?, 0, 'fix', ?, 'running', ?, ?)",
+      runId,
+      executionId,
+      now,
+      now,
+    );
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES (?, ?, 'step-gh-canary', ?, 'running', 'agent-canary', 'ws-canary', ?, 'hash', ?, ?, ?)",
+      executionId,
+      runId,
+      daemonId,
+      JSON.stringify({
+        github: { permissions: { contents: "write", issues: "read" } },
+        refreshableCredentials: true,
+        temporaryCredentials: true,
+        prompt: "canary prompt",
+      }),
+      now + 3_600_000,
+      now,
+      now,
+    );
+
+    const capability = await deriveGitHubCredentialToken(ctx.secrets.completionSecret, {
+      kind: "execution",
+      id: executionId,
+    });
+    const credentialRes = await handleExecutionGitHubCredential(
+      ctx,
+      executionId,
+      new Request(`https://hub.test/agent-executions/${executionId}/github-credential`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${capability}` },
+      }),
+    );
+    expect(credentialRes.status).toBe(200);
+    const credentialBody = await credentialRes.text();
+    expect(credentialBody).toContain(secretToken);
+    expect(credentialBody).not.toContain(capability);
+
+    // Exercise the create_agent path too so the capability passes through
+    // the env builder + persisted pending_rpcs redaction.
+    expect(await sendCreateAgentRequest(ctx, executionId)).not.toBeNull();
+    const pendingRow = ctx.sql.one<{ payload: string }>(
+      "SELECT payload FROM pending_rpcs WHERE execution_id = ? AND kind = 'create_agent'",
+      executionId,
+    );
+    expect(pendingRow?.payload).not.toContain(capability);
+    expect(pendingRow?.payload).not.toContain(secretToken);
+
+    const bodies: string[] = [];
+    const paths = [
+      "/panel/api/overview",
+      "/panel/api/runs",
+      `/panel/api/runs/${runId}`,
+      "/panel/api/audit",
+      "/panel/api/debug/tables",
+      "/panel/api/system",
+    ];
+    for (const path of paths) {
+      const res = await client.request("GET", path, null, { cookie: setup.sessionCookie });
+      bodies.push(await res.text());
+    }
+    for (const table of Object.keys(DEBUG_EXPORT_COLUMNS)) {
+      const res = await client.request(
+        "GET",
+        `/panel/api/debug/snapshot?table=${encodeURIComponent(table)}&limit=1000`,
+        null,
+        { cookie: setup.sessionCookie },
+      );
+      bodies.push(await res.text());
+    }
+    const panelAndDebug = bodies.join("\n");
+    expect(panelAndDebug).not.toContain(secretToken);
+    expect(panelAndDebug).not.toContain(capability);
+    // The token also never lands in stored launch intent / lease plaintext.
+    const storedRows = JSON.stringify({
+      executions: ctx.sql.all("SELECT * FROM executions"),
+      leases: ctx.sql.all("SELECT * FROM token_leases"),
+      pending: ctx.sql.all("SELECT * FROM pending_rpcs"),
+      meta: ctx.sql.all("SELECT * FROM meta"),
+    });
+    expect(storedRows).not.toContain(secretToken);
+    expect(storedRows).not.toContain(capability);
+    const logs = JSON.stringify(ctx.fakes.logs);
+    expect(logs).not.toContain(secretToken);
+    expect(logs).not.toContain(capability);
+    const auditRows = JSON.stringify(ctx.sql.all("SELECT * FROM audit_log"));
+    expect(auditRows).not.toContain(secretToken);
+    expect(auditRows).not.toContain(capability);
+  });
 });

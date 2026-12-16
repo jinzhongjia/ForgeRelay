@@ -1,8 +1,8 @@
 # ForgeRelay 安全性证明报告
 
-日期：2026-12-15。既有基线提交：`fd5f9f6`（L4/L5）、`d8fe8f7`（L3）、`8cc9470`（L1/L2）。2026-12-16 增补 issue #21 终态通知证据；该增补对应包含本文件的 `forge-issue-21` 分支 HEAD。
+日期：2026-12-15。既有基线提交：`fd5f9f6`（L4/L5）、`d8fe8f7`（L3）、`8cc9470`（L1/L2）。本文档合并 issue #7 Inbound Webhook 触发器（`webhook.received`）与 issue #21 终态通知的 L2/L3/L4/L5 增补证据。
 
-本报告汇总 `docs/security/formal-plan.md` 规定的五层验证结果。性质的完整定义见 `docs/security/threat-model.md`（S1–S29 安全性质，L1–L13 安全/活性性质，T1–T7 信任前提，C1–C8 攻击者能力）。**所有结论都由工具机器检查或对真实代码穷举得出，没有仅凭人工推导的结论。**
+本报告汇总 `docs/security/formal-plan.md` 规定的五层验证结果。性质的完整定义见 `docs/security/threat-model.md`（S1–S29 与 S-WH-1–S-WH-4 安全性质，L1–L13 安全/活性性质，T1–T7 信任前提，C1–C9 攻击者能力）。**所有结论都由工具机器检查或对真实代码穷举得出，没有仅凭人工推导的结论。**
 
 ## 1. 结论
 
@@ -23,11 +23,11 @@ scripts/formal/tlc.sh          # L2，需要 tools/tla/tla2tools.jar（v1.8.0，
 
 | 层 | 工具 / 版本 | 对象 | 规模 | 结果 | 非空洞性检查 |
 |---|---|---|---|---|---|
-| L1 威胁模型 | 文档 | 资产、9 条信任边界、C1–C8、T1–T7、S1–S29、L1–L13 | — | 完成 | — |
-| L2 状态机 | TLA+ tools v1.8.0（TLC），jar SHA-256 `23fd7a…091d`（官方发布值） | `Auth.tla`、`Dispatch.tla` | Auth：生成 7,924,035 个状态 / 1,260,665 个不同状态；Dispatch：7,627,843 / 1,181,438 | 全部不变量和时序性质成立 | 13 个改坏版本，每个都被 TLC 找到反例：TOTP 重放、恢复码重用、二次设置、吊销/过期会话仍可用、API key 执行修改、旧代际消息、随机幂等键、白名单关闭、路由被覆盖、回执去重关闭、监听前发送 prompt、向已吊销设备派发、他人完成 token |
-| L3 协议 | ProVerif 2.05（opam，OCaml 5.2.0） | webhook、daemon 认证、完成 token、登录（密码→MFA→会话）、API key | 10 个模型，28 条查询，不限会话数（登录重放场景为有界顺序模型） | 所有针对真实设计的查询为 true | 每个模型都有改坏或泄露版本，被针对的查询必须为 false，由脚本断言；其中包括已修复的历史漏洞"把校验值直接当凭证"，ProVerif 给出了攻击路径 |
-| L4 真实代码穷举 | vitest | 面板 API 路由、数据库 schema、全部端点和派发流程 | 鉴权判定表 17,400 格（从路由代码中解析出 58 条路由 × 12 种身份 × 25 种方法与 CSRF 组合）；33 张表 / 257 列逐列分类；65 个金丝雀值 × 447 份响应，外加日志、审计、GitHub 请求、daemon 消息 | 全部一致，无泄露 | 人工注入 4 个漏洞（关闭 CSRF、导出 `credential_verifier`、API key 越权、去掉 TOTP 防重放），每个都导致测试失败 |
-| L5 模型对应测试 | fast-check 4.11.0 | 在真实实现上随机执行操作序列，检查与 L2 相同的不变量；issue #21 增加终态通知重试/去重/替换不变量 | 认证：种子 20261215，1,000 组，每组最多 28 步；派发：种子 20261216，1,000 组，每组最多 16 步，包含 DO 驱逐、重连、旧代际消息、乱序响应；终态通知：种子 20261221，1,000 组，每组最多 24 步，包含网络/5xx/限流/永久错误、响应丢失、外部伪造标记、时间推进和重启等价形态 | 全部通过 | 同上，人工注入的 TOTP 重放漏洞被检出；终态通知检查器的“先标记后 API”旧形状和重复 bot 终评负例均被检出 |
+| L1 威胁模型 | 文档 | 资产、10 条信任边界、C1–C9、T1–T7、S1–S29 + S-WH-1–S-WH-4、L1–L13 | — | 完成 | — |
+| L2 状态机 | TLA+ tools v1.8.0（TLC），jar SHA-256 `23fd7a…091d`（官方发布值） | `Auth.tla`、`Dispatch.tla`、`InboundWebhook.tla`、`AlarmDedupe.tla` | Auth：生成 7,924,035 个状态 / 1,260,665 个不同状态；Dispatch：19,684,745 / 3,048,204；InboundWebhook：32,779 / 7,020；AlarmDedupe：180,407 / 38,026 | 全部不变量和时序性质成立 | 23 个改坏版本，每个都被 TLC 找到反例：TOTP 重放、恢复码重用、二次设置、吊销/过期会话仍可用、API key 执行修改、旧代际消息、随机幂等键、白名单关闭、路由被覆盖、回执去重关闭、监听前发送 prompt、向已吊销设备派发、他人完成 token；Inbound Webhook 的鉴权跳过、禁用端点仍接受、轮换后旧 secret 仍接受、超出限流、幂等键重复建 run、幂等键复用不同 body；Alarm 去重模型的失效、宽松跳过、失败态遗忘和无条件重写 |
+| L3 协议 | ProVerif 2.05（opam，OCaml 5.2.0） | GitHub webhook、inbound webhook 触发器、daemon 认证、完成 token、登录（密码→MFA→会话）、API key | 12 个模型，34 条查询，不限会话数（登录重放场景为有界顺序模型） | 所有针对真实设计的查询为 true | 每个模型都有改坏或泄露版本，被针对的查询必须为 false，由脚本断言；其中包括已修复的历史漏洞"把校验值直接当凭证"，以及 inbound webhook 的"把存储校验值当 Bearer secret 接受"；ProVerif 均给出了攻击路径 |
+| L4 真实代码穷举 | vitest | 面板 API 路由、数据库 schema、全部端点和派发流程 | 鉴权判定表 18,600 格（从路由代码中解析出 62 条路由 × 12 种身份 × 25 种方法与 CSRF 组合）；35 张表逐列分类；金丝雀值覆盖全部秘密字段，含 webhook secret 的创建/轮换一次性显示、日志、审计、GitHub 请求、daemon 消息与调试导出 | 全部一致，无泄露 | 人工注入 4 个漏洞（关闭 CSRF、导出 `credential_verifier`、API key 越权、去掉 TOTP 防重放），每个都导致测试失败 |
+| L5 模型对应测试 | fast-check 4.11.0 | 在真实实现上随机执行操作序列或性质输入，检查与 L2 相同的不变量；issue #21 增加终态通知重试/去重/替换不变量 | 认证：种子 20261215，1,000 组，每组最多 28 步；派发：种子 20261216，1,000 组，每组最多 16 步，包含 DO 驱逐、重连、旧代际消息、乱序响应；alarm 去重：种子 20261216，每条性质 1,000 次运行；inbound webhook：种子 20261217，1,000 组，每组最多 16 步，含创建/轮换/启用禁用/删除/错误与旧 secret/幂等键重放与冲突；终态通知：种子 20261221，1,000 组，每组最多 24 步，包含网络/5xx/限流/永久错误、响应丢失、外部伪造标记、时间推进和重启等价形态 | 全部通过 | 同上，人工注入的 TOTP 重放漏洞被检出；终态通知检查器的“先标记后 API”旧形状和重复 bot 终评负例均被检出 |
 
 ## 4. 性质与证据
 
@@ -77,7 +77,7 @@ B(a,u)=\min(E_a,\;\lfloor E_a/2+uE_a/2\rfloor),\qquad 0\le u\le 1,
 \]
 则 \(E_a/2\le B(a,u)\le E_a\le 900000\)。若错误带有上游建议，实现取
 \[
-R(e)=\max(0,\texttt{retryAfterAt}-now,\texttt{rateLimitResetAt}-now,\texttt{retryAfterMs}),
+R(e)=\max(0,\texttt{retryAfterAt}-now,\texttt{retryAtMs}-now,\texttt{rateLimitResetAt}-now,\texttt{retryAfterMs}),
 \qquad d=\max(R(e),B(a,u)).
 \]
 所以第 \(a\) 次失败后的等待时间既满足指数半抖动上/下界，也绝不早于 `Retry-After` 或 rate-limit reset。归纳地，第 1 次认领前 \(a=0\)，每次远程交付前最多把 \(a\) 增加 1；若 \(a=8\) 的失败被正常结算则立即 `abandoned`，若结算前崩溃，租约恢复路径在再次交付前先因 \(a\ge8\) 放弃。因此每种通知最多开始 8 次远程交付，没有第 9 次；权限/不存在等永久错误在第一次出现时直接结束。
@@ -89,6 +89,15 @@ R(e)=\max(0,\texttt{retryAfterAt}-now,\texttt{rateLimitResetAt}-now,\texttt{retr
 **5. 👍/👎 替换 safety。** 远程顺序固定为先添加终态 reaction、再删除已记录 👀；只有两次 API 都返回成功后，才把 run 的 `reaction_id/reaction_content` 与通知 `delivered` 放在同一 SQL 事务中提交。因此不存在“本地已标记终态 reaction，但远程既没有终态 reaction 也仍保留 👀”的新写路径。添加若响应丢失，重试利用 GitHub 同用户/目标/内容幂等，不会叠加第二个终态 reaction；删除若响应丢失，重试中的 404/成功都表示目标状态已经达到。与本地提交相比，崩溃最多回到待重试状态，不会把未完成的远程状态记为完成。对迁移前可能存在的 claim-first 行，若本地内容与终态相同但 reaction id 与幂等添加返回不一致，实现仍执行远程 add/delete 修复，而不是信任旧标记。
 
 **边界。** 这些定理不承诺在永久权限错误、目标被删除、GitHub 长期不可用超过 8 次、GitHub 不遵守上述作者/一致性/幂等语义、或运行时突破底层 fetch abort 超时界时仍然送达/互斥；前两类按设计记录原因并放弃，后几类属于明确的信任前提。数学上不能提供跨网络的严格 exactly-once 副作用；这里证明的是在该语义模型内“至多一条本 App 标记终评 + 终态 reaction 替换 + 有界最终收敛”。
+
+### 4.2 Issue #7 Inbound Webhook 触发器（`webhook.received`）增补证据
+
+| 性质 | 内容（简述） | 证据 |
+|---|---|---|
+| 端点鉴权（S-WH-1） | 只有持有当前 endpoint 正确 Bearer secret 的请求能启动 run；未知 endpoint / 缺失或错误 secret 统一 401；禁用/删除端点不接受 | L2 `UnauthorizedNeverAccepted`、`InactiveEndpointNeverAccepts`；L3 `inbound-webhook.pv`；L4 金丝雀/鉴权矩阵；L5 |
+| secret 保密与轮换（S-WH-1、S-WH-2） | 明文 secret 只在创建/轮换响应出现一次，数据库仅存 `HMAC(pepper, secret)`，不进入日志、审计、调试导出或面板列表；轮换后旧 secret 立即失效 | L2 `RotatedSecretNeverAccepted`；L3 `inbound-webhook.pv` 的 secret/pepper 保密查询及 `inbound-webhook-broken.pv`（校验值当密钥接受）反例；L4 数据暴露/金丝雀；L5 |
+| 幂等（S-WH-3） | 同一 `(endpoint, Idempotency-Key)` 至多对应一个 run：同 body 重放返回同一 run（200，不新增回执）；不同 body 复用返回 409，不新增写入 | L2 `LedgerAtMostOneRunPerKey`、`KeyReuseRejected`、`AcceptIsAtomic`；L4；L5 |
+| 限流、原子接受与权限边界（S-WH-3、S-WH-4） | 按 endpoint 固定窗口限流（60/min，超限 429 不落库）；回执、`pending_work`、幂等账本与预分配 runId 在同一事务写入；202 后的 run 走现有路由/调度流程且不依赖 GitHub installation/token | L2 `RateBounded`、`AcceptIsAtomic`；L4；L5；`src/webhooks/inbound.test.ts` 真实调度验收 |
 
 ## 5. 信任前提
 
@@ -104,8 +113,8 @@ R(e)=\max(0,\texttt{retryAfterAt}-now,\texttt{rateLimitResetAt}-now,\texttt{retr
 
 ## 6. 没有覆盖到的部分（需要知道的局限）
 
-1. **L2 的检查范围是有界的**：只有一个回执、一个运行、一个执行、一台 daemon、一个步骤；阈值等比缩小（锁定阈值 3 对应 10，MFA 尝试 2 对应 5）；时间最多 5 个刻度；同一时刻最多 2 个故障。多步骤、多设备调度和 `max_concurrent > 1` 由 L5 的随机测试覆盖，这部分是测试，不是穷举证明。
-2. **ProVerif 的局限**：无法证明 webhook 的"单射"性质（同一投递至多被接受一次），原因是它的并行语义里"先查后插"不是原子操作。这条性质由 L2（`ReceiptAtMostOnce`，以 DO 串行为前提）和 L5 覆盖。
+1. **L2 的检查范围是有界的**：只有一个回执、一个运行、一个执行、一台 daemon、一个步骤；阈值等比缩小（锁定阈值 3 对应 10，MFA 尝试 2 对应 5；webhook 限流 2 对应 60/min，最多 3 次接受，secret 版本 2 个、幂等键 2 个、body 2 种，一次只挂起一个请求，并发由 DO 串行化前提 T2 归约）；时间最多 5 个刻度；同一时刻最多 2 个故障。多步骤、多设备调度和 `max_concurrent > 1` 由 L5 的随机测试覆盖，这部分是测试，不是穷举证明。
+2. **ProVerif 的局限**：无法证明 webhook 的"单射"性质（同一投递至多被接受一次），原因是它的并行语义里"先查后插"不是原子操作。这条性质由 L2（`ReceiptAtMostOnce`，以 DO 串行为前提）和 L5 覆盖。Inbound webhook 的限流、禁用/删除、幂等账本与常量时间比较不在 DY 密码学模型内，分别由 L2/L4/L5 与代码审查（T1）覆盖。
 3. **模型与代码之间是"高置信度对应"，不是"证明等价"**：L5 在真实代码上检查同一组不变量，L4 对真实代码做有限域穷举；两者都不是形式化的精化证明。
 4. **超出模型的部分**：
    - 侧信道：常量时间比较依赖代码审查和 T1；

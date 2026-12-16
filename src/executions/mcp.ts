@@ -1,8 +1,20 @@
 import type { HubContext } from "../hub/context";
 import { formatHubComment } from "../hub/comment-format";
+import {
+  failureReference,
+  reportFailure,
+  shouldCorrelateFailure,
+  withReference,
+  type FailureKind,
+} from "../failures";
 import { verifyCompletionToken } from "./completion";
-import { getAgentSessionById } from "./sessions";
-import { finishExecution, getExecution, isTerminalExecutionStatus } from "./lifecycle";
+import { getAgentSessionById, sessionActiveExecutionIds } from "./sessions";
+import {
+  finishExecution,
+  getExecution,
+  isTerminalExecutionStatus,
+  recordExecutionActivity,
+} from "./lifecycle";
 
 // Execution completion MCP endpoint (plan §5): JSON-RPC 2.0 over HTTP POST
 // at /agent-executions/{executionId}/mcp, Bearer = completion token.
@@ -99,6 +111,46 @@ function toolFailure(text: string): Record<string, unknown> {
   return { content: [{ type: "text", text }], isError: true };
 }
 
+/** Fixed user-visible copy for reply delivery; never upstream text or stack. */
+function replyFailureMessage(kind: FailureKind, reference: string): string {
+  let message: string;
+  switch (kind) {
+    case "authentication":
+      message = "Output delivery failed because GitHub authentication failed.";
+      break;
+    case "forbidden":
+      message =
+        "Output delivery failed because the GitHub App does not have permission to comment on this issue or pull request.";
+      break;
+    case "notFound":
+      message = "Output delivery failed because the target issue or pull request was not found.";
+      break;
+    case "conflict":
+      message =
+        "Output delivery failed because GitHub reports a conflicting state for this issue or pull request.";
+      break;
+    case "validation":
+      message = "Output delivery failed because GitHub rejected the comment.";
+      break;
+    case "rateLimited":
+      message = "Output delivery failed because GitHub rate limited the request.";
+      break;
+    case "network":
+      message = "Output delivery failed because GitHub could not be reached.";
+      break;
+    case "timeout":
+      message = "Output delivery failed because the GitHub request timed out.";
+      break;
+    case "upstreamUnavailable":
+      message = "Output delivery failed because GitHub is unavailable.";
+      break;
+    case "internal":
+      message = "Output delivery failed.";
+      break;
+  }
+  return shouldCorrelateFailure(kind) ? withReference(message, reference) : message;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -124,6 +176,9 @@ export async function handleMcp(
   ) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  // Issue #29: an authenticated Hub MCP call is activity (throttled;
+  // a no-op once the execution is terminal).
+  recordExecutionActivity(ctx, executionId);
 
   let body: JsonRpcRequest;
   try {
@@ -196,6 +251,15 @@ export async function handleSessionMcp(
   const id = body.id ?? null;
   const params = isRecord(body.params) ? body.params : {};
 
+  // Issue #29: an authenticated session MCP call is activity. Session-
+  // level calls touch every live execution in the session; tools/call
+  // touches only the execution it targets (below).
+  if (method !== "tools/call") {
+    for (const liveId of sessionActiveExecutionIds(ctx, sessionId)) {
+      recordExecutionActivity(ctx, liveId);
+    }
+  }
+
   if (method.startsWith("notifications/")) {
     return new Response(null, { status: 202 });
   }
@@ -230,6 +294,7 @@ export async function handleSessionMcp(
       ) {
         return jsonRpcResult(id, toolFailure("Execution is not live in this agent session"));
       }
+      recordExecutionActivity(ctx, executionId);
       const { executionId: _executionId, ...rest } = args;
       return jsonRpcResult(id, await callTool(ctx, executionId, { name, arguments: rest }));
     }
@@ -293,8 +358,15 @@ async function callTool(
           publicUrl: ctx.publicUrl,
         }),
       );
-    } catch {
-      return toolFailure("Output delivery failed.");
+    } catch (error) {
+      const reference = failureReference(ctx.randomBytes);
+      const report = reportFailure(error, {
+        log: ctx.log,
+        event: "execution_mcp.reply_failed",
+        reference,
+        fields: { executionId, runId: run.id },
+      });
+      return toolFailure(replyFailureMessage(report.kind, report.reference));
     }
     // Count only replies that were actually posted (F22).
     const merged = { ...execution.launchIntent, _replyCount: replyCount + 1 };

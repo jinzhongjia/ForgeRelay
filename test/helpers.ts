@@ -46,6 +46,7 @@ export interface GitHubFakeResults {
   appBotLogin: string;
   listPullRequestFiles: string[];
   mintScopedToken: { token: string; expiresAt: number };
+  botIdentity: { slug: string; userId: number };
   listInstallations: Array<{
     id: number;
     account: string;
@@ -148,6 +149,7 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     appBotLogin: "forge-relay[bot]",
     listPullRequestFiles: [],
     mintScopedToken: { token: "test-installation-token", expiresAt: now() + 3_600_000 },
+    botIdentity: { slug: "forge-relay-test", userId: 987654 },
     listInstallations: [],
     listInstallationRepos: [],
     listFailedDeliveries: [],
@@ -194,6 +196,10 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     },
     async revokeToken(token): Promise<void> {
       record("revokeToken", [token]);
+    },
+    async getBotIdentity(installationId) {
+      record("getBotIdentity", [installationId]);
+      return results.botIdentity;
     },
     async listInstallations() {
       record("listInstallations", []);

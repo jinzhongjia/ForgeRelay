@@ -45,7 +45,20 @@ import type { Sql } from "./sql";
 // far). Persisted so DO eviction / daemon reconnect never archives twice.
 // Schema v11: widen the trigger_runs and executions status CHECKs with
 // 'cancelled' (steering a live continuation supersedes older executions).
-// Schema v12 (additive): pending_notifications — durable terminal comment /
+// Schema v12 (additive): inbound webhook triggers (`webhook.received`) —
+// trigger_webhooks (one endpoint per project+trigger: random endpoint id,
+// HMAC(pepper, secret) verifier ONLY, enabled flag, per-endpoint
+// fixed-window rate-limit counters) and webhook_requests (the
+// Idempotency-Key ledger: (endpoint, key) -> pre-assigned run id + the
+// receipt that carries the body through the normal pending_work pipeline).
+// The plaintext secret is never stored; it is shown once on create/rotate.
+// Schema v13 (additive): executions.last_activity_at (nullable INTEGER
+// epoch ms) — last time the agent showed activity (agent_update
+// running/initializing, any agent_stream event, authenticated Hub MCP
+// call), throttled to one write per minute. NULL baseline for deadline
+// extension is COALESCE(last_activity_at, created_at). See
+// src/executions/lifecycle.ts (issue #29).
+// Schema v14 (additive): pending_notifications — durable terminal comment /
 // reaction tasks with retry counts, next-attempt times, claim leases and
 // delivered/abandoned outcomes. Notification rows contain no credentials.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
@@ -260,7 +273,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 14;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -644,14 +657,61 @@ function migrateV11(sql: Sql): void {
 }
 
 /**
- * v12 migration (additive only, idempotent): durable terminal-notification
+ * v12 migration (additive only, idempotent): inbound webhook endpoints and
+ * the Idempotency-Key ledger (see header). `secret_hash` is
+ * HMAC-SHA256(pepper, secret) hex — a verifier, never the secret.
+ * `request_hash` is SHA-256 of the raw body, used to reject an
+ * Idempotency-Key reused with a different body (409).
+ */
+function migrateV12(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS trigger_webhooks (" +
+      "endpoint_id TEXT PRIMARY KEY, " +
+      "project_id TEXT NOT NULL, " +
+      "trigger_name TEXT NOT NULL, " +
+      "secret_hash TEXT NOT NULL, " +
+      "enabled INTEGER NOT NULL DEFAULT 1, " +
+      "rate_window_start INTEGER NOT NULL DEFAULT 0, " +
+      "rate_window_count INTEGER NOT NULL DEFAULT 0, " +
+      "last_used_at INTEGER, " +
+      "created_at INTEGER NOT NULL, " +
+      "updated_at INTEGER NOT NULL, " +
+      "UNIQUE(project_id, trigger_name)" +
+      ");" +
+      "CREATE TABLE IF NOT EXISTS webhook_requests (" +
+      "endpoint_id TEXT NOT NULL, " +
+      "idempotency_key TEXT NOT NULL, " +
+      "request_hash TEXT NOT NULL, " +
+      "run_id TEXT NOT NULL UNIQUE, " +
+      "receipt_id TEXT NOT NULL UNIQUE, " +
+      "created_at INTEGER NOT NULL, " +
+      "PRIMARY KEY(endpoint_id, idempotency_key)" +
+      ");",
+  );
+}
+
+/**
+ * v13 migration (additive only, idempotent): executions.last_activity_at
+ * for automatic deadline extension (issue #29). Added via ALTER (never in
+ * the SCHEMA_V1 CREATE) so a fresh DB and a migrated v12 DB end up with
+ * identical column order, exactly like v6/v9/v10. Existing rows keep NULL;
+ * readers use COALESCE(last_activity_at, created_at) as the baseline.
+ */
+function migrateV13(sql: Sql): void {
+  if (!columnNames(sql, "executions").has("last_activity_at")) {
+    sql.run("ALTER TABLE executions ADD COLUMN last_activity_at INTEGER");
+  }
+}
+
+/**
+ * v14 migration (additive only, idempotent): durable terminal-notification
  * tasks. One row per (run, type); `payload` is JSON TEXT (the formatted
  * comment body or the terminal reaction content), `attempts` counts started
  * delivery attempts, `next_attempt_at` is the earliest retry time and
  * `lease_expires_at` makes an interrupted in-flight attempt recoverable.
  * Terminal rows keep delivered_at/abandoned_at plus a non-secret reason.
  */
-function migrateV12(sql: Sql): void {
+function migrateV14(sql: Sql): void {
   sql.script(
     "CREATE TABLE IF NOT EXISTS pending_notifications (" +
       "id TEXT PRIMARY KEY, " +
@@ -688,6 +748,8 @@ export function migrate(sql: Sql): void {
   migrateV10(sql);
   migrateV11(sql);
   migrateV12(sql);
+  migrateV13(sql);
+  migrateV14(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

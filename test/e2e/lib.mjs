@@ -76,6 +76,20 @@ export function startFakeGitHub() {
         res.end(JSON.stringify(value));
       };
 
+      // App bot identity (issue #26): GET /app -> slug with the App JWT;
+      // GET /users/<slug>[bot] -> id with an installation token. Like real
+      // GitHub, a JWT is rejected on /users (401).
+      const authHeader = req.headers.authorization ?? "";
+      const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length) : "";
+      const isJwt = bearer.split(".").length === 3;
+      if (req.method === "GET" && path === "/app") {
+        if (!isJwt) return json(401, { message: "Bad credentials" });
+        return json(200, { id: 1, slug: "forge-relay-e2e" });
+      }
+      if (req.method === "GET" && /^\/users\/[^/]+$/u.test(path)) {
+        if (isJwt) return json(401, { message: "Bad credentials" });
+        return json(200, { id: 900001, login: "forge-relay-e2e[bot]", type: "Bot" });
+      }
       // Installation access tokens (unscoped + scoped mints).
       if (req.method === "POST" && /^\/app\/installations\/\d+\/access_tokens$/u.test(path)) {
         tokenSeq += 1;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
-import { MCP_MAX_REPLY_CHARS, handleMcp } from "./mcp";
+import { MCP_MAX_REPLY_CHARS, handleMcp, handleSessionMcp } from "./mcp";
+import { createAgentSession } from "./sessions";
 import { formatHubComment } from "../hub/comment-format";
 import {
   buildExecutionCapabilityMcpServer,
@@ -10,6 +11,7 @@ import {
 } from "./completion";
 import { createDispatcher } from "../daemons/dispatcher";
 import type { Dispatcher } from "../daemons/types";
+import { UpstreamFailure } from "../failures";
 
 describe("completion tokens", () => {
   it("derives deterministically, hashes for storage, and verifies in constant time", async () => {
@@ -93,6 +95,124 @@ function rpcRequest(token: string | undefined, body: unknown): Request {
 }
 
 describe("execution MCP endpoint", () => {
+  it("issue #29: authenticated MCP calls stamp activity; unauthenticated do not", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const t0 = ctx.now();
+    const lastActivity = () =>
+      ctx.sql.one<{ last_activity_at: number | null }>(
+        "SELECT last_activity_at FROM executions WHERE id = ?",
+        executionId,
+      )?.last_activity_at;
+
+    const denied = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest("wrong-token", { jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    );
+    expect(denied.status).toBe(401);
+    expect(lastActivity()).toBeNull();
+
+    const ok = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    );
+    expect(ok.status).toBe(200);
+    expect(lastActivity()).toBe(t0);
+
+    // Throttled: a second call 30 s later does not rewrite the stamp.
+    ctx.clock.advance(30_000);
+    await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    );
+    expect(lastActivity()).toBe(t0);
+  });
+
+  it("issue #29: session MCP calls touch every live execution; tools/call only its target", async () => {
+    const ctx = makeTestContext();
+    const sessionId = "session-mcp-activity";
+    const token = await deriveCompletionToken(ctx.secrets.completionSecret, `session:${sessionId}`);
+    createAgentSession(ctx, {
+      id: sessionId,
+      projectId: "project-mcp",
+      continuationKey: "activity",
+      daemonId: "daemon-mcp",
+      compatibility: "fp",
+      capabilityTokenHash: await hashCompletionToken(token),
+    });
+    const t0 = ctx.now();
+    const seedSessionExecution = (executionId: string): void => {
+      ctx.sql.run(
+        "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, repo_full_name, installation_id, item_number, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+          "VALUES (?, ?, 'project-mcp', 1, 'fix', 'running', 'owner/repo', 42, 7, '{}', 'prompt', '{}', ?, ?, ?)",
+        `run-${executionId}`,
+        `receipt-${executionId}`,
+        t0 + 3_600_000,
+        t0,
+        t0,
+      );
+      ctx.sql.run(
+        "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) VALUES (?, ?, 0, 'fix', ?, 'running', ?, ?)",
+        `step-${executionId}`,
+        `run-${executionId}`,
+        executionId,
+        t0,
+        t0,
+      );
+      ctx.sql.run(
+        "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_session_id, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+          "VALUES (?, ?, ?, 'daemon-mcp', 'running', ?, '{}', 'hash', ?, ?, ?)",
+        executionId,
+        `run-${executionId}`,
+        `step-${executionId}`,
+        sessionId,
+        t0 + 3_600_000,
+        t0,
+        t0,
+      );
+    };
+    seedSessionExecution("exec-s1");
+    seedSessionExecution("exec-s2");
+    const lastActivity = (executionId: string): number | null | undefined =>
+      ctx.sql.one<{ last_activity_at: number | null }>(
+        "SELECT last_activity_at FROM executions WHERE id = ?",
+        executionId,
+      )?.last_activity_at;
+    const sessionRequest = (body: unknown): Request =>
+      new Request(`https://hub.test/agent-sessions/${sessionId}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const init = await handleSessionMcp(
+      ctx,
+      sessionId,
+      sessionRequest({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    );
+    expect(init.status).toBe(200);
+    expect(lastActivity("exec-s1")).toBe(t0);
+    expect(lastActivity("exec-s2")).toBe(t0);
+
+    ctx.clock.advance(2 * 60_000);
+    const targeted = await handleSessionMcp(
+      ctx,
+      sessionId,
+      sessionRequest({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "unknown_tool", arguments: { executionId: "exec-s2" } },
+      }),
+    );
+    expect(targeted.status).toBe(200);
+    expect(lastActivity("exec-s1")).toBe(t0);
+    expect(lastActivity("exec-s2")).toBe(t0 + 2 * 60_000);
+  });
+
   it("initialize negotiates the protocol version and advertises the forge-relay server (F6)", async () => {
     const ctx = makeTestContext();
     const { executionId, token } = await seedLiveExecution(ctx);
@@ -339,6 +459,73 @@ describe("execution MCP endpoint", () => {
     expect(sixth.isError).toBe(true);
     expect(sixth.text).toContain("limit");
     expect(ctx.fakes.github.calls.filter((c) => c.method === "createComment")).toHaveLength(5);
+  });
+
+  it("reply delivery failure logs and returns the same redacted correlation reference", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    const secret = "ghp_0123456789abcdefABCDEF0123";
+    ctx.fakes.github.createComment = async () => {
+      throw new UpstreamFailure(`GitHub token ${secret} was rejected`, "network");
+    };
+
+    const response = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "reply", arguments: { body: "working on it" } },
+      }),
+    );
+    const json = (await response.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    const text = json.result.content[0]?.text ?? "";
+    expect(json.result.isError).toBe(true);
+    expect(text).toContain("Output delivery failed because GitHub could not be reached.");
+    const reference = /quote reference ([0-9a-f]{16}) when reporting it\./u.exec(text)?.[1];
+    expect(reference).toBeDefined();
+    expect(text).not.toContain(secret);
+
+    const log = ctx.fakes.logs.find((entry) => entry.event === "execution_mcp.reply_failed");
+    expect(log).toBeDefined();
+    expect(log?.level).toBe("error");
+    expect(log?.fields?.["reference"]).toBe(reference);
+    expect(log?.fields?.["failureKind"]).toBe("network");
+    expect(log?.fields?.["executionId"]).toBe(executionId);
+    expect(JSON.stringify(log?.fields)).not.toContain(secret);
+  });
+
+  it("reply permission failure has clear fixed copy and no correlation reference", async () => {
+    const ctx = makeTestContext();
+    const { executionId, token } = await seedLiveExecution(ctx);
+    ctx.fakes.github.createComment = async () => {
+      throw new UpstreamFailure("permission denied by GitHub", "forbidden");
+    };
+
+    const response = await handleMcp(
+      ctx,
+      executionId,
+      rpcRequest(token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "reply", arguments: { body: "working on it" } },
+      }),
+    );
+    const json = (await response.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    const text = json.result.content[0]?.text ?? "";
+    expect(text).toBe(
+      "Output delivery failed because the GitHub App does not have permission to comment on this issue or pull request.",
+    );
+    expect(text).not.toContain("reference");
+    const log = ctx.fakes.logs.find((entry) => entry.event === "execution_mcp.reply_failed");
+    expect(log?.level).toBe("warn");
+    expect(log?.fields?.["failureKind"]).toBe("forbidden");
   });
 
   it("finish_execution with status failed fails the run with the summary as reason", async () => {

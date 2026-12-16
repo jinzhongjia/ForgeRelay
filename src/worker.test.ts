@@ -116,6 +116,86 @@ describe("worker rate limiting (F11)", () => {
     expect(limited.status).toBe(429);
   });
 
+  it("forwards POST /webhooks/:endpointId untouched to the DO (auth boundary is in the DO)", async () => {
+    let seen: Request | undefined;
+    const capturing = {
+      fetch: async (request: Request): Promise<Response> => {
+        seen = request;
+        return Response.json({ ok: true, status: "accepted" }, { status: 202 });
+      },
+    };
+    const customEnv = {
+      HUB: { getByName: () => capturing },
+      WEBHOOK_SECRET: "test-secret",
+      PEPPER: "test-pepper",
+      COMPLETION_SECRET: "test-completion-secret",
+      GITHUB_APP_ID: "12345",
+      GITHUB_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----\n",
+    } as never;
+    const request = new Request("https://hub.test/webhooks/whk_abc123", {
+      method: "POST",
+      headers: { authorization: "Bearer frwh_test", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hi" }),
+    });
+    const response = await fetchWorker(request, customEnv);
+    expect(response.status).toBe(202);
+    expect(seen).toBeDefined();
+    expect(new URL(seen!.url).pathname).toBe("/webhooks/whk_abc123");
+    expect(seen!.headers.get("authorization")).toBe("Bearer frwh_test");
+  });
+
+  it("forwards the github-credential routes to the DO untouched (issue #26)", async () => {
+    const seen: Array<{ path: string; method: string; authorization: string | null }> = [];
+    const capturing = {
+      fetch: async (request: Request): Promise<Response> => {
+        seen.push({
+          path: new URL(request.url).pathname,
+          method: request.method,
+          authorization: request.headers.get("authorization"),
+        });
+        return new Response("username=x-access-token\npassword=tok\n", {
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      },
+    };
+    const customEnv = {
+      HUB: { getByName: () => capturing },
+      WEBHOOK_SECRET: "test-secret",
+      PEPPER: "test-pepper",
+      COMPLETION_SECRET: "test-completion-secret",
+      GITHUB_APP_ID: "12345",
+      GITHUB_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----\n",
+    } as never;
+    for (const path of [
+      "/agent-executions/exec-1/github-credential",
+      "/agent-sessions/sess-1/github-credential",
+    ]) {
+      const response = await fetchWorker(
+        new Request(`https://hub.test${path}`, {
+          method: "POST",
+          headers: { authorization: "Bearer capability-1" },
+        }),
+        customEnv,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      await response.text();
+    }
+    expect(seen).toEqual([
+      {
+        path: "/agent-executions/exec-1/github-credential",
+        method: "POST",
+        authorization: "Bearer capability-1",
+      },
+      {
+        path: "/agent-sessions/sess-1/github-credential",
+        method: "POST",
+        authorization: "Bearer capability-1",
+      },
+    ]);
+  });
+
   it("does not rate-limit other paths", async () => {
     for (let i = 0; i < 15; i += 1) {
       const response = await fetchWorker(request("/health", "192.0.2.1"), env);

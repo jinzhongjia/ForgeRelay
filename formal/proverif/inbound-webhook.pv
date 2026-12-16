@@ -1,0 +1,88 @@
+(* =====================================================================
+ * inbound-webhook.pv — inbound webhook endpoint Bearer-secret auth (L3)
+ * Code: src/webhooks/inbound.ts (handleInboundWebhook, hashWebhookSecret,
+ *       timingSafeEqual) + src/db/schema.ts v12 trigger_webhooks; issue #7.
+ *
+ * Protocol (modelled):
+ *   Panel creates an endpoint: endpoint id (public `whk_...`) and a fresh
+ *   secret (private `frwh_...`). Hub stores ONLY the verifier
+ *   stored = HMAC-SHA256(pepper, domain || secret). The plaintext secret
+ *   is returned to the caller once and never stored.
+ *   A client (external script/CI/Home Assistant) sends
+ *     POST /webhooks/:endpointId  Authorization: Bearer <secret>
+ *   over TLS (private channel) and Hub authenticates by recomputing
+ *   HMAC(pepper, presented) and comparing to the stored verifier.
+ *
+ * Leaks modelled on the public channel c:
+ *   - endpoint id (public URL)
+ *   - stored verifier HMAC(pepper, secret) (read-only DB/debug leak
+ *     without pepper; trigger_webhooks is in DEBUG_NEVER_TABLES in the
+ *     real code, this is attacker-stronger)
+ *   - attacker's own requests guarded by the endpoint's own auth check
+ *
+ * Abstractions / trust assumptions (explicit):
+ *   - HMAC-SHA256 is a Dolev-Yao one-way MAC: no forgery without pepper,
+ *     no inversion from the verifier. Constant-time comparison and
+ *     base64url/domain separation are implementation/test concerns (L4/T1).
+ *   - Honest client -> Hub runs over a private channel (HTTPS/TLS to the
+ *     Worker, trust assumption T2); the network attacker gets public
+ *     channel c to the same replicated Hub handler, never seeing the
+ *     honest request contents.
+ *   - Rate limiting, disabled endpoints, idempotency and body validation
+ *     are state/availability logic covered by L2 (InboundWebhook.tla) and
+ *     L4/L5 tests; they cannot turn a forged credential into an accepted
+ *     one, which is the crypto property proved here.
+ *
+ * Queries:
+ *   Q1 authenticity: an accepted request for endpoint ep with credential s
+ *      implies the honest client sent exactly s for ep (correspondence).
+ *   Q2 secrecy: attacker never learns webhookSecret (even with the stored
+ *      verifier and endpoint id published).
+ *   Q3 secrecy: attacker never learns pepper (DB leak alone insufficient).
+ * ===================================================================== *)
+
+free c: channel.
+free pepper: bitstring [private].
+free webhookSecret: bitstring [private].
+free endpointId: bitstring.
+free authReq: bitstring.
+free acceptedOk: bitstring.
+free error: bitstring.
+
+fun hmac(bitstring, bitstring): bitstring.
+
+table endpoints(bitstring, bitstring).
+
+event clientSent(bitstring, bitstring).
+event accepted(bitstring, bitstring).
+
+query ep:bitstring, s:bitstring;
+      event(accepted(ep, s)) ==> event(clientSent(ep, s)).
+query attacker(webhookSecret).
+query attacker(pepper).
+
+let Client(ch:channel) =
+  event clientSent(endpointId, webhookSecret);
+  out(ch, (authReq, endpointId, webhookSecret));
+  in(ch, resp:bitstring).
+
+let Hub(ch:channel) =
+  in(ch, (=authReq, ep:bitstring, bearer:bitstring));
+  get endpoints(ep, stored:bitstring) in
+  if hmac(pepper, bearer) = stored then
+    (event accepted(ep, bearer); out(ch, acceptedOk))
+  else out(ch, error)
+  else out(ch, error).
+
+process
+  new sec: channel;
+  insert endpoints(endpointId, hmac(pepper, webhookSecret));
+  (
+    Client(sec)
+    | (!Hub(sec)) | (!Hub(c))
+    |
+    (* DB/public leak: endpoint id and stored verifier only, no pepper *)
+    out(c, endpointId)
+    |
+    out(c, hmac(pepper, webhookSecret))
+  )

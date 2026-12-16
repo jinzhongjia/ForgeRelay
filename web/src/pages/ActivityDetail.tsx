@@ -1,7 +1,11 @@
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { A, useParams } from "@solidjs/router";
 import { api } from "../api/client";
-import type { RunDetailResponse } from "../../../src/panel/api/types";
+import type {
+  AgentSelection,
+  RunDetailResponse,
+  RunTriggerInfo,
+} from "../../../src/panel/api/types";
 import {
   Button,
   Card,
@@ -25,6 +29,7 @@ import {
   hasResourceData,
   refetchOrThrow,
   repoRef,
+  safeHttpsUrl,
   seg,
   stringifyUnknown,
   trackResourceUpdated,
@@ -83,6 +88,41 @@ export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
       detail: terminal ? run.status : undefined,
     },
   ];
+}
+
+/** Human summary of the configured/dispatched agent selection. */
+export function agentLabel(agent: AgentSelection | null | undefined): string {
+  if (agent === null || agent === undefined) return "—";
+  const parts: string[] = [];
+  if (agent.provider !== null) parts.push(agent.provider);
+  parts.push(agent.model ?? "默认模型");
+  if (agent.mode !== null) parts.push(agent.mode);
+  if (agent.thinkingOptionId !== null) parts.push(`思考:${agent.thinkingOptionId}`);
+  return parts.join(" · ");
+}
+
+/** Distinct agent summaries in input order. */
+export function uniqueAgentLabels(
+  entries: ReadonlyArray<{ agent: AgentSelection | null }>,
+): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const entry of entries) {
+    if (entry.agent === null) continue;
+    const label = agentLabel(entry.agent);
+    if (seen.has(label)) continue;
+    seen.add(label);
+    labels.push(label);
+  }
+  return labels;
+}
+
+/** Display label for the triggering issue/PR, preferring a safe https link. */
+export function triggerItemText(trigger: RunTriggerInfo, repoFullName: string): string {
+  const ref = repoRef(repoFullName, trigger.itemNumber);
+  if (trigger.itemType === "pull_request") return `PR · ${ref}`;
+  if (trigger.itemType === "issue") return `Issue · ${ref}`;
+  return ref;
 }
 
 function Timeline(props: { detail: RunDetailResponse }) {
@@ -199,6 +239,74 @@ export function ActivityDetailPage() {
                   </Show>
                 </Card>
 
+                <Card title="触发来源">
+                  <KeyValue
+                    items={[
+                      {
+                        label: "GitHub 事件",
+                        value:
+                          detail().trigger.eventName === null
+                            ? "—"
+                            : detail().trigger.action === null
+                              ? detail().trigger.eventName!
+                              : `${detail().trigger.eventName} · ${detail().trigger.action}`,
+                      },
+                      {
+                        label: "Issue / PR",
+                        value: (
+                          <Show
+                            when={safeHttpsUrl(detail().trigger.url)}
+                            fallback={triggerItemText(detail().trigger, detail().run.repoFullName)}
+                          >
+                            <a
+                              href={safeHttpsUrl(detail().trigger.url)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {triggerItemText(detail().trigger, detail().run.repoFullName)}
+                            </a>
+                          </Show>
+                        ),
+                      },
+                      { label: "标题", value: detail().trigger.title ?? "—" },
+                      {
+                        label: "触发者",
+                        value: detail().trigger.actor ?? detail().trigger.senderLogin ?? "—",
+                      },
+                      {
+                        label: "标签",
+                        value:
+                          detail().trigger.labels.length > 0
+                            ? detail().trigger.labels.join("、")
+                            : "—",
+                      },
+                      {
+                        label: "Commit",
+                        value:
+                          detail().trigger.headSha === null ? (
+                            "—"
+                          ) : (
+                            <IdText value={detail().trigger.headSha!} head={10} tail={6} />
+                          ),
+                      },
+                      {
+                        label: "触发评论 ID",
+                        value:
+                          detail().run.commentId === null ? "—" : String(detail().run.commentId),
+                      },
+                      {
+                        label: "收到时间",
+                        value:
+                          detail().trigger.receivedAt === null ? (
+                            "—"
+                          ) : (
+                            <RelativeTime time={detail().trigger.receivedAt} />
+                          ),
+                      },
+                    ]}
+                  />
+                </Card>
+
                 <Card title="运行信息">
                   <KeyValue
                     items={[
@@ -211,6 +319,10 @@ export function ActivityDetailPage() {
                       {
                         label: "仓库 #编号",
                         value: repoRef(detail().run.repoFullName, detail().run.itemNumber),
+                      },
+                      {
+                        label: "执行模型",
+                        value: uniqueAgentLabels(detail().executions).join("；") || "—",
                       },
                       {
                         label: "项目",
@@ -300,7 +412,7 @@ export function ActivityDetailPage() {
                               routing().confidence === null ? "—" : String(routing().confidence),
                           },
                           { label: "原因", value: routing().reason ?? "—" },
-                          { label: "模型", value: routing().model ?? "—" },
+                          { label: "AI 路由模型", value: routing().model ?? "—" },
                           {
                             label: "决策时间",
                             value: <RelativeTime time={routing().createdAt} />,
@@ -321,6 +433,7 @@ export function ActivityDetailPage() {
                     columns={[
                       { label: "序号", align: "right" },
                       { label: "步骤" },
+                      { label: "Agent / 模型" },
                       { label: "步骤运行 ID" },
                       { label: "执行 ID" },
                       { label: "状态" },
@@ -333,6 +446,7 @@ export function ActivityDetailPage() {
                         <tr>
                           <td class="num">{step.ordinal}</td>
                           <td>{step.stepId}</td>
+                          <td>{agentLabel(step.agent)}</td>
                           <td>
                             <IdText value={step.id} />
                           </td>
@@ -365,7 +479,8 @@ export function ActivityDetailPage() {
                       { label: "执行 ID" },
                       { label: "状态" },
                       { label: "设备" },
-                      { label: "Agent ID" },
+                      { label: "Agent / 模型" },
+                      { label: "Agent ID / 工作区" },
                       { label: "截止时间（启动 / 空闲 / 硬截止）" },
                       { label: "摘要" },
                       { label: "错误" },
@@ -381,7 +496,21 @@ export function ActivityDetailPage() {
                             <StatusPill value={execution.status} />
                           </td>
                           <td title={execution.daemonId}>{execution.daemonId}</td>
-                          <td>{execution.agentId ?? "—"}</td>
+                          <td>{agentLabel(execution.agent)}</td>
+                          <td>
+                            <span class="cell-stack">
+                              <span>
+                                <Show when={execution.agentId !== null} fallback="—">
+                                  <IdText value={execution.agentId!} />
+                                </Show>
+                              </span>
+                              <Show when={execution.workspaceId !== null}>
+                                <span class="cell-sub">
+                                  工作区 <IdText value={execution.workspaceId!} />
+                                </span>
+                              </Show>
+                            </span>
+                          </td>
                           <td>
                             <span class="cell-stack">
                               <span>

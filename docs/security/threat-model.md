@@ -9,14 +9,16 @@ Paseo Hub behavior and the design disagree, the design wins (AGENTS.md rule 8).
 Layers referenced below, per property:
 
 - **L2** — TLA+ state-machine models checked with TLC: `formal/tla/Auth.tla`,
-  `formal/tla/Dispatch.tla`, run by `scripts/formal/tlc.sh`.
+  `formal/tla/Dispatch.tla`, `formal/tla/InboundWebhook.tla`,
+  `formal/tla/AlarmDedupe.tla`, run by `scripts/formal/tlc.sh`.
 - **L3** — ProVerif protocol models (Dolev–Yao attacker):
-  `formal/proverif/` (webhook HMAC, daemon enrollment/credential auth,
-  completion-token binding, login/MFA/session fixation, API-key auth/scope).
+  `formal/proverif/` (GitHub webhook HMAC, inbound-webhook Bearer auth,
+  daemon enrollment/credential auth, completion-token binding,
+  login/MFA/session fixation, API-key auth/scope).
 - **L4** — Exhaustive checks on the real code (`test/formal/`): authorization
   table over every registered route × principal × CSRF variant, schema
   data-exposure allowlist, secret-canary sweep over endpoints/logs/audit.
-- **L5** — Model-based tests (`test/formal/model-based/`, fast-check):
+- **L5** — Model-based tests (`test/formal/l5/`, fast-check):
   random operation sequences against the real auth/dispatcher code
   (including simulated eviction/reconnect/crashes) asserting the L2
   invariants after every step.
@@ -28,10 +30,12 @@ must prove, not that it already has.
 
 ## 1. System in one paragraph
 
-A stateless Cloudflare Worker verifies GitHub webhooks (HMAC) and panel
-requests, then calls the single `HubDO` Durable Object, which owns all
+A stateless Cloudflare Worker verifies GitHub webhooks (HMAC), inbound
+webhook trigger requests (per-endpoint Bearer secret), and panel requests,
+then calls the single `HubDO` Durable Object, which owns all
 state in SQLite (receipts, runs, routing decisions, executions, persisted
-pending RPCs, daemon registry, token leases, config revisions, audit log)
+pending RPCs, daemon registry, token leases, config revisions, webhook
+endpoint/idempotency tables, audit log)
 and all timers via one Alarm (plus a 10-minute Cron reconcile fallback).
 Owner devices run an unmodified Paseo daemon that dials out over a
 hibernatable WebSocket (Bearer credential, generation-fenced session,
@@ -39,7 +43,8 @@ persisted `pending_rpcs`). The single owner (`jinzhongjia`) uses the panel
 with password + mandatory TOTP sessions; scripts use scoped, expiring,
 revocable API keys for the read-only debug export only. Agents on daemons
 finish via an MCP endpoint authenticated by a per-execution completion
-token, and hold a scoped GitHub App installation token under a lease.
+token; GitHub-triggered agents may also hold a scoped GitHub App
+installation token under a lease, while `webhook.received` runs never mint one.
 
 ## 2. Assets
 
@@ -49,9 +54,11 @@ token, and hold a scoped GitHub App installation token under a lease.
 | TOTP secret, recovery codes | Second factor / account recovery | TOTP secret AES-GCM(pepper-derived); codes only as HMAC(pepper), shown once |
 | Session & MFA-challenge tokens | Authenticated principal | 32 random bytes, only SHA-256 stored; `__Host-` Secure HttpOnly SameSite=Strict cookies |
 | API keys (`frk_…`) | Debug-read principal | Only HMAC(pepper) stored; prefix is display-only; shown once |
+| Inbound webhook endpoint secrets (`frwh_…`) | Capability to launch one configured trigger | 32 random bytes; only HMAC-SHA256(pepper, domain + secret) stored; plaintext shown exactly once on create/rotate |
 | `SETUP_TOKEN`, `PEPPER`, webhook secret, completion secret, GitHub App private key | Root secrets | Cloudflare secrets only, never in DO SQLite, config, logs, or responses |
 | Daemon credentials, enrollment tokens | Device identity | Only HMAC-SHA256(pepper, credential) verifiers stored; enrollment tokens 10-min, single-use, verifier-only |
 | GitHub installation tokens | Repo write access as the App | Scoped to trigger repo × declared permissions, ≤1 h, AES-GCM encrypted in leases, revoked at terminal |
+| Agent GitHub credential capability | Lets an agent fetch a fresh scoped installation token | HMAC-SHA256(completionSecret, `github-credential:<scope>:<id>`) derived, never stored; Bearer only, no-store, live execution/run only, id/outcome-only logs |
 | Completion tokens | “This agent finished this execution” | `HMAC(completionSecret, executionId)`, only hash stored |
 | Dispatch integrity (receipts, runs, routing decisions, wakeups, pending RPCs, config revisions) | Exactly-once, stable, auditable automation | DO SQLite transactions + unique keys; decisions/config version pinned per run |
 | Audit log | Attribution of admin/auth/dispatch actions | Append-only in DO; no secrets ever written |
@@ -81,12 +88,22 @@ token, and hold a scoped GitHub App installation token under a lease.
   assumed leakable: verifiers/hashes/ciphertext only, export allowlist
   default-deny (S21, S23).
 - **TB8 HubDO → agent environment on a daemon.** Prompt text (attacker-
-  influenced issue/comment bodies), scoped GitHub token, completion-token
-  MCP config. The agent is prompt-injectable; containment is token scope,
-  mode, and the completion binding (S12, S13), not prompt hygiene.
+  influenced issue/comment bodies), scoped GitHub token/credential
+  capability, git/gh config, completion-token MCP config. The agent is
+  prompt-injectable; containment is token scope, mode, and the completion
+  binding (S12, S13), not prompt hygiene. The env/git config steers
+  well-behaved git/gh away from device-owner personal credentials; it is
+  NOT isolation (the agent runs as that OS user and can clear the
+  variables or edit the config).
 - **TB9 Operator ↔ Cloudflare secrets.** `SETUP_TOKEN`/`PEPPER`/webhook
   and completion secrets, GitHub App key. Compromise here is out of scope
   (§5); presence/absence of `SETUP_TOKEN` is itself security-relevant (S14).
+- **TB10 External caller → Worker (`POST /webhooks/:endpointId`).** Anyone
+  can send arbitrary bytes; only a request carrying the endpoint's current
+  Bearer secret may enter the accept transaction. Even after authentication,
+  prompt/title/inputs/context are attacker-controlled input to the configured
+  trigger; the secret authorizes launch, it is not evidence that the content
+  is benign or GitHub-authored.
 
 ## 4. Attacker capabilities
 
@@ -126,6 +143,12 @@ token, and hold a scoped GitHub App installation token under a lease.
   to issue requests (forms, fetches) but cannot read responses or set
   cookies for the hub origin. Must not be able to mutate state without
   the CSRF header/Origin (S22) or fixate a session (S15).
+- **C9 Holder of a leaked inbound endpoint secret.** Can invoke only that
+  endpoint's currently configured trigger, within its body/rate limits,
+  until the endpoint is disabled, deleted, or rotated. The secret is not a
+  panel, session, API-key, daemon, or GitHub credential and must never mint
+  a GitHub installation token; containment is per-trigger scope, endpoint
+  limits, and rotation/deletion.
 
 Out of scope: Cloudflare account compromise, owner GitHub account theft,
 a fully compromised owner device *outside* its daemon protocol role
@@ -178,7 +201,7 @@ a fully compromised owner device *outside* its daemon protocol role
 | S10 | **Prompt only after watch.** The agent prompt is sent only after the per-generation watch sequence (fetch_agents → timeline subscription → fetch_agent snapshot) has been answered; a lost prompt RPC is resent only after re-watching on the new generation. | L2 `PromptOnlyAfterWatch`; L5 |
 | S11 | **Terminal stability.** Once an execution/run is terminal (`succeeded`/`failed`/`timed_out`/`rejected`), no late, stale, or duplicate message (agent update, RPC response, MCP finish, event replay) changes its status. | L2 `TerminalExecutionStable`, `TerminalRunStable`; L5 |
 | S12 | **Completion-token binding.** `finish_execution` succeeds only with the token derived from `completionSecret` for that `executionId` (hash compared); a token for execution A cannot finish B, and a leaked database hash cannot be replayed as a token. | L3 primary (binding/secrecy); L2 `CompletionTokenBinding`; L4/L5 |
-| S13 | **Least-privilege GitHub tokens under lease.** The installation token minted per execution is scoped to the trigger repository and the trigger's declared permissions (compile-checked against installation permissions), lives ≤1 h, is lease-persisted (encrypted) before it can enter an agent environment, and is revoked on terminal state — deletion on revoke success or expiry, with capped backoff between. | L2 `LeaseBeforeAgent`, `LeaseBounded`; L4 (scope/compile); L5 |
+| S13 | **Least-privilege GitHub tokens under lease (on-demand for agents, issue #26).** The installation token minted per execution is scoped to the trigger repository and the trigger's declared permissions (compile-checked against installation permissions), lives ≤1 h, is lease-persisted (encrypted) before it can enter an agent environment, and is revoked on terminal state — deletion on revoke success or expiry, with capped backoff between. Agents fetch fresh tokens from `POST /agent-{executions,sessions}/{id}/github-credential` with an HMAC capability under its own label (never stored; distinct from MCP completion tokens), no-store, rate-limited, single-flight, only for a live execution/run and revoked if the execution finishes during the mint; responses ignore the request body so repo/installation/permissions come only from server state. `contents: read` steps cannot push via personal credentials, `.github/workflows` changes need `workflows: write`, and fork branches are outside the App installation scope. The git config is not isolation: an agent running as the owner's OS user can clear the env/config. | L2 `LeaseBeforeAgent`, `LeaseBounded`; L4 (scope/compile/authorization/data exposure); L5 |
 | S14 | **Setup is single-shot; break-glass is the only reopening.** `setup/start|finish` work only while no account exists (404 forever after, even with the correct token) and only with a configured `SETUP_TOKEN`. Break-glass `POST /auth/reset` requires a freshly configured token, atomically deletes account/sessions/keys/codes/challenges, and is audited; with no token configured it does not exist. | L2 `SetupAtMostOnce`; L4 (endpoint table); L5 |
 | S15 | **Password + MFA in the same challenge; no fixation.** No session is created without a correct password *and* a fresh TOTP or unused recovery code within the same live MFA challenge (5-min TTL, ≤5 attempts, superseded by any newer password login, consumed on success). MFA-challenge-only principals authorize nothing else. Every login mints a brand-new session id. | L2 `NoSessionWithoutPasswordAndMfa`, `DistinctChallengePerActiveSession`; L3 (fixation); L4 (principal table) |
 | S16 | **TOTP replay protection.** RFC 6238 codes are accepted only in the ±1-step window and only with counter strictly greater than `totp_last_counter`; every counter is accepted at most once across login/step-up operations (MFA, password change, recovery regeneration, TOTP reset, API-key creation). | L2 `TotpCounterAcceptedAtMostOnce`; L5 |
@@ -195,6 +218,10 @@ a fully compromised owner device *outside* its daemon protocol role
 | S27 | **Config integrity and version pinning.** A run forever uses the config revision and routing decision captured at acceptance (later edits, rollbacks, or simulator runs do not affect it); saves carry `base_version` (stale writers rejected), compile rejects empty allowlists, non-candidate routing, and permissions beyond the App installation. | L4 (compile/store checks); L5; L2 assumes fixed declared allowlist |
 | S28 | **Bounded abuse surface.** Webhook bodies, enroll/login/MFA/setup/debug rates, RPC/process retry counts (process drops after capped backoff attempts), and dispatch concurrency are all bounded so C1/C6 floods cannot starve the single DO or grow state without limit. | L4 (limits exist on every public route); L5 (retry caps); L2 (finite retry/send bounds) |
 | S29 | **Daemon provider snapshots and validation replies are untrusted input.** Replies are accepted only for the same request id, daemon, connection generation, and response type; output is allowlisted with count/length bounds; daemon-reported errors can point only at fields of that step's agent; only an explicit `valid: false` blocks saving, while offline/timeout/error produces warnings; daemon-returned errors, descriptions, and validation messages are redacted for common credential formats before display. | L4 `provider-catalog.test.ts`; L5 |
+| S-WH-1 | **Inbound endpoint Bearer authentication and rotation.** Only the current Bearer secret of an existing, enabled webhook endpoint may enter the accept path; unknown endpoint, missing/malformed secret, and wrong secret have one uniform 401 shape, while disabled/deleted endpoints never accept new work. A rotate/disable/delete that commits before the accepting transaction is re-checked inside that transaction and wins even over an already-authenticated in-flight request or idempotent replay. | L2 `UnauthorizedNeverAccepted`, `InactiveEndpointNeverAccepts`, `RotatedSecretNeverAccepted`; L3 `inbound-webhook.pv`; L4/L5 |
+| S-WH-2 | **Webhook-secret secrecy at rest and in panel flows.** Endpoint secrets are 32 random bytes, are returned only in the create/rotate response, and are stored only as `HMAC-SHA256(pepper, domain + secret)`; plaintext and stored verifiers never appear in logs, audit rows, panel lists, or debug exports, and a database verifier cannot itself be replayed as the Bearer secret. | L3 primary (secrecy and verifier-as-credential broken model); L4 (canary/exposure); L5 |
+| S-WH-3 | **Inbound idempotency and atomic accept.** For each `(endpoint, Idempotency-Key)` at most one run id exists: same-body replay returns that run without another receipt/pending-work row, different-body reuse is rejected, and the receipt, pending work, ledger row, and pre-assigned run id are written in one DO transaction. Requests without a caller key always receive a fresh automatic key. | L2 `LedgerAtMostOneRunPerKey`, `KeyReuseRejected`, `AcceptIsAtomic`; L4/L5 |
+| S-WH-4 | **Inbound abuse and privilege confinement.** Bodies are bounded at 64 KiB, pre-auth requests are IP-limited, accepted requests are endpoint-limited, and compile rejects GitHub-only filters/review dedup/label routing and every `step.github` permission on `webhook.received`; webhook runs therefore carry `installation_id = 0`, mint no installation token, and cannot gain GitHub authority merely because the endpoint secret is valid. | L2 `RateBounded`; L4 (compile/authorization/exposure checks); L5 |
 
 ## 7. Safety / liveness properties (L)
 
@@ -207,7 +234,7 @@ termination without them.
 | ID | Property | Layers |
 |---|---|---|
 | L1 | **Every accepted run eventually reaches a terminal state** (`succeeded`/`failed`/`timed_out`/`rejected`), bounded by its startup and run deadlines even if the target daemon never comes online. | L2 `AcceptedRunEventuallyTerminal`; L5 |
-| L2 | **Every non-terminal execution eventually terminates** via finish/fail, agent error, or expiry of the earliest of startup/idle/hard deadlines (idle expiry without `finish_execution` fails, it never succeeds). | L2 `RunningExecutionEventuallyTerminal`; L5 |
+| L2 | **Every non-terminal execution eventually terminates** via finish/fail, agent error, or expiry of the earliest of startup/idle/hard deadlines (idle expiry without `finish_execution` fails, it never succeeds). Issue #29: the hard deadline auto-extends by 30 min at a time while the agent had activity in the last 30 min (no overall cap), so termination then requires activity to cease — or the startup/idle deadlines, which still fire — after which L2 holds as before. | L2 `RunningExecutionEventuallyTerminal`; L5 |
 | L3 | **Every token lease is eventually deleted** — revocation succeeds, or the lease expires and is deleted with the dead token. | L2 `LeaseEventuallyDeleted`; L5 |
 | L4 | **Every pending receipt is eventually processed or dropped** (Alarm-driven; failures back off and are dropped only after the capped attempt count). | L2 `ReceiptEventuallyProcessed`; L5 |
 | L5 | **No accepted event is lost.** Receipt + pending-work commit in one transaction before the Worker returns 200; a crash before commit ⇒ GitHub records a failed delivery and reconciliation redelivers; a crash after commit ⇒ Alarm/Cron re-drive. At-least-once delivery outside, at-most-once inside (S2/S3). | L2 (ingest/process abstraction); L5 |

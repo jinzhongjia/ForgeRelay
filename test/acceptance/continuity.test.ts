@@ -8,6 +8,10 @@ import {
   type Harness,
 } from "./harness";
 import { handleSessionMcp } from "../../src/executions/mcp";
+import {
+  deriveGitHubCredentialToken,
+  handleSessionGitHubCredential,
+} from "../../src/executions/github-credential";
 
 async function deliver(h: Harness, deliveryId: string, body: string): Promise<void> {
   const result = await h.deliverWebhook({
@@ -127,6 +131,12 @@ describe("conversation continuity", () => {
       "text"
     ] as string;
     expect(prompt1).toContain(`Hub execution: ${first.id}`);
+    // fixGithub:false here: no github instructions and no credential env.
+    expect(prompt1).not.toContain("git forge-gh");
+    const noGithubEnv = (h.framesOfType("linux", "create_agent_request").at(-1)?.["env"] ??
+      {}) as Record<string, string>;
+    expect(noGithubEnv["GH_TOKEN"]).toBeUndefined();
+    expect(noGithubEnv["FORGE_RELAY_GITHUB_CREDENTIAL_URL"]).toBeUndefined();
 
     // Session MCP requires the executionId argument in tools/list.
     const listRes = await handleSessionMcp(
@@ -205,7 +215,7 @@ describe("conversation continuity", () => {
     expect(h.runs().map((run) => run.status)).toEqual(["succeeded", "succeeded"]);
   });
 
-  it("steers an active agent by superseding the older execution, keeps the lease until the last turn finishes, then starts a fresh agent", async () => {
+  it("steers an active agent by superseding the older execution, keeps the lease until the last turn finishes, then reuses the finished session (refreshable credentials)", async () => {
     const h = await createHarness({
       connect: ["linux"],
       includeReview: false,
@@ -222,6 +232,8 @@ describe("conversation continuity", () => {
     // Second comment arrives while the first agent is still active: steer,
     // no new create_agent, no new scoped token/lease, and the older live
     // execution/run is cancelled (not failed, no failure comment or 👎).
+    // Issue #29: time passes before the steering dispatch.
+    h.advance(5 * 60_000);
     await deliver(h, "d-2", "@forge follow-up while running");
     await h.tick();
     expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
@@ -232,6 +244,33 @@ describe("conversation continuity", () => {
     const second = h.executions()[1]!;
     expect(second.agent_id).toBe("agent-1");
     expect(second.id).not.toBe(first.id);
+
+    // The creation env carries the session credential URL + capability;
+    // the steered execution's stored intent carries the frozen github
+    // permissions and the refreshable mark.
+    const createEnv = (h.framesOfType("linux", "create_agent_request")[0]?.["env"] ?? {}) as Record<
+      string,
+      string
+    >;
+    const sessionCapability = await deriveGitHubCredentialToken(h.ctx.secrets.completionSecret, {
+      kind: "session",
+      id: session.sessionId,
+    });
+    expect(createEnv["FORGE_RELAY_GITHUB_CREDENTIAL_URL"]).toBe(
+      `https://hub.test/agent-sessions/${session.sessionId}/github-credential`,
+    );
+    expect(createEnv["FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN"]).toBe(sessionCapability);
+    expect(createEnv["GH_TOKEN"]).toBe("test-installation-token");
+    const secondIntent = JSON.parse(
+      h.ctx.sql.one<{ launch_intent: string }>(
+        "SELECT launch_intent FROM executions WHERE id = ?",
+        second.id,
+      )?.launch_intent ?? "{}",
+    ) as Record<string, unknown>;
+    expect(secondIntent["refreshableCredentials"]).toBe(true);
+    expect(secondIntent["github"]).toEqual({
+      permissions: { contents: "write", issues: "write", pull_requests: "write" },
+    });
     expect(h.runs()[0]).toMatchObject({
       status: "cancelled",
       error: "superseded_by_newer_message",
@@ -259,10 +298,20 @@ describe("conversation continuity", () => {
       "SELECT hard_deadline_at FROM executions WHERE id = ?",
       second.id,
     );
-    expect(secondRow?.hard_deadline_at).toBe(firstRow?.hard_deadline_at);
+    // Issue #29: the steered execution gets its FULL step max_runtime
+    // from its own dispatch (5 min later here) — it no longer inherits
+    // the older execution's earliest deadline.
+    expect(secondRow?.hard_deadline_at).toBe((firstRow?.hard_deadline_at ?? 0) + 5 * 60_000);
 
     await answerWatch(h, "linux", second.id, "agent-1");
     await h.replyPrompt("linux", second.id);
+    // Continued/steered turns get the github instructions too.
+    const steeredPrompt = String(
+      h.framesOfType("linux", "send_agent_message_request").at(-1)?.["text"] ?? "",
+    );
+    expect(steeredPrompt).toContain(`Hub execution: ${second.id}`);
+    expect(steeredPrompt).toContain("git forge-gh");
+    expect(steeredPrompt).toContain("already authenticated as the ForgeRelay GitHub App");
 
     // The superseded turn is terminal: its executionId cannot finish.
     expect(
@@ -289,21 +338,23 @@ describe("conversation continuity", () => {
     await h.tick();
     expect(h.count("token_leases")).toBe(0);
 
-    // A finished credentialed session is not reused: next comment creates a
-    // fresh session/agent and a fresh scoped token.
+    // Issue #26: a finished session whose executions carry
+    // refreshableCredentials IS reused — no fresh agent and no mint at
+    // dispatch; the credential endpoint mints on demand instead. (This
+    // replaces the pre-#26 expectation that a finished credentialed
+    // session always reset.)
     await deliver(h, "d-3", "@forge after completion");
     await h.tick();
-    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(2);
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(1);
     expect(h.fakes.github.calls.filter((call) => call.method === "mintScopedToken")).toHaveLength(
-      2,
+      1,
     );
     const third = h.executions()[2]!;
-    const newSession = h.ctx.sql.one<{ id: string }>("SELECT id FROM agent_sessions");
-    expect(newSession?.id).not.toBe(session.sessionId);
-    const thirdCreate = h.framesOfType("linux", "create_agent_request").at(-1)!;
-    expect(thirdCreate["idempotencyKey"]).toBe(newSession?.id);
-    // Old session token is now invalid.
-    const oldToken = await handleSessionMcp(
+    const sameSession = h.ctx.sql.one<{ id: string }>("SELECT id FROM agent_sessions");
+    expect(sameSession?.id).toBe(session.sessionId);
+    expect(third.agent_id).toBe("agent-1");
+    // The session MCP token remains valid for the reused session.
+    const sessionStillValid = await handleSessionMcp(
       h.ctx,
       session.sessionId,
       new Request(`https://hub.test/agent-sessions/${session.sessionId}/mcp`, {
@@ -312,7 +363,36 @@ describe("conversation continuity", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
       }),
     );
-    expect(oldToken.status).toBe(401);
+    expect(sessionStillValid.status).toBe(200);
+    await sessionStillValid.text();
+    // On-demand mint through the credential endpoint (the old lease was
+    // revoked and deleted when turn 2 finished).
+    const capability = await deriveGitHubCredentialToken(h.ctx.secrets.completionSecret, {
+      kind: "session",
+      id: session.sessionId,
+    });
+    const credentialRes = await handleSessionGitHubCredential(
+      h.ctx,
+      session.sessionId,
+      new Request(`https://hub.test/agent-sessions/${session.sessionId}/github-credential`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${capability}` },
+      }),
+    );
+    expect(credentialRes.status).toBe(200);
+    expect(await credentialRes.text()).toBe(
+      "username=x-access-token\npassword=test-installation-token\n",
+    );
+    const mints = h.fakes.github.calls.filter((call) => call.method === "mintScopedToken");
+    expect(mints).toHaveLength(2);
+    expect(mints[1]?.args).toEqual([
+      INSTALLATION_ID,
+      [REPO],
+      { contents: "write", issues: "write", pull_requests: "write" },
+    ]);
+    expect(h.ctx.sql.one("SELECT execution_id FROM token_leases")).toEqual({
+      execution_id: third.id,
+    });
     expect(third.id).not.toBe(first.id);
   });
 
@@ -442,6 +522,10 @@ describe("conversation continuity", () => {
       "workspace.recovery.inspect.response",
     );
     const restoreId = h.pendingRequestId(second.id, "workspace_recovery_restore");
+    // Restoring publishes the stored agent as "closed" before the response;
+    // that state belongs to the earlier turn and must not fail this one.
+    await h.sendAgentUpdate("linux", "agent-restore", "closed");
+    expect(h.executions()[1]?.status).toBe("spawning");
     await h.reply(
       "linux",
       restoreId,
@@ -574,6 +658,103 @@ describe("conversation continuity", () => {
       level: "info",
       fields: { runId: secondRun.id, reason: "settings_changed" },
     });
+  });
+
+  it("resets a finished credentialed session that lacks the refreshableCredentials mark (pre-#26 sessions)", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixContinuation: { mode: "conversation" },
+    });
+    await deliver(h, "d-1", "@forge first old session");
+    await h.tick();
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+    await h.replyCreateAgent("linux", first.id, "agent-old");
+    await h.replyPrompt("linux", first.id);
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
+        status: "succeeded",
+        summary: "first done",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(h.runs()[0]?.status).toBe("succeeded");
+    // Simulate a session created before issue #26: temporary credentials
+    // without the refreshable mark.
+    const row = h.ctx.sql.one<{ launch_intent: string }>(
+      "SELECT launch_intent FROM executions WHERE id = ?",
+      first.id,
+    );
+    const intent = JSON.parse(row?.launch_intent ?? "{}") as Record<string, unknown>;
+    delete intent["refreshableCredentials"];
+    expect(intent["temporaryCredentials"]).toBe(true);
+    h.ctx.sql.run(
+      "UPDATE executions SET launch_intent = ? WHERE id = ?",
+      JSON.stringify(intent),
+      first.id,
+    );
+    await h.ctx.dispatcher.runTimers(h.ctx);
+
+    await deliver(h, "d-2", "@forge second fresh");
+    await h.tick();
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(2);
+    expect(h.fakes.github.calls.filter((call) => call.method === "mintScopedToken")).toHaveLength(
+      2,
+    );
+    const second = h.executions()[1]!;
+    expect(second.agent_id).toBeNull();
+    const sessions = h.ctx.sql.all<{ id: string }>("SELECT id FROM agent_sessions");
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.id).not.toBe(session.sessionId);
+    const newCreate = h.framesOfType("linux", "create_agent_request").at(-1)!;
+    expect(newCreate["idempotencyKey"]).toBe(sessions[0]?.id);
+  });
+
+  it("resets the continuation session when github permissions change (fingerprint includes github)", async () => {
+    const h = await createHarness({
+      connect: ["linux"],
+      includeReview: false,
+      fixContinuation: { mode: "conversation" },
+      fixPermissions: { contents: "write" },
+    });
+    await deliver(h, "d-1", "@forge first permissions");
+    await h.tick();
+    const first = h.executions()[0]!;
+    const session = sessionInfoFromCreateFrame(h, "linux");
+    await h.replyCreateAgent("linux", first.id, "agent-perm");
+    await h.replyPrompt("linux", first.id);
+    expect(
+      await callSessionTool(h, session.sessionId, session.token, first.id, "finish_execution", {
+        status: "succeeded",
+        summary: "first done",
+      }),
+    ).toEqual({ text: "Execution finished" });
+    expect(h.runs()[0]?.status).toBe("succeeded");
+    await h.tick();
+    expect(h.count("token_leases")).toBe(0);
+
+    const changed = buildConfigYaml({
+      includeReview: false,
+      fixContinuation: { mode: "conversation" },
+      fixPermissions: { contents: "read" },
+    });
+    const saved = h.saveConfigYaml(changed, h.configVersion);
+    expect(saved.ok).toBe(true);
+
+    await deliver(h, "d-2", "@forge second changed permissions");
+    await h.tick();
+    expect(h.framesOfType("linux", "create_agent_request")).toHaveLength(2);
+    const mints = h.fakes.github.calls.filter((call) => call.method === "mintScopedToken");
+    expect(mints).toHaveLength(2);
+    expect(mints[1]?.args).toEqual([INSTALLATION_ID, [REPO], { contents: "read" }]);
+    const second = h.executions()[1]!;
+    expect(second.agent_id).toBeNull();
+    const sessions = h.ctx.sql.all<{ id: string }>("SELECT id FROM agent_sessions");
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.id).not.toBe(session.sessionId);
+    expect(
+      h.fakes.logs.find((entry) => entry.event === "dispatcher.continuation_reset"),
+    ).toMatchObject({ fields: { reason: "settings_changed" } });
   });
 
   it("rejects incompatible settings for the same continuation key while the old execution is still active", async () => {

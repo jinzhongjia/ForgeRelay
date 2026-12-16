@@ -214,6 +214,8 @@ function retryAfterMsFor(error: unknown, nowMs: number): number {
   const values: number[] = [];
   const retryAfterAt = numericProperty(error, "retryAfterAt");
   if (retryAfterAt !== undefined) values.push(retryAfterAt - nowMs);
+  const retryAtMs = numericProperty(error, "retryAtMs");
+  if (retryAtMs !== undefined) values.push(retryAtMs - nowMs);
   const resetAt = numericProperty(error, "rateLimitResetAt");
   if (resetAt !== undefined) values.push(resetAt - nowMs);
   const retryAfterMs = numericProperty(error, "retryAfterMs");

@@ -123,6 +123,32 @@ export type GitHubSemanticEvent = (typeof GITHUB_SEMANTIC_EVENTS)[number];
 const SEMANTIC_EVENT_SET: ReadonlySet<string> = new Set(GITHUB_SEMANTIC_EVENTS);
 
 /**
+ * Inbound webhook trigger (upstream hub 0.12 `webhook.received`): started by
+ * `POST /webhooks/:endpointId` with a per-trigger Bearer secret instead of
+ * a GitHub event. The secret IS the launch authorization, so the GitHub
+ * sender allowlist does not apply; GitHub-only filters are rejected.
+ */
+export const WEBHOOK_RECEIVED_EVENT = "webhook.received";
+
+/** Every supported trigger `on` value. */
+export const SUPPORTED_TRIGGER_EVENTS: readonly string[] = [
+  ...GITHUB_SEMANTIC_EVENTS,
+  WEBHOOK_RECEIVED_EVENT,
+];
+
+/** Filter keys that only make sense for GitHub events. */
+const GITHUB_ONLY_FILTER_KEYS = [
+  "pattern",
+  "contains",
+  "exclude_contains",
+  "label",
+  "labels",
+  "repo",
+  "from_users",
+  "author_associations",
+] as const;
+
+/**
  * Events whose payload reliably carries the PR head SHA that review dedup
  * keys on (design §4.3). Comment/review events have no head SHA in the
  * payload, so `review_dedup: true` on them could never dedup (R9).
@@ -159,6 +185,10 @@ const RESERVED_ENVIRONMENT_KEYS = new Set([
   "GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_NOSYSTEM",
   "GIT_TERMINAL_PROMPT",
+  // Issue #26: Hub-owned on-demand credential coordinates; the Hub
+  // values also win over authored env at launch.
+  "FORGE_RELAY_GITHUB_CREDENTIAL_URL",
+  "FORGE_RELAY_GITHUB_CREDENTIAL_TOKEN",
 ]);
 const INDEXED_GIT_CONFIG_KEY = /^GIT_CONFIG_(?:KEY|VALUE)_[0-9]+$/u;
 
@@ -429,10 +459,35 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     }
     triggerNames.add(trigger.name);
 
-    if (!SEMANTIC_EVENT_SET.has(trigger.on)) {
+    const isWebhookTrigger = trigger.on === WEBHOOK_RECEIVED_EVENT;
+    if (!SEMANTIC_EVENT_SET.has(trigger.on) && !isWebhookTrigger) {
       errors.push({
         path: [...triggerPath, "on"],
-        message: `unsupported trigger event: ${trigger.on}; must be one of ${GITHUB_SEMANTIC_EVENTS.join(", ")}`,
+        message: `unsupported trigger event: ${trigger.on}; must be one of ${SUPPORTED_TRIGGER_EVENTS.join(", ")}`,
+      });
+    }
+    if (isWebhookTrigger) {
+      for (const key of GITHUB_ONLY_FILTER_KEYS) {
+        if (trigger.filters?.[key] !== undefined) {
+          errors.push({
+            path: [...triggerPath, "filters", key],
+            message: `trigger ${trigger.name} filters.${key} applies to GitHub events only; webhook.received triggers are authorized by their endpoint secret (only filters.inputs is allowed)`,
+          });
+        }
+      }
+      if (trigger.routing?.label_prefix !== undefined) {
+        errors.push({
+          path: [...triggerPath, "routing", "label_prefix"],
+          message: `trigger ${trigger.name} routing.label_prefix needs GitHub labels; webhook.received requests carry none`,
+        });
+      }
+      trigger.steps.forEach((step, stepIndex) => {
+        if (step.github !== undefined) {
+          errors.push({
+            path: [...triggerPath, "steps", stepIndex, "github"],
+            message: `trigger ${trigger.name} step ${step.id} cannot request github permissions: webhook.received triggers have no GitHub installation`,
+          });
+        }
       });
     }
 
@@ -525,7 +580,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     // and author_associations alone suffices).
     const hasFromUsers = (trigger.filters?.from_users?.length ?? 0) > 0;
     const hasAssociations = (trigger.filters?.author_associations?.length ?? 0) > 0;
-    if (!hasFromUsers && !hasAssociations) {
+    if (!isWebhookTrigger && !hasFromUsers && !hasAssociations) {
       errors.push({
         path: [...triggerPath, "filters"],
         message: `trigger ${trigger.name} requires a non-empty filters.from_users or filters.author_associations allowlist for externally sourced events`,
@@ -802,6 +857,19 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       // GitHub permission vocabulary + reserved env keys (upstream
       // validateGitHubPermissions / validateStepEnvironmentContract).
       const permissions = step.github?.permissions;
+      if (permissions !== undefined && Object.keys(permissions).length === 0) {
+        // Explicit `permissions: {}` must not compile: GitHub may treat an
+        // empty permissions object on a token request as "all permissions
+        // of the installation". Omit the field to get the default instead.
+        errors.push({
+          path: [...stepPath, "github", "permissions"],
+          message: `trigger ${trigger.name} step ${step.id} github.permissions must not be empty; omit permissions to use the default (${Object.entries(
+            DEFAULT_GITHUB_PERMISSIONS,
+          )
+            .map(([name, level]) => `${name}: ${level}`)
+            .join(", ")})`,
+        });
+      }
       if (permissions !== undefined) {
         for (const [name, level] of Object.entries(permissions)) {
           try {

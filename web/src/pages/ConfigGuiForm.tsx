@@ -32,6 +32,7 @@ const SEMANTIC_EVENTS = [
   "github.pull_request_synchronized",
   "github.issue_label_added",
   "github.pull_request_label_added",
+  "webhook.received",
 ] as const;
 
 const PERMISSION_OPTIONS = [
@@ -364,7 +365,12 @@ function TriggerCard(props: {
             </For>
           </Select>
         </Field>
-        <Field label="最大运行时长" id={`gui-trigger-${props.triggerIndex}-max-runtime`} required>
+        <Field
+          label="最大运行时长"
+          id={`gui-trigger-${props.triggerIndex}-max-runtime`}
+          required
+          help="首次截止检查时长；agent 近 30 分钟内有活动时，每次自动延长 30 分钟（无总上限）"
+        >
           <Input
             id={`gui-trigger-${props.triggerIndex}-max-runtime`}
             value={readString(trigger(), "max_runtime")}
@@ -673,6 +679,7 @@ function TriggerCard(props: {
                     label="最大运行时长"
                     id={`gui-step-${props.triggerIndex}-${si()}-max`}
                     required
+                    help="首次截止检查时长；agent 近 30 分钟内有活动时，每次自动延长 30 分钟（无总上限）"
                   >
                     <Input
                       id={`gui-step-${props.triggerIndex}-${si()}-max`}

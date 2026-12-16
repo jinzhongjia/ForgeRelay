@@ -15,6 +15,7 @@ import {
   sendCreateAgentRequest,
 } from "./rpc";
 import { createLease, nextLeaseTimerAt, runLeaseRevocations } from "../executions/leases";
+import { toInstallationPermissions } from "../executions/github-credential";
 import { nextArchiveTimerAt } from "../executions/archive";
 import { deriveCompletionToken, hashCompletionToken } from "../executions/completion";
 import {
@@ -23,7 +24,6 @@ import {
   deleteAgentSession,
   deriveSessionCapability,
   deriveSessionId,
-  earliestActiveSessionDeadline,
   getAgentSessionById,
   getAgentSessionByKey,
   resolveContinuationKey,
@@ -540,7 +540,10 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     newSessionId === null ? null : (await deriveSessionCapability(ctx, newSessionId)).hash;
 
   const now = ctx.now();
-  const hardDeadlineAt = Math.min(now + step.maxRuntimeMs, run.deadline_at);
+  // Issue #29: a step gets its FULL maxRuntimeMs from dispatch — the
+  // hard deadline is only the first check (extended while the agent is
+  // active); the run deadline is raised to at least this below.
+  const hardDeadlineAt = now + step.maxRuntimeMs;
   const startupDeadlineAt = Math.min(
     now + (step.startupTimeoutMs ?? DEFAULT_STEP_STARTUP_TIMEOUT_MS),
     hardDeadlineAt,
@@ -578,7 +581,20 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     // restored on the next turn (workspace.recovery.*).
     autoArchive: step.autoArchive === true,
     ...(continuationKey !== null ? { continuationKey } : {}),
-    ...(step.github !== undefined ? { temporaryCredentials: true } : {}),
+    // Frozen github intent (issue #26): the credential endpoint reads the
+    // permissions from here — never from the request or a newer config.
+    // `refreshableCredentials` marks that the agent can re-mint on demand
+    // via that endpoint, so a finished session may be reused (its initial
+    // GH_TOKEN expiring is expected) instead of being reset. The intent
+    // is stored for steered/continued executions too, so the endpoint can
+    // find it for the newest live execution of a session.
+    ...(step.github !== undefined
+      ? {
+          temporaryCredentials: true,
+          refreshableCredentials: true,
+          github: { permissions: { ...step.github.permissions } },
+        }
+      : {}),
     idleTimeoutMs: step.idleTimeoutMs,
     startupTimeoutMs: step.startupTimeoutMs ?? DEFAULT_STEP_STARTUP_TIMEOUT_MS,
     maxRuntimeMs: step.maxRuntimeMs,
@@ -599,8 +615,6 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     agentId: null,
     needsCreate: true,
   };
-  let effectiveHardDeadlineAt = hardDeadlineAt;
-  let effectiveStartupDeadlineAt = startupDeadlineAt;
   let supersededExecutions: SupersededExecution[] = [];
 
   // F7: atomic claim — re-validate daemon state, count live executions,
@@ -672,7 +686,7 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
             reused = true;
             // Steering a live continuation: only the newest message owns
             // the agent. Older live executions are cancelled atomically
-            // below once deadlines are inherited. If the agent is still
+            // below. If the agent is still
             // being created (agentId null), the create_agent response
             // handler supersedes older waiters after the agent exists.
             if (currentSession.agentId !== null) supersedeIds = activeIds;
@@ -720,18 +734,11 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
         return "queued";
       }
 
-      if (reused && sessionId !== null) {
-        const earliest = earliestActiveSessionDeadline(ctx, sessionId);
-        if (earliest !== null) {
-          effectiveHardDeadlineAt = Math.min(effectiveHardDeadlineAt, earliest);
-          effectiveStartupDeadlineAt = Math.min(
-            effectiveStartupDeadlineAt,
-            effectiveHardDeadlineAt,
-          );
-        }
-        if (supersedeIds.length > 0) {
-          supersededExecutions = supersedeLiveExecutionsInTransaction(ctx, supersedeIds);
-        }
+      if (reused && supersedeIds.length > 0) {
+        // Issue #29: a steered execution keeps its own full
+        // maxRuntimeMs — it no longer inherits the older executions'
+        // earliest deadline (earliestActiveSessionDeadline removed).
+        supersededExecutions = supersedeLiveExecutionsInTransaction(ctx, supersedeIds);
       }
 
       if (stepNow.execution_id === "") {
@@ -749,8 +756,8 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
           stepRunId: stepRun.id,
           daemonId: fresh.id,
           intent,
-          startupDeadlineAt: effectiveStartupDeadlineAt,
-          hardDeadlineAt: effectiveHardDeadlineAt,
+          startupDeadlineAt,
+          hardDeadlineAt,
           agentSessionId: sessionId,
           agentId: reused ? sessionAgentId : null,
           workspaceId: reused ? sessionWorkspaceId : null,
@@ -758,6 +765,17 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
         },
         completionHash,
         ctx.now(),
+      );
+      // Issue #29: raise the run deadline to at least this step's hard
+      // deadline, atomically with the claim. Runs still waiting for an
+      // offline device (not yet dispatched) are untouched and keep
+      // expiring at their original run.deadline_at.
+      ctx.sql.run(
+        "UPDATE trigger_runs SET deadline_at = MAX(deadline_at, ?), updated_at = ? WHERE id = ? " +
+          "AND status IN ('accepted', 'queued', 'running')",
+        hardDeadlineAt,
+        ctx.now(),
+        run.id,
       );
       sessionClaim = {
         sessionId,
@@ -792,9 +810,21 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
   // enter an agent environment (design I10). A continuation that reuses an
   // active agent keeps the token/lease of the execution that created it.
   if (sessionClaim.needsCreate && step.github !== undefined) {
-    const permissions: Record<string, "read" | "write"> = {};
-    for (const [name, level] of Object.entries(step.github.permissions)) {
-      permissions[name] = level === "read" ? "read" : "write";
+    // Shared mapping with the on-demand credential endpoint (admin/write ->
+    // write, read -> read).
+    const permissions = toInstallationPermissions(step.github.permissions);
+    // Issue #26: the agent git identity needs the App bot identity; if it
+    // cannot be fetched, fail exactly like a failed token mint below.
+    try {
+      await ctx.github.getBotIdentity(run.installation_id);
+    } catch {
+      ctx.log("warn", "dispatcher.bot_identity_failed", {
+        runId: run.id,
+        executionId,
+        outcome: "bot_identity_failed",
+      });
+      await failExecution(ctx, executionId, "github_token_mint_failed");
+      return "failed";
     }
     let minted: { token: string; expiresAt: number };
     try {

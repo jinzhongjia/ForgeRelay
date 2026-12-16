@@ -32,6 +32,10 @@ export const DEBUG_NEVER_TABLES: ReadonlySet<string> = new Set([
   "pairing_keys",
   "token_leases",
   "installation_token_cache",
+  // v12 inbound webhooks: secret verifier and the idempotency ledger
+  // (internal state; the public endpoint list is a panel endpoint).
+  "trigger_webhooks",
+  "webhook_requests",
 ]);
 
 /**
@@ -143,6 +147,7 @@ export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
     "startup_deadline_at",
     "idle_deadline_at",
     "hard_deadline_at",
+    "last_activity_at",
     "summary",
     "error",
     "prompt_partials",

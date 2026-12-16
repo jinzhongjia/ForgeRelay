@@ -273,6 +273,7 @@ describe("v1 config API", () => {
       "github.pull_request_comment_created",
       "github.issue_label_added",
       "github.pull_request_label_added",
+      "webhook.received",
     ]);
     expect(body.starterYaml).toContain("repo: owner/repo");
   });

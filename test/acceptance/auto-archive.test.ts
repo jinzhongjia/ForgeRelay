@@ -194,6 +194,10 @@ describe("workspace auto-archive (issue #3)", () => {
     await h.replyPrompt("linux", execution.id);
     await h.sendAgentUpdate("linux", "agent-hang", "running");
 
+    // Issue #29: the running update stamped activity — age it past the
+    // 30 min window so the execution is inactive and the run deadline
+    // sweep still times the run out (an active one would extend).
+    h.advance(31 * 60_000);
     h.ctx.sql.run(
       "UPDATE trigger_runs SET deadline_at = ? WHERE id = ?",
       h.clock.now() - 1,

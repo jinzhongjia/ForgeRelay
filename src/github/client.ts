@@ -3,10 +3,11 @@
 // error handling and token hygiene live in one place. Never logs tokens.
 
 import type { Sql } from "../db/sql";
-import type { GitHubClient, ReactionTarget } from "./types";
+import type { GitHubAppBotIdentity, GitHubClient, ReactionTarget } from "./types";
 import {
   InstallationTokens,
   createAppJwt,
+  fetchAppBotIdentity,
   getResponseHeader,
   githubFetchJson,
   parseGitHubTime,
@@ -15,7 +16,13 @@ import {
 } from "./app-auth";
 import type { FetchLike, NowOption } from "./app-auth";
 
-export type { GitHubClient, IssueCommentSummary, ReactionTarget, RepoRef } from "./types";
+export type {
+  GitHubAppBotIdentity,
+  GitHubClient,
+  IssueCommentSummary,
+  ReactionTarget,
+  RepoRef,
+} from "./types";
 export { GitHubApiError } from "./app-auth";
 
 export interface CreateGitHubClientOptions {
@@ -94,6 +101,53 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
   });
 
   const nowMs = (): number => resolveNow(now);
+
+  // Bot identity cache: memory first, then the `meta` row (bound to this
+  // App id; slug/userId are public, but the row is still kept out of the
+  // debug export allowlist), then GET /app (App JWT) + GET
+  // /users/<slug>[bot] (installation token) behind a single flight.
+  const BOT_IDENTITY_META_KEY = "github_app_bot_identity";
+  const appIdText = String(appId);
+  let botIdentityCache: GitHubAppBotIdentity | null = null;
+  let botIdentityFlight: Promise<GitHubAppBotIdentity> | null = null;
+
+  function readBotIdentityMeta(): GitHubAppBotIdentity | null {
+    if (options.sql === undefined) return null;
+    try {
+      const row = options.sql.one<{ value: string | null }>(
+        "SELECT value FROM meta WHERE key = ?",
+        BOT_IDENTITY_META_KEY,
+      );
+      if (row === undefined || row.value === null) return null;
+      const parsed = JSON.parse(row.value) as {
+        appId?: unknown;
+        slug?: unknown;
+        userId?: unknown;
+      };
+      // Never reuse a cached identity from a different GitHub App.
+      if (typeof parsed.appId !== "string" || parsed.appId !== appIdText) return null;
+      if (typeof parsed.slug !== "string" || parsed.slug.trim() === "") return null;
+      if (typeof parsed.userId !== "number" || !Number.isSafeInteger(parsed.userId)) return null;
+      if (parsed.userId <= 0) return null;
+      return { slug: parsed.slug, userId: parsed.userId };
+    } catch {
+      return null;
+    }
+  }
+
+  function writeBotIdentityMeta(identity: GitHubAppBotIdentity): void {
+    if (options.sql === undefined) return;
+    try {
+      options.sql.run(
+        "INSERT INTO meta (key, value) VALUES (?, ?) " +
+          "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        BOT_IDENTITY_META_KEY,
+        JSON.stringify({ appId: appIdText, ...identity }),
+      );
+    } catch {
+      // Persistence is best-effort; the in-memory cache still applies.
+    }
+  }
 
   async function appRequest(
     method: string,
@@ -266,6 +320,38 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
 
     async revokeToken(token) {
       await tokens.revoke(token);
+    },
+
+    async getBotIdentity(installationId) {
+      if (botIdentityCache !== null) return botIdentityCache;
+      const fromMeta = readBotIdentityMeta();
+      if (fromMeta !== null) {
+        botIdentityCache = fromMeta;
+        return fromMeta;
+      }
+      if (botIdentityFlight !== null) return botIdentityFlight;
+      const flight = (async (): Promise<GitHubAppBotIdentity> => {
+        // App JWT works only on App endpoints (/app). The bot user lookup
+        // must use a cached installation access token.
+        const installationToken = await tokens.get(installationId);
+        const fetched = await fetchAppBotIdentity({
+          appId,
+          privateKeyPem,
+          fetch: fetchFn,
+          now,
+          apiBase,
+          installationToken,
+        });
+        botIdentityCache = fetched;
+        writeBotIdentityMeta(fetched);
+        return fetched;
+      })();
+      botIdentityFlight = flight;
+      try {
+        return await flight;
+      } finally {
+        if (botIdentityFlight === flight) botIdentityFlight = null;
+      }
     },
 
     async listInstallations() {

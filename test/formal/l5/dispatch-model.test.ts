@@ -24,7 +24,10 @@ import { revokeDaemon } from "../../../src/daemons/admin";
 //     execution ids are snapshotted at revocation);
 //   - bounded liveness: after all deadlines pass, repeated ticks (with
 //     an eviction) drive every run to a terminal state exactly once and
-//     every token lease is eventually deleted.
+//     every token lease is eventually deleted. Issue #29: the liveness
+//     loop advances the clock 48h/2h per tick, which ages any activity
+//     stamp past the 30 min extension window, so active executions
+//     stop being extended and still terminate.
 // Deterministic: fixed seed, 1000 runs.
 
 const DISPATCH_SEED = 202_612_16;

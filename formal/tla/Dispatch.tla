@@ -19,8 +19,11 @@
      session: generation fencing, stale generations ignored, permission
        mismatch / revoked closes 4403, pending RPCs of a dead generation
        marked lost (src/daemons/session.ts);
-     lifecycle: live idle arms the idle deadline, hard/startup/idle/run
-       deadlines fail the execution, terminal states are stable
+     lifecycle: live idle arms the (uncapped) idle deadline, running /
+       stream activity stamps lastActivity, startup/idle deadlines fail
+       the execution, and at the hard deadline an eligible execution
+       extends (run deadline raised with it) instead of failing —
+       issue #29; terminal states are stable
        (src/executions/lifecycle.ts);
      leases: lease persisted before the token enters the agent env,
        release on terminal, backoff revocation, expiry deletes the row
@@ -67,7 +70,7 @@ VARIABLES now, receiptCount, receiptStatus, pendingWork, receiptSender,
            hardDeadline, idleDeadline, idleArmed, leaseState,
            leaseCreatedAt, leaseExpires, leaseAttempts, leaseNextAttempt,
            evictCount, staleApplied, badRevokedCreate, badFinishOther,
-           leaseBeforeAgent
+           leaseBeforeAgent, lastActivity
 
 vars == <<now, receiptCount, receiptStatus, pendingWork, receiptSender,
            receiptAdmitted, receiptHubMarker, allowlistDeclared,
@@ -84,9 +87,36 @@ vars == <<now, receiptCount, receiptStatus, pendingWork, receiptSender,
            hardDeadline, idleDeadline, idleArmed, leaseState,
            leaseCreatedAt, leaseExpires, leaseAttempts, leaseNextAttempt,
            evictCount, staleApplied, badRevokedCreate, badFinishOther,
-           leaseBeforeAgent>>
+           leaseBeforeAgent, lastActivity>>
 
 Min2(a, b) == IF a < b THEN a ELSE b
+
+Max2(a, b) == IF a < b THEN b ELSE a
+
+(* Issue #29 deadline extension, in abstract ticks scaled like the other
+   TTLs: the activity window and the extension length are both HARD_TTL
+   ticks, and the model caps times at TIME_MAX (the code caps nothing).
+   Activity (lastActivity) is stamped at dispatch (the created_at
+   baseline), by AgentRunningUpdate and by StreamActivity; idle updates
+   are NOT activity. EligibleToExtend is the shared predicate from
+   src/executions/lifecycle.ts executionEligibleForExtension: a due
+   startup or idle deadline wins over extension; otherwise recent
+   activity OR an idle deadline still armed in the future wins. *)
+StartupDue == executionStatus = "spawning" /\ now >= startupDeadline
+
+IdleDue == idleArmed /\ now >= idleDeadline
+
+EligibleToExtend ==
+    /\ ~StartupDue
+    /\ ~IdleDue
+    /\ (now - lastActivity <= HARD_TTL
+        \/ (idleArmed /\ idleDeadline > now))
+
+CanExtend ==
+    /\ executionStatus \in {"spawning", "running"}
+    /\ now >= hardDeadline
+    /\ hardDeadline < TIME_MAX
+    /\ EligibleToExtend
 
 ComputeAdmitted(sender, marker) ==
     ~marker /\ ((sender = "owner" /\ allowlistDeclared)
@@ -187,6 +217,7 @@ Init ==
     /\ badRevokedCreate = FALSE
     /\ badFinishOther = FALSE
     /\ leaseBeforeAgent = FALSE
+    /\ lastActivity = 0
 
 (* Signed webhook ingest (Worker HMAC is layer L3; GitHub itself signs
    outsider events too, the allowlist below is the authorization gate).
@@ -216,7 +247,7 @@ DeliverWebhook(sender, marker) ==
                    hardDeadline, idleDeadline, idleArmed, leaseState,
                    leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Duplicate delivery of the same GitHub delivery id. Correct code returns
    the existing receipt untouched; this action is enabled only in the
@@ -242,7 +273,7 @@ DuplicateWebhook ==
                    hardDeadline, idleDeadline, idleArmed, leaseState,
                    leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Reconciliation redelivery / panel replay requeues pending_work. *)
 ReplayReceipt ==
@@ -266,7 +297,7 @@ ReplayReceipt ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Alarm processing of pending_work: not admitted means dropped with no
    run (allowlist default-deny and the hub-marker loop guard). Admitted
@@ -300,7 +331,7 @@ BeginProcess ==
                    hardDeadline, idleDeadline, idleArmed, leaseState,
                    leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Routing: the classifier (possibly prompt-injected through the issue
    body) may pick any value, but the hub only ever stores a candidate. *)
@@ -324,7 +355,7 @@ RouteStep(c) ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 RouteStepAny == \E c \in CANDIDATES: RouteStep(c)
 
@@ -370,7 +401,7 @@ AcceptTransaction ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* DO eviction / crash between any two steps: volatile memory is lost,
    persisted state (receipts, decisions, pending RPCs, leases) survives.
@@ -397,7 +428,7 @@ EvictDO ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    staleApplied, badRevokedCreate, badFinishOther,
-                   leaseBeforeAgent>>
+                   leaseBeforeAgent, lastActivity>>
 
 Tick ==
     /\ receiptCount >= 1
@@ -419,7 +450,7 @@ Tick ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Scheduler/dispatcher claim: gate rechecked in the claim transaction
    (active, hub.execute assumed encoded by Dispatchable, connected,
@@ -432,6 +463,8 @@ TryDispatchClaim ==
     /\ executionStatus' = "spawning"
     /\ startupDeadline' = Min2(now + STARTUP_TTL, TIME_MAX)
     /\ hardDeadline' = Min2(now + HARD_TTL, TIME_MAX)
+    /\ runDeadline' = Max2(runDeadline, hardDeadline')
+    /\ lastActivity' = now
     /\ idleArmed' = FALSE
     /\ idleDeadline' = 0
     /\ runStatus' = "running"
@@ -439,7 +472,7 @@ TryDispatchClaim ==
                    receiptSender, receiptAdmitted, receiptHubMarker,
                    allowlistDeclared, replayCount, runCount,
                    runFinalStatus, decision, firstDecision, decisionCount,
-                   volatileDecision, volatilePhase, wakeup, runDeadline,
+                   volatileDecision, volatilePhase, wakeup,
                    runStartupDeadline, execFinalStatus, hubAgentKnown,
                    daemonAgentExists, daemonAgentCount, daemonSeenKeys,
                    sendSeq, createKey, createRpcState, createRpcGen,
@@ -478,7 +511,7 @@ MintLease ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, evictCount,
                    staleApplied, badRevokedCreate, badFinishOther,
-                   leaseBeforeAgent>>
+                   leaseBeforeAgent, lastActivity>>
 
 (* Persist the pending RPC row, then send the frame. The daemon receive
    is a separate step, so a crash/eviction between persist and send, a
@@ -513,7 +546,7 @@ SendCreate ==
                    hardDeadline, idleDeadline, idleArmed, leaseState,
                    leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Daemon receives create_agent and dedupes by idempotency key. Requires
    a live socket of the same generation and an active daemon: a revoked
@@ -540,7 +573,7 @@ DaemonReceiveCreate ==
                    hardDeadline, idleDeadline, idleArmed, leaseState,
                    leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther>>
+                   badRevokedCreate, badFinishOther, lastActivity>>
 
 (* Broken-variant-only path: a revoked daemon receives create_agent. *)
 DaemonReceiveCreateRevoked ==
@@ -564,7 +597,7 @@ DaemonReceiveCreateRevoked ==
                    hardDeadline, idleDeadline, idleArmed, leaseState,
                    leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badFinishOther>>
+                   badFinishOther, lastActivity>>
 
 ReceiveCreateResponse ==
     /\ createRpcState = "sent"
@@ -593,7 +626,7 @@ ReceiveCreateResponse ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* A frame from a stale socket generation. handleFrame drops it on the
    generation check before any state is touched; enabled only when that
@@ -626,7 +659,7 @@ StaleCreateResponse(gen) ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, badRevokedCreate, badFinishOther,
-                   leaseBeforeAgent>>
+                   leaseBeforeAgent, lastActivity>>
 
 CreateRpcTimeout ==
     /\ createRpcState = "sent"
@@ -650,7 +683,7 @@ CreateRpcTimeout ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Socket close (current generation): connected=0 and that generation's
    sent RPCs are marked lost. A superseded socket closing changes
@@ -688,7 +721,7 @@ DisconnectDaemon ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Reconnect: acceptSession bumps the generation, marks previous sent
    RPCs lost at close already, and server_info makes the session ready;
@@ -720,7 +753,7 @@ ReconnectDaemon ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Revoke closes the socket 4403 and fences its sent RPCs to lost. With
    CHECK_REVOKED_BEFORE_CREATE off (broken variant) the fence is omitted:
@@ -764,7 +797,7 @@ RevokeDaemon ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Watch sequence (rpc.ts continueWatch): fetch_agents once per session,
    timeline subscription, fetch_agent snapshot, and only then the prompt.
@@ -794,7 +827,7 @@ SendFetchAgents ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 AnswerFetchAgents ==
     /\ watchPhase = "fetch_agents_sent"
@@ -818,7 +851,7 @@ AnswerFetchAgents ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 SendTimeline ==
     /\ watchPhase = "observe_done"
@@ -841,7 +874,7 @@ SendTimeline ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 AnswerTimeline ==
     /\ watchPhase = "timeline_sent"
@@ -865,7 +898,7 @@ AnswerTimeline ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 SendFetchAgent ==
     /\ watchPhase = "subscribed"
@@ -888,7 +921,7 @@ SendFetchAgent ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 AnswerFetchAgent ==
     /\ watchPhase = "fetch_agent_sent"
@@ -912,7 +945,7 @@ AnswerFetchAgent ==
                    startupDeadline, hardDeadline, idleDeadline, idleArmed,
                    leaseState, leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* The prompt (messageId = executionId, daemon dedupes) is sent only
    after the watch completed for the current generation. *)
@@ -944,7 +977,7 @@ SendPrompt ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 DaemonReceivePrompt ==
     /\ promptRpcState = "sent"
@@ -971,7 +1004,7 @@ DaemonReceivePrompt ==
                    startupDeadline, hardDeadline, idleDeadline, idleArmed,
                    leaseState, leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 ReceivePromptResponse ==
     /\ promptRpcState = "sent"
@@ -1000,7 +1033,7 @@ ReceivePromptResponse ==
                    daemonPromptCount, startupDeadline, hardDeadline,
                    leaseState, leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 PromptRpcTimeout ==
     /\ promptRpcState = "sent"
@@ -1023,7 +1056,7 @@ PromptRpcTimeout ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Live agent updates on the current generation. A live idle starts a
    spawning execution and arms the idle deadline; running clears it. The
@@ -1036,6 +1069,7 @@ AgentRunningUpdate ==
     /\ executionStatus' = "running"
     /\ idleArmed' = FALSE
     /\ idleDeadline' = 0
+    /\ lastActivity' = now
     /\ UNCHANGED <<now, receiptCount, receiptStatus, pendingWork,
                    receiptSender, receiptAdmitted, receiptHubMarker,
                    allowlistDeclared, replayCount, runCount, runStatus,
@@ -1059,10 +1093,10 @@ AgentIdleUpdate ==
     /\ daemonConnected
     /\ socketGen = daemonGen
     /\ (executionStatus = "spawning"
-        \/ idleDeadline /= Min2(now + IDLE_TTL, hardDeadline))
+        \/ idleDeadline /= Min2(now + IDLE_TTL, TIME_MAX))
     /\ executionStatus' = "running"
     /\ idleArmed' = TRUE
-    /\ idleDeadline' = Min2(now + IDLE_TTL, hardDeadline)
+    /\ idleDeadline' = Min2(now + IDLE_TTL, TIME_MAX)
     /\ UNCHANGED <<now, receiptCount, receiptStatus, pendingWork,
                    receiptSender, receiptAdmitted, receiptHubMarker,
                    allowlistDeclared, replayCount, runCount, runStatus,
@@ -1078,14 +1112,15 @@ AgentIdleUpdate ==
                    daemonPromptCount, startupDeadline, hardDeadline,
                    leaseState, leaseCreatedAt, leaseExpires, leaseAttempts,
                    leaseNextAttempt, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 StreamActivity ==
     /\ executionStatus = "running"
     /\ idleArmed
     /\ now < idleDeadline
-    /\ idleDeadline /= Min2(now + IDLE_TTL, hardDeadline)
-    /\ idleDeadline' = Min2(now + IDLE_TTL, hardDeadline)
+    /\ idleDeadline /= Min2(now + IDLE_TTL, TIME_MAX)
+    /\ idleDeadline' = Min2(now + IDLE_TTL, TIME_MAX)
+    /\ lastActivity' = now
     /\ UNCHANGED <<now, receiptCount, receiptStatus, pendingWork,
                    receiptSender, receiptAdmitted, receiptHubMarker,
                    allowlistDeclared, replayCount, runCount, runStatus,
@@ -1127,7 +1162,7 @@ FinishExecution(tokenGood) ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, leaseCreatedAt,
                    leaseExpires, leaseAttempts, evictCount, staleApplied,
-                   badRevokedCreate, leaseBeforeAgent>>
+                   badRevokedCreate, leaseBeforeAgent, lastActivity>>
 
 AgentErrorUpdate ==
     /\ executionStatus \in {"spawning", "running"}
@@ -1149,7 +1184,7 @@ AgentErrorUpdate ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, leaseCreatedAt,
                    leaseExpires, leaseAttempts, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 ExpireStartupExecution ==
     /\ executionStatus = "spawning"
@@ -1169,11 +1204,39 @@ ExpireStartupExecution ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, leaseCreatedAt,
                    leaseExpires, leaseAttempts, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
+
+(* Issue #29: at the hard deadline an eligible execution is extended
+   (hard deadline + HARD_TTL ticks, run deadline raised in the same
+   step) instead of failed — repeatedly, no overall cap in the code;
+   the model cap TIME_MAX bounds the state space and, with the
+   hardDeadline < TIME_MAX guard, keeps extension progressing. *)
+ExtendHardDeadline ==
+    /\ CanExtend
+    /\ hardDeadline' = Min2(now + HARD_TTL, TIME_MAX)
+    /\ runDeadline' = Max2(runDeadline, hardDeadline')
+    /\ UNCHANGED <<now, receiptCount, receiptStatus, pendingWork,
+                   receiptSender, receiptAdmitted, receiptHubMarker,
+                   allowlistDeclared, replayCount, runCount, runStatus,
+                   runFinalStatus, decision, firstDecision, decisionCount,
+                   volatileDecision, volatilePhase, wakeup,
+                   runStartupDeadline, executionStatus, execFinalStatus,
+                   hubAgentKnown, daemonAgentExists, daemonAgentCount,
+                   daemonSeenKeys, sendSeq, createKey, createRpcState,
+                   createRpcGen, createRpcDeadline, createRpcPersisted,
+                   daemonState, daemonConnected, daemonGen, socketGen,
+                   watchPhase, watchDoneGen, promptRpcState,
+                   promptRpcDeadline, currentPromptGen, promptAcked,
+                   daemonPromptSeen, daemonPromptCount, startupDeadline,
+                   idleDeadline, idleArmed, leaseState, leaseCreatedAt,
+                   leaseExpires, leaseAttempts, leaseNextAttempt,
+                   evictCount, staleApplied, badRevokedCreate,
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 ExpireHardDeadline ==
     /\ executionStatus \in {"spawning", "running"}
     /\ now >= hardDeadline
+    /\ ~CanExtend
     /\ FinalizeNext("failed")
     /\ UNCHANGED <<now, receiptCount, receiptStatus, pendingWork,
                    receiptSender, receiptAdmitted, receiptHubMarker,
@@ -1189,7 +1252,7 @@ ExpireHardDeadline ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, leaseCreatedAt,
                    leaseExpires, leaseAttempts, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 ExpireIdleDeadline ==
     /\ executionStatus \in {"spawning", "running"}
@@ -1210,7 +1273,7 @@ ExpireIdleDeadline ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, leaseCreatedAt,
                    leaseExpires, leaseAttempts, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Scheduler startup timeout for a run that never dispatched. *)
 ExpireRunStartup ==
@@ -1237,13 +1300,17 @@ ExpireRunStartup ==
                    idleDeadline, idleArmed, leaseState, leaseCreatedAt,
                    leaseExpires, leaseAttempts, leaseNextAttempt,
                    evictCount, staleApplied, badRevokedCreate,
-                   badFinishOther, leaseBeforeAgent>>
+                   badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Run deadline sweep: claim timed_out conditionally, fail live
-   executions, delete the wakeup, release the lease. *)
+   executions, delete the wakeup, release the lease. Issue #29: a run
+   whose live execution can currently be extended is not timed out —
+   ExtendHardDeadline (same shared predicate) raises the run deadline
+   first, so sweep order does not matter. *)
 ExpireRunDeadline ==
     /\ runStatus \in {"accepted", "queued", "running"}
     /\ now >= runDeadline
+    /\ ~CanExtend
     /\ runStatus' = "timed_out"
     /\ runFinalStatus' = "timed_out"
     /\ wakeup' = FALSE
@@ -1270,7 +1337,7 @@ ExpireRunDeadline ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, leaseCreatedAt,
                    leaseExpires, leaseAttempts, evictCount, staleApplied,
-                   badRevokedCreate, badFinishOther, leaseBeforeAgent>>
+                   badRevokedCreate, badFinishOther, leaseBeforeAgent, lastActivity>>
 
 (* Lease revocation: success or expiry deletes the row; failure backs
    off exponentially, capped, never past leaseExpires. Deleted rows are
@@ -1304,7 +1371,7 @@ RevokeLeaseAttempt(success) ==
                    daemonPromptSeen, daemonPromptCount, startupDeadline,
                    hardDeadline, idleDeadline, idleArmed, evictCount,
                    staleApplied, badRevokedCreate, badFinishOther,
-                   leaseBeforeAgent>>
+                   leaseBeforeAgent, lastActivity>>
 
 RevokeLeaseAttemptAny == \E b \in BOOLEAN: RevokeLeaseAttempt(b)
 
@@ -1345,6 +1412,7 @@ Next ==
     \/ \E b \in BOOLEAN: FinishExecution(b)
     \/ AgentErrorUpdate
     \/ ExpireStartupExecution
+    \/ ExtendHardDeadline
     \/ ExpireHardDeadline
     \/ ExpireIdleDeadline
     \/ ExpireRunStartup
@@ -1353,10 +1421,11 @@ Next ==
 
 (* Fairness assumptions, all instances of weak fairness on the alarm:
    time advances; due pending work is begun and routed and accepted;
-   the run-deadline sweep fires when due; lease revocation is attempted
-   when due. This mirrors runDue (timers first) plus the cron fallback
-   that re-arms the alarm. No fairness is assumed for daemon replies,
-   agent progress or GitHub calls: deadlines alone force termination. *)
+   the run-deadline sweep and due hard-deadline extensions fire when
+   due; lease revocation is attempted when due. This mirrors runDue
+   (timers first) plus the cron fallback that re-arms the alarm. No
+   fairness is assumed for daemon replies, agent progress or GitHub
+   calls: deadlines alone force termination. *)
 Spec ==
     /\ Init
     /\ [][Next]_vars
@@ -1364,6 +1433,7 @@ Spec ==
     /\ WF_vars(BeginProcess)
     /\ WF_vars(RouteStepAny)
     /\ WF_vars(AcceptTransaction)
+    /\ WF_vars(ExtendHardDeadline)
     /\ WF_vars(ExpireRunDeadline)
     /\ WF_vars(RevokeLeaseAttemptAny)
 
@@ -1431,6 +1501,7 @@ TypeOK ==
     /\ badRevokedCreate \in BOOLEAN
     /\ badFinishOther \in BOOLEAN
     /\ leaseBeforeAgent \in BOOLEAN
+    /\ lastActivity \in 0..TIME_MAX
 
 (* Bounded fault model for the cfg CONSTRAINT: at most two simultaneous
    disturbances (eviction, replay, reconnect generation, resend, daemon
