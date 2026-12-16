@@ -85,6 +85,8 @@ export interface CompiledStep {
   env?: Record<string, string>;
   /** Upstream step `background` (default false): hide agent in the Paseo UI. */
   background: boolean;
+  /** Step `auto_archive` (default false when omitted; see schema.ts). */
+  autoArchive: boolean;
   github?: CompiledGitHubAuthority;
 }
 
@@ -133,8 +135,8 @@ const REVIEW_DEDUP_EVENTS: readonly string[] = [
 ];
 
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
-const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
-const INPUT_ENVIRONMENT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
+export const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
+export const INPUT_ENVIRONMENT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
 /** Exactly `${{ event.number }}` (whitespace inside the braces tolerated). */
 const EVENT_NUMBER_REF = /^\$\{\{\s*event\.number\s*\}\}$/u;
 
@@ -940,6 +942,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         ),
         ...(step.env !== undefined ? { env: { ...step.env } } : {}),
         background: step.background ?? false,
+        autoArchive: step.auto_archive ?? false,
         ...(step.github !== undefined
           ? {
               github: {

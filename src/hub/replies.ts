@@ -160,6 +160,7 @@ function reactionRetryDelayMs(error: unknown, attempts: number, now: number): nu
  * show 👍 while later steps are still running — only the run's final
  * outcome is reflected. Callers invoke this when the run itself becomes
  * terminal (succeeded / failed / timed_out / rejected), not per step.
+ * Cancelled (superseded) runs use clearRunReaction instead: no 👎.
  *
  * Idempotent: the terminal content is claimed atomically on the run row
  * (`reaction_content` NULL/'eyes' -> '+1'/'-1', `reaction_retry_at` = now)
@@ -340,6 +341,56 @@ async function attemptTerminalReaction(ctx: HubContext, runId: string): Promise<
   }
   // created === null: target gone / inaccessible (404) — settle, no retry.
   settleReaction(ctx, runId, created);
+}
+
+/**
+ * Remove the stored 👀 from a superseded (cancelled) run without posting a
+ * replacement reaction. Steering a live continuation cancels older runs;
+ * they are not failures, so they must not get 👎 or a failure comment.
+ * Idempotent and failure-swallowing like reactToRunOutcome.
+ */
+export async function clearRunReaction(ctx: HubContext, runId: string): Promise<void> {
+  try {
+    const run = ctx.sql.one<RunReactionRow>(
+      "SELECT id, repo_full_name, installation_id, item_number, comment_id, " +
+        "comment_kind, reaction_id, reaction_content FROM trigger_runs WHERE id = ?",
+      runId,
+    );
+    if (run === undefined || run.reaction_content !== "eyes") return;
+    const target = reactionTargetFor({
+      installationId: run.installation_id,
+      repo: run.repo_full_name,
+      issueNumber: run.item_number,
+      commentId: run.comment_id,
+      commentKind: run.comment_kind === "review_comment" ? "review_comment" : "comment",
+    });
+    const claimed = ctx.sql.run(
+      "UPDATE trigger_runs SET reaction_content = NULL, reaction_id = NULL, updated_at = ? " +
+        "WHERE id = ? AND reaction_content = 'eyes'",
+      ctx.now(),
+      runId,
+    );
+    if (claimed.changes === 0) return;
+    const previousReactionId = reactionIdOrNull(run.reaction_id);
+    if (
+      target !== null &&
+      previousReactionId !== null &&
+      typeof ctx.github.deleteReaction === "function"
+    ) {
+      try {
+        await ctx.github.deleteReaction(
+          run.installation_id,
+          run.repo_full_name,
+          target,
+          previousReactionId,
+        );
+      } catch (error) {
+        logFailure(ctx, "reply_delete_reaction_failed", error);
+      }
+    }
+  } catch (error) {
+    logFailure(ctx, "reply_reaction_failed", error);
+  }
 }
 
 export interface RoutingNoticeInput extends ReplyTarget {

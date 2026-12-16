@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
 import { reactToRunOutcome } from "../hub/replies";
 import {
+  SUPERSEDED_REASON,
   expireDueExecutions,
   expireRunDeadlines,
   failExecution,
+  finishExecution,
   succeedExecution,
 } from "./lifecycle";
 
@@ -288,6 +290,49 @@ describe("reaction lifecycle on run terminal states", () => {
     expect(
       ctx.fakes.logs.some((entry) => entry.event === "reply_reaction_retry_scheduled"),
     ).toBe(true);
+  });
+
+  it("finish_execution supersedes other live turns in the same session without failure comments or 👎", async () => {
+    const ctx = makeTestContext();
+    const run1 = seedRun(ctx, { runId: "run-1", reactionId: 900 });
+    const exec1 = seedExecution(ctx, run1, { executionId: "exec-1", stepId: "step-1" });
+    const run2 = seedRun(ctx, { runId: "run-2", reactionId: 901 });
+    const exec2 = seedExecution(ctx, run2, { executionId: "exec-2", stepId: "step-2" });
+    ctx.sql.run(
+      "UPDATE executions SET agent_session_id = 'session-1', agent_id = 'agent-1' WHERE id IN ('exec-1', 'exec-2')",
+    );
+
+    await finishExecution(ctx, exec1, "succeeded", "first done");
+
+    expect(reactionState(ctx, run1)).toEqual({
+      status: "succeeded",
+      reaction_id: 1000,
+      reaction_content: "+1",
+    });
+    // The superseded sibling is cancelled, not failed, and its 👀 is
+    // removed without adding 👎 or posting a failure comment.
+    expect(reactionState(ctx, run2)).toEqual({
+      status: "cancelled",
+      reaction_id: null,
+      reaction_content: null,
+    });
+    expect(
+      ctx.sql.one("SELECT status, error FROM executions WHERE id = ?", exec2),
+    ).toEqual({ status: "cancelled", error: SUPERSEDED_REASON });
+    expect(
+      ctx.sql.one("SELECT status FROM step_runs WHERE id = 'step-2'"),
+    ).toEqual({ status: "cancelled" });
+    expect(commentBodies(ctx)).toHaveLength(1);
+    expect(commentBodies(ctx)[0]).toContain("first done");
+    expect(githubCalls(ctx, "deleteReaction")).toEqual(
+      expect.arrayContaining([
+        [42, "owner/repo", { kind: "comment", id: 99 }, 900],
+        [42, "owner/repo", { kind: "comment", id: 99 }, 901],
+      ]),
+    );
+    expect(githubCalls(ctx, "addReaction")).toEqual([
+      [42, "owner/repo", { kind: "comment", id: 99 }, "+1"],
+    ]);
   });
 
   it("a run without a stored 👀 still gets the terminal reaction (no delete)", async () => {

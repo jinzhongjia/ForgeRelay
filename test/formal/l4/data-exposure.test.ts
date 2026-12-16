@@ -105,6 +105,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "launch_intent", "completion_token_hash", "startup_deadline_at",
       "idle_deadline_at", "hard_deadline_at", "summary", "error", "created_at", "updated_at",
       "agent_session_id", "prompt_partials",
+      "archive_state", "archive_due_at", "archive_attempts",
     ],
     api: [
       "id", "daemon_id", "status", "agent_id", "workspace_id", "startup_deadline_at",
@@ -549,6 +550,7 @@ describe("L4 data exposure: behavioural sweep", () => {
       "/panel/api/overview",
       "/panel/api/devices",
       `/panel/api/devices/${ids.daemonId}/queue`,
+      `/panel/api/devices/${ids.daemonId}/providers`,
       "/panel/api/runs",
       `/panel/api/runs/${ids.runId}`,
       "/panel/api/github",
