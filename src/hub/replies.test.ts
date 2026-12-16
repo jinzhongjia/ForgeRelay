@@ -184,7 +184,10 @@ describe("reactToRunOutcome", () => {
 });
 
 describe("terminal reaction retry (429 / transient errors)", () => {
-  function retryState(ctx: TestContext, runId: string): {
+  function retryState(
+    ctx: TestContext,
+    runId: string,
+  ): {
     reaction_id: number | null;
     reaction_content: string | null;
     reaction_attempts: number;
@@ -243,10 +246,7 @@ describe("terminal reaction retry (429 / transient errors)", () => {
 
     ctx.clock.advance(120_000);
     await retryDueReactions(ctx);
-    expect(ctx.fakes.github.calls.map((c) => c.method)).toEqual([
-      "deleteReaction",
-      "addReaction",
-    ]);
+    expect(ctx.fakes.github.calls.map((c) => c.method)).toEqual(["deleteReaction", "addReaction"]);
     expect(retryState(ctx, runId)).toEqual({
       reaction_id: 1000,
       reaction_content: "+1",
