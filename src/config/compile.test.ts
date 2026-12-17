@@ -1109,6 +1109,20 @@ describe("compileConfig: bot-loop warning", () => {
     expect(result.warnings).toEqual([]);
   });
 
+  it("judges push triggers by contents write, not by review/comment permissions", () => {
+    const warningsFor = (permissions: Record<string, string>) => {
+      const doc = validDoc();
+      triggersOf(doc)[0]!["on"] = "github.pull_request_synchronized";
+      triggersOf(doc)[0]!["filters"] = { from_users: ["forge[bot]"] };
+      stepsOf(doc)[0]!["github"] = { permissions };
+      return expectOk(compileDoc(doc)).warnings;
+    };
+    expect(warningsFor({ contents: "read", pull_requests: "write", issues: "write" })).toEqual([]);
+    const risky = warningsFor({ contents: "write" });
+    expect(risky).toHaveLength(1);
+    expect(risky[0]!.message).toContain("contents write permission");
+  });
+
   it("does not warn for human logins with write permissions", () => {
     const result = expectOk(compileDoc(validDoc()));
     expect(result.warnings).toEqual([]);

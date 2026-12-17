@@ -1,6 +1,11 @@
 import type { Sql } from "../../db/sql";
 import type { HubContext } from "../../hub/context";
-import { compileConfig, type CompiledConfig, type ConfigIssue } from "../../config/compile";
+import {
+  compileConfig,
+  selfRetriggerPermissions,
+  type CompiledConfig,
+  type ConfigIssue,
+} from "../../config/compile";
 import { getPartialContentMap } from "../../config/partials-store";
 import {
   getActiveConfig,
@@ -861,13 +866,14 @@ function botLoopWarningsFor(config: CompiledConfig): string[] {
     const fromUsers = (trigger.filters as { from_users?: string[] } | undefined)?.from_users ?? [];
     const admitsBot = fromUsers.some((login) => login.endsWith("[bot]"));
     if (!admitsBot) continue;
-    const requestsWrite = trigger.steps.some((step) => {
-      const permissions = step.github?.permissions ?? {};
-      return permissions["issues"] === "write" || permissions["pull_requests"] === "write";
-    });
-    if (requestsWrite) {
+    const writes = new Set(
+      trigger.steps.flatMap((step) =>
+        selfRetriggerPermissions(trigger.on, step.github?.permissions ?? {}),
+      ),
+    );
+    if (writes.size > 0) {
       warnings.push(
-        `触发器 ${trigger.name} 放行 bot 且步骤可写 issues/pull_requests，可能形成循环`,
+        `触发器 ${trigger.name} 放行 bot 且步骤可写 ${[...writes].join("/")}，可能形成循环`,
       );
     }
   }

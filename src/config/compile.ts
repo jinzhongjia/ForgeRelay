@@ -125,6 +125,27 @@ export type GitHubSemanticEvent = (typeof GITHUB_SEMANTIC_EVENTS)[number];
 
 const SEMANTIC_EVENT_SET: ReadonlySet<string> = new Set(GITHUB_SEMANTIC_EVENTS);
 
+/** Step permissions whose write access can make a step emit each event itself. */
+const RETRIGGER_PERMISSIONS: Readonly<Record<string, readonly string[]>> = {
+  // Only new commits emit a push; comments and reviews do not.
+  "github.pull_request_synchronized": ["contents"],
+  "github.pull_request_ci_failed": ["contents", "pull_requests"],
+};
+const DEFAULT_RETRIGGER_PERMISSIONS: readonly string[] = ["issues", "pull_requests"];
+
+/**
+ * Bot-loop rule (design §4.3), shared by the compiler warning and the panel
+ * checklist: the write permissions of a step that could emit the event its
+ * own trigger listens to. Empty when the step cannot retrigger itself.
+ */
+export function selfRetriggerPermissions(
+  event: string,
+  permissions: Readonly<Record<string, string>>,
+): string[] {
+  const relevant = RETRIGGER_PERMISSIONS[event] ?? DEFAULT_RETRIGGER_PERMISSIONS;
+  return relevant.filter((name) => permissions[name] === "write" || permissions[name] === "admin");
+}
+
 /**
  * Inbound webhook trigger (upstream hub 0.12 `webhook.received`): started by
  * `POST /webhooks/:endpointId` with a per-trigger Bearer secret instead of
@@ -675,7 +696,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     // Steps.
     const stepIds = new Set<string>();
     let admitsBot = false;
-    let stepRequestsWrite = false;
+    const retriggerPermissions = new Set<string>();
     trigger.steps.forEach((step, stepIndex) => {
       const stepPath: (string | number)[] = [...triggerPath, "steps", stepIndex];
 
@@ -937,8 +958,8 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
             });
           }
         }
-        if (permissions["issues"] === "write" || permissions["pull_requests"] === "write") {
-          stepRequestsWrite = true;
+        for (const name of selfRetriggerPermissions(trigger.on, permissions)) {
+          retriggerPermissions.add(name);
         }
       }
       if (step.github !== undefined) {
@@ -954,12 +975,12 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     });
 
     // Bot-loop warning (design §4.3): admitting a "[bot]" login while a step
-    // can write issues/PRs may let the agent's own events retrigger itself.
+    // can emit this trigger's own event may let the agent retrigger itself.
     admitsBot = (trigger.filters?.from_users ?? []).some((login) => login.endsWith("[bot]"));
-    if (admitsBot && stepRequestsWrite) {
+    if (admitsBot && retriggerPermissions.size > 0) {
       warnings.push({
         path: [...triggerPath, "filters", "from_users"],
-        message: `trigger ${trigger.name} admits a bot login and a step requests issues or pull_requests write permission; this may create a bot loop`,
+        message: `trigger ${trigger.name} admits a bot login and a step requests ${[...retriggerPermissions].join(", ")} write permission; this may create a bot loop`,
       });
     }
   });

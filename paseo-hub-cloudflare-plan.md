@@ -209,7 +209,7 @@ triggers:
 - **bot 事件**：agent 用安装 token push 和开 PR，所以这些 webhook 的 `sender` 是 `<app>[bot]`。
   - review 触发器要自动 review bot 开的 PR，就必须在 `from_users` 里显式写上 bot 登录名。
   - fix 类触发器**不得**放行 bot，并用 `exclude_contains` 排除 Hub 自己回帖里的标记（回帖统一带一个隐藏标记如 `<!-- forge:reply -->`），防止 bot 回帖再次触发。
-  - 编译期警告：同一项目里，若某个触发器放行 bot 且其 step 有 `issues: write` 或 `pull_requests: write`，提示可能形成循环。
+  - 编译期警告：同一项目里，若某个触发器放行 bot，且其 step 的写权限能再次产生该触发器监听的事件，提示可能形成循环。推送事件看 `contents: write`，CI 失败事件看 `contents: write` 或 `pull_requests: write`，其他事件看 `issues: write` 或 `pull_requests: write`。
 - **review 去重**：review 类触发器按 `(repo, pr_number, head_sha, trigger_name)` 去重（上游没有，本方案新增），同一个 SHA 只自动 review 一次。评论里手动要求再 review 不受此键约束。
 - **PR 推送防抖（`debounce`）**：`on: github.pull_request_synchronized` 触发器可设 `debounce: 30s`（10s–15m）。同一项目 + 触发器 + 仓库 + PR 的连续推送只启动一次，等最后一次推送稳定后再派发；从首个推送起最多等待 15 分钟。更新的推送取代尚未派发的旧 run（`cancelled` / `superseded_by_newer_push`，清空其 `review_key`；不评论、不点 👎，共享的 PR 👀 转交给新 run）；同 head SHA 的重复推送不重置计时器；晚到的旧推送记为 `stale_push` 丢弃；已派发/已有执行的 run 不受影响。`wakeups.available_at`、`startup_deadline_at`、`deadline_at` 都按 `debounce_until` 计算，派发门禁集中在 `tryDispatchRun`（等待中返回 `debouncing`，不阻塞设备队列）；状态全部在 SQL，设备重连或 DO 重启不提前也不丢失。
 - **PR CI 失败自动分析**：新增语义事件 `github.pull_request_ci_failed`，来源是 `workflow_run` webhook。只处理 `action=completed`、`workflow_run.event=pull_request` 且结论为 `failure`/`timed_out` 的运行；`success`、`cancelled`、`skipped`、`action_required` 和非 PR 触发都在匹配前静态丢弃。可按 workflow 显示名称精确过滤。
