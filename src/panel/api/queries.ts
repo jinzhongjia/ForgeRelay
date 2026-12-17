@@ -17,9 +17,16 @@ import {
   type Revision,
 } from "../../config/store";
 import { getLastGitHubSync } from "../../hub/github-sync";
+import { parseSentPrompt } from "../../executions/prompt";
 import { formatInt, formatTime, hasExecutePermission, parsePermissions, setText } from "./shared";
 import type { PanelEnv, PanelSecretFlags, PanelServices } from "../services";
-import type { AgentSelection, ChecklistItem, DeviceSummary, RunSummary } from "./types";
+import type {
+  AgentSelection,
+  ChecklistItem,
+  DeviceSummary,
+  ExecutionSentPrompt,
+  RunSummary,
+} from "./types";
 import type { CursorPosition } from "./pagination";
 
 // Shared panel queries (§3): every SQL read the JSON API handlers need
@@ -428,6 +435,46 @@ export function listExecutions(sql: Sql, runId: string): ExecutionRow[] {
       "hard_deadline_at, last_activity_at, summary, error, created_at, updated_at FROM executions WHERE run_id = ? ORDER BY created_at ASC",
     runId,
   );
+}
+
+interface ExecutionSentPromptRow {
+  id: string;
+  launch_intent: string;
+  sent_prompt: string | null;
+}
+
+/**
+ * Per-execution prompt history states (issue #35). Read only where the run
+ * detail needs it (never in the general listExecutions column list):
+ * - launch_intent is parsed only for `_promptSent === true`; no other
+ *   launch_intent field leaves this function.
+ * - sent_prompt is parsed via parseSentPrompt; an old/invalid stored value
+ *   reports no_record and is NEVER regenerated here.
+ */
+export function getExecutionSentPrompts(sql: Sql, runId: string): Map<string, ExecutionSentPrompt> {
+  const rows = sql.all<ExecutionSentPromptRow>(
+    "SELECT id, launch_intent, sent_prompt FROM executions WHERE run_id = ? ORDER BY created_at ASC",
+    runId,
+  );
+  const states = new Map<string, ExecutionSentPrompt>();
+  for (const row of rows) {
+    let promptSent = false;
+    try {
+      const intent: unknown = JSON.parse(row.launch_intent);
+      if (typeof intent === "object" && intent !== null && !Array.isArray(intent)) {
+        promptSent = (intent as Record<string, unknown>)["_promptSent"] === true;
+      }
+    } catch {
+      promptSent = false;
+    }
+    if (!promptSent) {
+      states.set(row.id, { status: "not_sent" });
+      continue;
+    }
+    const parts = parseSentPrompt(row.sent_prompt);
+    states.set(row.id, parts === null ? { status: "no_record" } : { status: "sent", ...parts });
+  }
+  return states;
 }
 
 export interface RunReceiptInfoRow {

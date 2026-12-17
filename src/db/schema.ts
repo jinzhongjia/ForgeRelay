@@ -79,6 +79,11 @@ import type { Sql } from "./sql";
 // — the human-chosen device-token lifetime (seconds, exact allowlist) stored
 // on the authorization row when approved. NULL means a row approved before
 // this migration (or a tampered value) and falls back to 7 days, never longer.
+// Schema v19 (additive, nullable): executions.sent_prompt — JSON TEXT
+// {prefix, step, suffix} of the exact agent prompt text composed for this
+// execution (issue #35). Written once before the first send; resends reuse
+// it byte-for-byte. NULL means never composed (not sent) or a pre-v19 row
+// (reported as no_record, never regenerated for display).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -291,7 +296,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -821,6 +826,16 @@ function migrateV18(sql: Sql): void {
   }
 }
 
+/**
+ * v19 migration (additive only, idempotent): exact composed agent prompt per
+ * execution (issue #35). Existing rows keep NULL (no_record in the panel).
+ */
+function migrateV19(sql: Sql): void {
+  if (!columnNames(sql, "executions").has("sent_prompt")) {
+    sql.run("ALTER TABLE executions ADD COLUMN sent_prompt TEXT");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -840,6 +855,7 @@ export function migrate(sql: Sql): void {
   migrateV16(sql);
   migrateV17(sql);
   migrateV18(sql);
+  migrateV19(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

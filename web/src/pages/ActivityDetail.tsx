@@ -3,6 +3,7 @@ import { A, useParams } from "@solidjs/router";
 import { api } from "../api/client";
 import type {
   AgentSelection,
+  ExecutionSentPrompt,
   RunDetailResponse,
   RunTriggerInfo,
 } from "../../../src/panel/api/types";
@@ -10,6 +11,7 @@ import {
   Button,
   Card,
   CodeBlock,
+  CopyButton,
   Dialog,
   ErrorState,
   IdText,
@@ -201,6 +203,81 @@ function Timeline(props: { detail: RunDetailResponse }) {
         )}
       </For>
     </ol>
+  );
+}
+
+/** Prompt parts longer than this are collapsed behind an expand action. */
+export const SENT_PROMPT_LONG_CHARS = 4000;
+
+function SentPromptPart(props: { label: string; text: string }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const isLong = () => props.text.length > SENT_PROMPT_LONG_CHARS;
+  return (
+    <div class="stack">
+      <div class="section-head">
+        <strong>{props.label}</strong>
+        <Show when={isLong()}>
+          <Button variant="ghost" size="sm" onClick={() => setExpanded((value) => !value)}>
+            {expanded() ? "收起" : "展开"}
+          </Button>
+        </Show>
+      </div>
+      <Show when={props.text !== ""} fallback={<p class="muted">（无）</p>}>
+        <Show
+          when={!isLong() || expanded()}
+          fallback={
+            <p class="muted">内容较长（{props.text.length} 字符），已折叠。点击「展开」查看。</p>
+          }
+        >
+          <CodeBlock code={props.text} wrap />
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * Per-execution actual sent prompt (issue #35): plain text only, parts in
+ * order, with one copy action copying the exact concatenation.
+ */
+export function SentPromptDetails(props: { executionId: string; sentPrompt: ExecutionSentPrompt }) {
+  const sent = () =>
+    props.sentPrompt.status === "sent"
+      ? {
+          prefix: props.sentPrompt.prefix,
+          step: props.sentPrompt.step,
+          suffix: props.sentPrompt.suffix,
+        }
+      : null;
+  return (
+    <details class="raw-json" data-testid={`sent-prompt-${props.executionId}`}>
+      <summary>实际发送的提示词 · {props.executionId}</summary>
+      <Switch>
+        <Match when={props.sentPrompt.status === "not_sent"}>
+          <p class="muted">未发送</p>
+        </Match>
+        <Match when={props.sentPrompt.status === "no_record"}>
+          <p class="muted">无记录（升级前的执行）</p>
+        </Match>
+        <Match when={sent() !== null}>
+          <div class="stack">
+            <div class="section-head">
+              <span class="field-help">
+                以下为实际发给 agent 的完整文本，逐字一致；仅以纯文本显示。
+              </span>
+              <CopyButton
+                text={`${sent()!.prefix}${sent()!.step}${sent()!.suffix}`}
+                label="复制完整提示词"
+                copiedLabel="已复制完整提示词"
+              />
+            </div>
+            <SentPromptPart label="Hub 附加内容（开头）" text={sent()!.prefix} />
+            <SentPromptPart label="步骤提示词" text={sent()!.step} />
+            <SentPromptPart label="Hub 附加内容（结尾）" text={sent()!.suffix} />
+          </div>
+        </Match>
+      </Switch>
+    </details>
   );
 }
 
@@ -494,8 +571,8 @@ export function ActivityDetailPage() {
                   </details>
                 </Card>
 
-                <Card title="Prompt">
-                  <CodeBlock code={detail().run.prompt} title="Prompt 原文" wrap />
+                <Card title="触发内容">
+                  <CodeBlock code={detail().run.prompt} title="触发内容原文" wrap />
                 </Card>
 
                 <Card title="输入">
@@ -646,6 +723,18 @@ export function ActivityDetailPage() {
                       )}
                     </For>
                   </Table>
+                  <Show when={detail().executions.length > 0}>
+                    <div class="stack">
+                      <For each={detail().executions}>
+                        {(execution) => (
+                          <SentPromptDetails
+                            executionId={execution.id}
+                            sentPrompt={execution.sentPrompt}
+                          />
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 </section>
 
                 <Dialog

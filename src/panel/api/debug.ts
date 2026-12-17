@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION } from "../../db/schema";
+import { parseSentPrompt } from "../../executions/prompt";
 import { clientIp, checkRateLimit } from "../../auth/ratelimit";
 import { audit } from "../../hub/audit";
 import { ApiError, jsonResponse, notFound, type PanelApiContext } from "./http";
@@ -151,6 +152,7 @@ export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
     "summary",
     "error",
     "prompt_partials",
+    "sent_prompt",
     "created_at",
     "updated_at",
   ],
@@ -292,6 +294,18 @@ function decodeCursorText(encoded: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+/**
+ * Re-emit executions.sent_prompt as exactly `{prefix, step, suffix}` strings
+ * (same defense-in-depth shape as launch_intent; unparseable values become
+ * null, extra fields are dropped).
+ */
+function sanitizeSentPrompt(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const parsed = parseSentPrompt(value);
+  if (parsed === null) return null;
+  return JSON.stringify({ prefix: parsed.prefix, step: parsed.step, suffix: parsed.suffix });
+}
+
 /** Strip executions.launch_intent.env (step env values can carry credentials). */
 function sanitizeLaunchIntent(value: unknown): unknown {
   if (typeof value !== "string") return value;
@@ -361,7 +375,11 @@ export function handleDebugSnapshot(ac: PanelApiContext): Response {
     for (const column of columns) {
       const value = row[column] ?? null;
       out[column] =
-        table === "executions" && column === "launch_intent" ? sanitizeLaunchIntent(value) : value;
+        table === "executions" && column === "launch_intent"
+          ? sanitizeLaunchIntent(value)
+          : table === "executions" && column === "sent_prompt"
+            ? sanitizeSentPrompt(value)
+            : value;
     }
     return out;
   });

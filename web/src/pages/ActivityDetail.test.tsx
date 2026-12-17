@@ -11,6 +11,8 @@ import {
   buildTimeline,
   parseRunContext,
   RunContext,
+  SENT_PROMPT_LONG_CHARS,
+  SentPromptDetails,
   triggerItemText,
   uniqueAgentLabels,
 } from "./ActivityDetail";
@@ -246,6 +248,7 @@ function executionSummary(status: string) {
     lastActivityAt: null,
     summary: null,
     error: null,
+    sentPrompt: { status: "not_sent" as const },
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_001_000,
   };
@@ -397,6 +400,80 @@ describe("ActivityDetail manual stop action", () => {
       expect(screen.getByRole("button", { name: "停止" })).not.toBeNull();
     });
     expect(screen.queryByRole("button", { name: "取消排队" })).toBeNull();
+  });
+});
+
+describe("sent prompt details (issue #35)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows parts in order as plain text, collapsed, with one copy action for the exact concatenation", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const prefix = "Hub execution: exec-1\n";
+    const step = 'Step with <img src="x" onerror="alert(1)"> and <script>bad()</script>';
+    const suffix = "\n\n---\nHub instructions";
+    render(() => (
+      <SentPromptDetails
+        executionId="exec-1"
+        sentPrompt={{ status: "sent", prefix, step, suffix }}
+      />
+    ));
+    const details = document.querySelector("details") as HTMLDetailsElement;
+    expect(details).not.toBeNull();
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toContain("实际发送的提示词");
+    expect(details.textContent).toContain("Hub 附加内容（开头）");
+    expect(details.textContent).toContain("步骤提示词");
+    expect(details.textContent).toContain("Hub 附加内容（结尾）");
+    // Plain text only: no HTML/markdown rendering.
+    expect(details.querySelector("img")).toBeNull();
+    expect(details.querySelector("script")).toBeNull();
+    const pres = Array.from(details.querySelectorAll("pre")).map((pre) => pre.textContent ?? "");
+    expect(pres).toEqual([prefix, step, suffix]);
+
+    const copyButton = Array.from(details.querySelectorAll("button")).find((button) =>
+      (button.textContent ?? "").includes("复制完整提示词"),
+    );
+    expect(copyButton).toBeDefined();
+    fireEvent.click(copyButton!);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(prefix + step + suffix));
+  });
+
+  it("collapses long parts behind an expand action", () => {
+    const longStep = "x".repeat(SENT_PROMPT_LONG_CHARS + 1);
+    render(() => (
+      <SentPromptDetails
+        executionId="exec-long"
+        sentPrompt={{ status: "sent", prefix: "", step: longStep, suffix: "\n\nsuffix" }}
+      />
+    ));
+    expect(document.body.textContent).toContain("内容较长");
+    expect(document.body.textContent).not.toContain(longStep);
+    fireEvent.click(screen.getByRole("button", { name: "展开" }));
+    expect(document.body.textContent).toContain(longStep);
+    expect(screen.getByRole("button", { name: "收起" })).not.toBeNull();
+  });
+
+  it("shows 未发送 / 无记录（升级前的执行） states without any prompt content", () => {
+    render(() => (
+      <>
+        <SentPromptDetails executionId="exec-not-sent" sentPrompt={{ status: "not_sent" }} />
+        <SentPromptDetails executionId="exec-no-record" sentPrompt={{ status: "no_record" }} />
+      </>
+    ));
+    const details = Array.from(document.querySelectorAll("details"));
+    expect(details).toHaveLength(2);
+    expect(details[0]?.textContent).toContain("未发送");
+    expect(details[0]?.querySelector("pre")).toBeNull();
+    expect(details[1]?.textContent).toContain("无记录（升级前的执行）");
+    expect(details[1]?.querySelector("pre")).toBeNull();
   });
 });
 

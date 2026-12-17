@@ -15,6 +15,13 @@ import {
 import { redactSecrets } from "../security/redact";
 import { getAgentSessionById, updateAgentSessionAgent } from "../executions/sessions";
 import {
+  composeAgentPrompt,
+  composedAgentPromptText,
+  hubToolInstructions,
+  parseSentPrompt,
+  serializeSentPrompt,
+} from "../executions/prompt";
+import {
   clearSupersededRunReactions,
   failExecution,
   getExecution,
@@ -440,44 +447,33 @@ function isStoppedCancelAwaitingCreate(execution: ExecutionRecord): boolean {
   );
 }
 
-/**
- * Fixed instruction block appended to every delivered agent prompt (Fix 5):
- * without it agents do not know about the Hub MCP tools and completions end
- * with the generic "agent finished without calling finish_execution".
- * Kept in this one exported function so the wording is easy to edit.
- */
-export function hubToolInstructions(
-  repo: string,
-  itemNumber: number | null | undefined,
-  options?: { github?: boolean },
-): string {
-  const task =
-    repo !== ""
-      ? itemNumber !== null && itemNumber !== undefined
-        ? `${repo}#${itemNumber}`
-        : repo
-      : "this task";
-  const lines = [
-    "---",
-    `You are running as a ForgeRelay Hub task for ${task}. When you are done, call the \`finish_execution\` tool on the \`hub\` MCP server with status "succeeded" or "failed" and a summary of the final answer for the issue/PR (include the PR URL if you opened one). The summary is posted verbatim as a comment and ForgeRelay appends the status footer automatically, so do not add your own signature, status footer, or the \`<!-- forge:reply -->\` marker. Use the \`reply\` tool for intermediate progress or when you want to post additional comments. Always respond in the same language as the user's request unless they explicitly ask for another language. If you create commits or pull requests, their text must contain no AI or tool attribution: no "Generated with ..." line, no Co-Authored-By or similar trailer naming an AI, model, agent or coding tool, and no session links. This overrides any default commit or pull request instructions you have.`,
-  ];
-  if (options?.github === true) {
-    lines.push(
-      "GitHub credentials: `git push`/`git fetch` on github.com are already authenticated as the ForgeRelay GitHub App. Use `git forge-gh ...` instead of `gh ...`: the initial GH_TOKEN expires after an hour, while `forge-gh` fetches a fresh token from the Hub. Do not change git credentials or fall back to personal credentials; if GitHub authentication fails, report it.",
-    );
-  }
-  return lines.join("\n");
-}
+// Prompt composition lives in the pure, browser-shareable
+// src/executions/prompt.ts module (issue #35); re-exported here for existing
+// imports.
+export { hubToolInstructions };
 
-/** Append {@link hubToolInstructions} unless the prompt already carries it. */
+/**
+ * Compose the delivered prompt from a rendered step prompt. The Hub
+ * instructions are ALWAYS added from Hub-controlled state — never skipped
+ * because user/PR text contains the marker sentence (injection bug, #35).
+ * `withHubToolInstructions` is kept for callers that only need the text.
+ */
 export function withHubToolInstructions(
   prompt: string,
   repo: string,
   itemNumber: number | null | undefined,
   options?: { github?: boolean },
 ): string {
-  if (prompt.includes("You are running as a ForgeRelay Hub task")) return prompt;
-  return `${prompt}\n\n${hubToolInstructions(repo, itemNumber, options)}`;
+  return composedAgentPromptText(
+    composeAgentPrompt({
+      executionId: "",
+      hasSession: false,
+      stepPrompt: prompt,
+      repo,
+      itemNumber,
+      github: options?.github === true,
+    }),
+  );
 }
 
 /**
@@ -485,6 +481,11 @@ export function withHubToolInstructions(
  * (`send_agent_message_request`, messageId = executionId for dedupe;
  * upstream AgentSessions.deliver sends the prompt this way, never inside
  * create_agent_request).
+ *
+ * Issue #35: the exact composed text (`prefix + step + suffix`) is stored in
+ * `executions.sent_prompt` before the first send; every resend/reconnect sends
+ * that stored text byte-for-byte (even if the Hub wording changed or the
+ * stored value was altered). Only a failed parse recomposes and overwrites.
  */
 export function sendAgentPrompt(ctx: HubContext, executionId: string): string | null {
   const execution = getExecution(ctx, executionId);
@@ -492,32 +493,44 @@ export function sendAgentPrompt(ctx: HubContext, executionId: string): string | 
   if (execution.agentId === null) return null;
   const prompt = execution.launchIntent.prompt;
   if (typeof prompt !== "string" || prompt === "") return null;
-  // Resolve repo#number for the fixed Hub-tools block: the launch intent
-  // carries them (dispatcher), with the trigger_runs row as fallback.
-  let repo = typeof execution.launchIntent.repo === "string" ? execution.launchIntent.repo : "";
-  let itemNumber: number | null =
-    typeof execution.launchIntent.itemNumber === "number"
-      ? execution.launchIntent.itemNumber
-      : null;
-  if (repo === "") {
-    const run = ctx.sql.one<{ repo_full_name: string; item_number: number | null }>(
-      "SELECT repo_full_name, item_number FROM trigger_runs WHERE id = ?",
-      execution.runId,
-    );
-    if (run !== undefined) {
-      repo = run.repo_full_name;
-      itemNumber = run.item_number;
+  const storedRow = ctx.sql.one<{ sent_prompt: string | null }>(
+    "SELECT sent_prompt FROM executions WHERE id = ?",
+    executionId,
+  );
+  let composed = parseSentPrompt(storedRow?.sent_prompt ?? null);
+  if (composed === null) {
+    // Resolve repo#number for the fixed Hub-tools block: the launch intent
+    // carries them (dispatcher), with the trigger_runs row as fallback.
+    let repo = typeof execution.launchIntent.repo === "string" ? execution.launchIntent.repo : "";
+    let itemNumber: number | null =
+      typeof execution.launchIntent.itemNumber === "number"
+        ? execution.launchIntent.itemNumber
+        : null;
+    if (repo === "") {
+      const run = ctx.sql.one<{ repo_full_name: string; item_number: number | null }>(
+        "SELECT repo_full_name, item_number FROM trigger_runs WHERE id = ?",
+        execution.runId,
+      );
+      if (run !== undefined) {
+        repo = run.repo_full_name;
+        itemNumber = run.item_number;
+      }
     }
-  }
-  const sessionContext =
-    execution.agentSessionId === null
-      ? ""
-      : `Hub execution: ${executionId}\nUse this executionId for Hub tool calls for this request.\n\n`;
-  const text =
-    sessionContext +
-    withHubToolInstructions(prompt, repo, itemNumber, {
+    composed = composeAgentPrompt({
+      executionId,
+      hasSession: execution.agentSessionId !== null,
+      stepPrompt: prompt,
+      repo,
+      itemNumber,
       github: githubPermissionsFromIntent(execution.launchIntent) !== null,
     });
+    ctx.sql.run(
+      "UPDATE executions SET sent_prompt = ? WHERE id = ?",
+      serializeSentPrompt(composed),
+      executionId,
+    );
+  }
+  const text = composedAgentPromptText(composed);
   const requestId = sendRpc(
     ctx,
     execution.daemonId,
@@ -1110,11 +1123,14 @@ export async function resolveRpc(
       return true;
     }
     const workspaceId = agent === null ? null : stringField(agent, "workspaceId");
+    // agent_session_id stays NULL unless the dispatcher created a
+    // continuation session: a non-continuation execution is not a session
+    // (issue #35: `Hub execution` prefix and the config preview both follow
+    // whether the step actually uses continuation).
     ctx.sql.run(
-      "UPDATE executions SET agent_id = ?, workspace_id = COALESCE(?, workspace_id), agent_session_id = COALESCE(agent_session_id, ?), updated_at = ? WHERE id = ?",
+      "UPDATE executions SET agent_id = ?, workspace_id = COALESCE(?, workspace_id), updated_at = ? WHERE id = ?",
       agentId,
       workspaceId,
-      pending.executionId,
       ctx.now(),
       pending.executionId,
     );

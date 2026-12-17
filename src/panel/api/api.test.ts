@@ -1618,6 +1618,81 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("run detail reports sentPrompt states per execution without exposing unsent or launch_intent data", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const { runId } = seedEverything(ctx, services);
+    const now = ctx.now();
+    // exec-1 (from seedEverything): no _promptSent; even a stored value must
+    // not be exposed until it was actually sent.
+    ctx.sql.run(
+      "UPDATE executions SET sent_prompt = ? WHERE id = 'exec-1'",
+      JSON.stringify({
+        prefix: "NOT_SENT_CANARY_PREFIX",
+        step: "NOT_SENT_CANARY_STEP",
+        suffix: "NOT_SENT_CANARY_SUFFIX",
+      }),
+    );
+    const insertExecution = (
+      id: string,
+      launchIntent: Record<string, unknown>,
+      sentPrompt: string | null,
+      offset: number,
+    ) => {
+      ctx.sql.run(
+        "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, " +
+          "launch_intent, completion_token_hash, hard_deadline_at, sent_prompt, created_at, updated_at) " +
+          "VALUES (?, ?, 'step-1', 'daemon-1', 'running', NULL, NULL, ?, 'hash', ?, ?, ?, ?)",
+        id,
+        runId,
+        JSON.stringify(launchIntent),
+        now + 3_600_000,
+        sentPrompt,
+        now + offset,
+        now + offset,
+      );
+    };
+    insertExecution(
+      "exec-sent",
+      { _promptSent: true, env: { TOKEN: "LAUNCH_INTENT_CANARY" } },
+      JSON.stringify({ prefix: "pre:", step: "step body", suffix: "\n\nsuffix" }),
+      1,
+    );
+    insertExecution("exec-no-record-null", { _promptSent: true }, null, 2);
+    insertExecution(
+      "exec-no-record-invalid",
+      { _promptSent: true },
+      JSON.stringify({ prefix: "pre", step: 42, suffix: "x" }),
+      3,
+    );
+
+    const detail = await jsonBody(await api(get(`/panel/api/runs/${runId}`), deps));
+    const byId = Object.fromEntries(
+      detail.executions.map((execution: any) => [execution.id, execution]),
+    );
+    expect(byId["exec-1"].sentPrompt).toEqual({ status: "not_sent" });
+    expect(byId["exec-sent"].sentPrompt).toEqual({
+      status: "sent",
+      prefix: "pre:",
+      step: "step body",
+      suffix: "\n\nsuffix",
+    });
+    expect(byId["exec-no-record-null"].sentPrompt).toEqual({ status: "no_record" });
+    expect(byId["exec-no-record-invalid"].sentPrompt).toEqual({ status: "no_record" });
+    const detailText = JSON.stringify(detail);
+    expect(detailText).not.toContain("NOT_SENT_CANARY");
+    expect(detailText).not.toContain("LAUNCH_INTENT_CANARY");
+    expect(detailText).not.toContain("completion-hash-should-not-leak");
+
+    // Run list payloads stay unchanged (no sentPrompt).
+    const list = await jsonBody(await api(get("/panel/api/runs"), deps));
+    for (const run of list.runs) {
+      expect(run.sentPrompt).toBeUndefined();
+      expect(JSON.stringify(run)).not.toContain("sentPrompt");
+    }
+  });
+
   it("run detail exposes trigger source metadata and the configured/dispatched agent model", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);

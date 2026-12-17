@@ -3,6 +3,7 @@ import { createEffect, createResource, createSignal, For, Index, onCleanup, Show
 import { Button, Checkbox, Field, Input, Select, Textarea } from "../ui";
 import { api } from "../api/client";
 import type { DeviceProject } from "../../../src/panel/api/types";
+import { composeAgentPrompt } from "../../../src/executions/prompt";
 import { AgentFields, type ProviderCatalogState } from "./AgentFields";
 import {
   ensureRecord,
@@ -108,6 +109,32 @@ function promptBlockInclude(block: () => unknown): string | null {
   const value = block();
   if (!isRecord(value)) return null;
   return typeof value["include"] === "string" ? value["include"] : null;
+}
+
+/**
+ * Mirrors the dispatcher's `githubPermissionsFromIntent({ github }) !== null`:
+ * a step with `github` gets the GitHub instructions unless its permissions
+ * object has no valid read/write/admin entry (empty permissions -> null).
+ * `github: {}` compiles to the default `contents: read` and therefore counts.
+ */
+function stepHasGithubAuthority(step: JsonRecord): boolean {
+  const github = step["github"];
+  if (!isRecord(github)) return false;
+  const permissions = github["permissions"];
+  if (permissions === undefined) return true;
+  if (!isRecord(permissions)) return false;
+  return Object.values(permissions).some(
+    (level) => level === "read" || level === "write" || level === "admin",
+  );
+}
+
+/** Mirrors resolveContinuationKey: conversation always, key only when non-blank. */
+function stepUsesContinuationSession(step: JsonRecord): boolean {
+  const continuation = readRecord(step, "continuation");
+  const mode = readString(continuation, "mode");
+  if (mode === "conversation") return true;
+  if (mode === "key") return readString(continuation, "key").trim() !== "";
+  return false;
 }
 
 function CsvField(props: {
@@ -680,6 +707,18 @@ function TriggerCard(props: {
             const continuation = () => readRecord(step(), "continuation");
             const continuationMode = () => readString(continuation(), "mode") || "new";
             const permissions = () => permissionEntries(si());
+            const hubAttachmentPreview = () => {
+              const repo = readString(props.doc, "repo") || "owner/repo";
+              const composed = composeAgentPrompt({
+                executionId: "<执行 ID>",
+                hasSession: stepUsesContinuationSession(step()),
+                stepPrompt: "",
+                repo: `${repo}#编号`,
+                itemNumber: null,
+                github: stepHasGithubAuthority(step()),
+              });
+              return { prefix: composed.prefix, suffix: composed.suffix };
+            };
             return (
               <div class="config-subcard stack">
                 <div class="section-head">
@@ -882,6 +921,32 @@ function TriggerCard(props: {
                     )}
                   </Index>
                 </div>
+
+                <details
+                  class="raw-json"
+                  data-testid={`gui-step-${props.triggerIndex}-${si()}-hub-attachment`}
+                >
+                  <summary>Hub 自动附加内容</summary>
+                  <div class="stack">
+                    <p class="field-help">
+                      Hub 发送时会自动附加在步骤提示词前后（只读）。下面的
+                      <code>{"<执行 ID>"}</code> 与 <code>仓库#编号</code> 是占位符。
+                    </p>
+                    <div>
+                      <strong>Hub 附加内容（开头）</strong>
+                      <Show
+                        when={hubAttachmentPreview().prefix !== ""}
+                        fallback={<p class="muted">（无；仅在使用会话延续时添加）</p>}
+                      >
+                        <pre class="code-block code-wrap">{hubAttachmentPreview().prefix}</pre>
+                      </Show>
+                    </div>
+                    <div>
+                      <strong>Hub 附加内容（结尾）</strong>
+                      <pre class="code-block code-wrap">{hubAttachmentPreview().suffix}</pre>
+                    </div>
+                  </div>
+                </details>
 
                 <Checkbox
                   id={`gui-step-${props.triggerIndex}-${si()}-background`}

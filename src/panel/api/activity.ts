@@ -5,6 +5,7 @@ import { encodeCursor, parsePagination } from "./pagination";
 import {
   RUN_STATUSES,
   getExecutionAgentSelections,
+  getExecutionSentPrompts,
   getRoutingDecision,
   getRunDetailRow,
   getRunReceiptInfo,
@@ -199,6 +200,7 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
     if (agent !== null) stepAgentById.set(step.id, agent);
   }
   const executionAgents = getExecutionAgentSelections(ac.ctx.sql, runId);
+  const executionSentPrompts = getExecutionSentPrompts(ac.ctx.sql, runId);
 
   const body: RunDetailResponse = {
     run: {
@@ -267,6 +269,7 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       lastActivityAt: execution.last_activity_at,
       summary: execution.summary,
       error: execution.error,
+      sentPrompt: executionSentPrompts.get(execution.id) ?? { status: "no_record" },
       createdAt: execution.created_at,
       updatedAt: execution.updated_at,
     })),

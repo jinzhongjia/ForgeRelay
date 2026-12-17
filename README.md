@@ -151,6 +151,23 @@ The panel's System page lists any remaining setup problems. For edge protection,
 rules for `/api/daemons/*` and `/panel/api/auth/*`. Roll back the Worker with `pnpm exec wrangler rollback`.
 Roll back a config by activating an older revision in the panel.
 
+### Prompt attachments (what the Hub adds)
+
+The Hub does not silently rewrite your prompt; the extra text is fixed and visible:
+
+- **Every delivered prompt** gets the fixed Hub instructions appended: call `finish_execution` / `reply` on the
+  `hub` MCP server, reply in the user's language, and add no AI/tool attribution to commits or PRs.
+- **Steps with a `github` block** (and at least one valid permission entry) also get the GitHub credential
+  instructions. When a step uses `continuation`, the execution gets its own agent session and the prompt starts
+  with `Hub execution: <executionId>` so session MCP tool calls target the right turn.
+- The Hub controls this framing only. A marker sentence inside a comment, issue or PR body never suppresses or
+  duplicates it, and resends/reconnects reuse the exact stored text.
+- **Where to see it:** the config form shows a collapsed read-only 「Hub 自动附加内容」 preview per step (prefix
+  and suffix placeholders, following the `github` and `continuation` settings). The activity detail page shows
+  each execution's 「实际发送的提示词」 with the three parts in order, plain text only and a copy action for the
+  exact concatenation; it reports 未发送 before sending and 无记录（升级前的执行） for executions from before
+  migration v19 instead of guessing. Only prompt text is stored/returned — no env values, tokens or MCP headers.
+
 ## Development
 
 ```bash

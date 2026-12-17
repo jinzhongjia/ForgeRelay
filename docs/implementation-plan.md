@@ -55,6 +55,7 @@ src/
     leases.ts               token leases + revocation retry                                  (T5)
     github-credential.ts    on-demand agent GitHub credential endpoints (issue #26)         (T5+)
     github-env.ts           pure agent git/gh env builder for `github` steps (issue #26)    (T5+)
+    prompt.ts               pure prompt composition + stored sent prompt parsing (issue #35) (T5+)
   panel/
     auth.ts                 Cloudflare Access JWT verify + Origin CSRF check                 (T6)
     html.ts                 escaping + layout helpers                                         (T6)
@@ -154,7 +155,7 @@ All times INTEGER epoch ms. JSON columns are TEXT.
 - `routing_decisions(run_id TEXT PK, source TEXT NOT NULL CHECK(source IN ('explicit','label','single','ai','default')), environment TEXT NOT NULL, daemon_slug TEXT NOT NULL, confidence REAL, reason TEXT, model TEXT, created_at INTEGER NOT NULL)`
 - `step_runs(id TEXT PK, run_id TEXT NOT NULL, ordinal INTEGER NOT NULL, step_id TEXT NOT NULL, execution_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(run_id, ordinal))`
 - `wakeups(run_id TEXT PK, available_at INTEGER NOT NULL, waiting_for_daemon_id TEXT)` + index on waiting_for_daemon_id
-- `executions(id TEXT PK, run_id TEXT NOT NULL, step_run_id TEXT NOT NULL, daemon_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed')), agent_id TEXT, workspace_id TEXT, launch_intent TEXT NOT NULL, completion_token_hash TEXT NOT NULL, startup_deadline_at INTEGER, idle_deadline_at INTEGER, hard_deadline_at INTEGER NOT NULL, summary TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_activity_at INTEGER)` (v13: last activity stamp for deadline extension; baseline is `COALESCE(last_activity_at, created_at)`; v11 statuses include `cancelled`; v16 manual-stop cancel bookkeeping `cancel_state TEXT` (NULL|pending|sent|done|failed|skipped), `cancel_due_at INTEGER`, `cancel_attempts INTEGER NOT NULL DEFAULT 0`, `cancel_requested_at INTEGER`)
+- `executions(id TEXT PK, run_id TEXT NOT NULL, step_run_id TEXT NOT NULL, daemon_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','spawning','running','succeeded','failed')), agent_id TEXT, workspace_id TEXT, launch_intent TEXT NOT NULL, completion_token_hash TEXT NOT NULL, startup_deadline_at INTEGER, idle_deadline_at INTEGER, hard_deadline_at INTEGER NOT NULL, summary TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_activity_at INTEGER)` (v13: last activity stamp for deadline extension; baseline is `COALESCE(last_activity_at, created_at)`; v11 statuses include `cancelled`; v16 manual-stop cancel bookkeeping `cancel_state TEXT` (NULL|pending|sent|done|failed|skipped), `cancel_due_at INTEGER`, `cancel_attempts INTEGER NOT NULL DEFAULT 0`, `cancel_requested_at INTEGER`; v19 `sent_prompt TEXT` JSON `{prefix, step, suffix}` of the exact sent prompt, NULL when never composed or pre-v19)
 - `pending_rpcs(request_id TEXT PK, daemon_id TEXT NOT NULL, generation INTEGER NOT NULL, kind TEXT NOT NULL, execution_id TEXT, payload TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('sent','answered','timed_out','lost')), response TEXT, deadline_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`
 - `daemons(id TEXT PK, slug TEXT NOT NULL UNIQUE, machine_id TEXT UNIQUE, name TEXT NOT NULL, hostname TEXT, platform TEXT, version TEXT, permissions TEXT NOT NULL, credential_verifier TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('active','revoked')), generation INTEGER NOT NULL DEFAULT 0, max_concurrent INTEGER NOT NULL DEFAULT 1, connected INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER, created_at INTEGER NOT NULL)`
 - `enrollment_tokens(id TEXT PK, verifier TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`
@@ -246,3 +247,18 @@ Shared conventions:
 - Template vars for steps (T5 renders at dispatch): `paseo.prompt`, `paseo.context` (= contextText), `event.repo|number|title|url|actor|head_sha`, `inputs.*`, `routing.environment`, `routing.daemon`.
 - Compiled config for a run: `getRevision(sql, projectId, run.config_version)` from `src/config/store.ts` (the run keeps the version it was accepted with — design §8.1).
 - Hidden marker appended to every comment the Hub posts: `<!-- forge:reply -->` (export `HUB_REPLY_MARKER` from `src/hub/replies.ts`; T5 may hardcode the same string). Events whose text contains it are dropped by T4 before matching (loop guard).
+- Prompt framing (issue #35): `src/executions/prompt.ts` is the pure single source for the delivered prompt —
+  `composeAgentPrompt({executionId, hasSession, stepPrompt, repo, itemNumber, github}) → {prefix, step, suffix}`;
+  sent text is exactly `prefix + step + suffix`. A continuation execution gets `hasSession` true (`prefix =
+  Hub execution: <id>...`); every prompt gets the fixed `suffix` instructions (plus the GitHub credential paragraph
+  when `githubPermissionsFromIntent` is non-null). The old marker-sentence skip was removed (injection bug). The
+  first `sendAgentPrompt` stores `{prefix, step, suffix}` in `executions.sent_prompt` (v19) before sending; resends
+  and reconnects send the stored text byte-for-byte; unparseable stored JSON is recomposed and overwritten.
+  `executions.sent_prompt` is never in the general `listExecutions` column list; run detail reads it separately
+  and returns per execution `sentPrompt`: `{status:"sent", prefix, step, suffix}`, `{status:"not_sent"}`, or
+  `{status:"no_record"}` (pre-v19 / invalid, never regenerated). Debug export allowlists `sent_prompt` through
+  `parseSentPrompt` sanitizing. Config GUI preview calls the same `composeAgentPrompt` with placeholders; the
+  activity detail shows the sent parts as plain text with a copy-exact-concatenation action. Retention deletes
+  `sent_prompt` with the execution row. Tests: `src/executions/prompt.test.ts`,
+  `test/acceptance/sent-prompt.test.ts`, web `ConfigGuiForm.test.tsx` / `ActivityDetail.test.tsx`, schema v19 and
+  L4 data-exposure/canary classification.

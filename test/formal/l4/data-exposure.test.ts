@@ -312,6 +312,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "cancel_due_at",
       "cancel_attempts",
       "cancel_requested_at",
+      "sent_prompt",
     ],
     api: [
       "id",
@@ -325,6 +326,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "last_activity_at",
       "summary",
       "error",
+      "sent_prompt",
       "created_at",
       "updated_at",
     ],
@@ -344,6 +346,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "summary",
       "error",
       "prompt_partials",
+      "sent_prompt",
       "created_at",
       "updated_at",
     ],
@@ -1038,6 +1041,12 @@ async function seedCanaries(ctx: TestContext): Promise<{
       },
       env: { TOKEN: LAUNCH_ENV_CANARY },
       plainField: C("executions", "launch_intent"),
+      _promptSent: true,
+    }),
+    sent_prompt: JSON.stringify({
+      prefix: C("executions", "sent_prompt"),
+      step: "seeded step prompt",
+      suffix: "\n\n---\nseeded hub instructions",
     }),
     completion_token_hash: C("executions", "completion_token_hash"),
     startup_deadline_at: N("executions", "startup_deadline_at"),
@@ -1303,6 +1312,14 @@ describe("L4 data exposure: behavioural sweep", () => {
       model: LAUNCH_AGENT_MODEL_CANARY,
       mode: LAUNCH_AGENT_MODE_CANARY,
       thinkingOptionId: LAUNCH_AGENT_THINKING_CANARY,
+    });
+    // Issue #35: the sent prompt parts are explicitly exposed per execution;
+    // launch_intent still contributes only the whitelisted agent fields.
+    expect(runDetail?.executions[0]?.sentPrompt).toEqual({
+      status: "sent",
+      prefix: C("executions", "sent_prompt"),
+      step: "seeded step prompt",
+      suffix: "\n\n---\nseeded hub instructions",
     });
     expect(panelText, "launch_intent env canary leaked into panel API").not.toContain(
       LAUNCH_ENV_CANARY,

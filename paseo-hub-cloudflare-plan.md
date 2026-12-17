@@ -365,6 +365,34 @@ Workers AI 的 Neurons 换算因模型而异，上表是按小模型粗估的。
 - **导入导出**：可导出全部配置为 YAML 文件留作备份或放进 git；可导入 YAML（包括上游的 `.paseo/hub.yml`），导入同样走编译校验，保存为一个新版本。
 - **密钥不进配置**：webhook secret、pepper 等只在 Cloudflare Secrets 中，配置里不出现，导出的 YAML 可以放心保存。
 
+### 8.2 提示词附加内容（issue #35）
+
+Hub 在发送给 agent 的提示词里附加的内容必须可见、可追溯，且只由 Hub 控制的状态决定（不信任评论/issue/PR 正文）：
+
+- **附加什么、何时附加**：发送 `send_agent_message_request` 时，最终文本固定为 `prefix + step + suffix`。
+  - `prefix`：仅当本次执行有 agent 会话（步骤使用 `continuation`，dispatcher 建了 session）时，加上
+    `Hub execution: <executionId>` 与工具调用说明；否则为空。
+  - `step`：步骤模板渲染后的提示词（`launch_intent.prompt`），不做任何改写。
+  - `suffix`：`\n\n` 后接固定 Hub 说明（完成/回复工具、回复语言、提交与 PR 不写 AI 署名）；若执行的
+    `github` intent 有有效权限（`githubPermissionsFromIntent` 非空；空 permissions 对象不算），再追加 GitHub
+    凭据使用说明。永远附加，不再根据提示词里是否包含标记句跳过；文本永远从 `launch_intent.prompt` 重新拼装，
+    因此重发不会重复附加。
+- **单一来源与持久化**：拼装在纯模块 `src/executions/prompt.ts`（`composeAgentPrompt` / `hubToolInstructions`），
+  发送与面板预览共用。首次发送前把 `{prefix, step, suffix}` 写入 `executions.sent_prompt`（迁移 v19，TEXT JSON，
+  随执行记录一起被保留期清理）；重发/重连只发送已存文本，原样逐字节一致；存储值无法解析时才重新拼装并覆盖。
+  `_promptSent` 仍是是否发送过的唯一信号。
+- **在哪里看**：
+  - 配置页表单：每个步骤 Prompt 块下方有默认折叠、只读的「Hub 自动附加内容」，显示 prefix/suffix 占位预览，
+    随 `github` 与 `continuation` 设置变化。
+  - 活动详情页：每次执行有折叠的「实际发送的提示词」，按顺序显示「Hub 附加内容（开头）」/「步骤提示词」/
+    「Hub 附加内容（结尾）」，仅纯文本（CodeBlock，不渲染 HTML/Markdown），长内容可折叠，并有一个复制完整
+    拼接文本的操作。状态分三种：已发送（发送文本与 daemon frame 的 `text` 逐字一致）、未发送（不暴露已拼装
+    文本）、无记录（升级前的执行，不重新生成）。原「Prompt 原文」改名为「触发内容原文」，明确它只是触发评论/
+    正文。
+- **安全与暴露面**：`executions.sent_prompt` 只含提示词文本，不含 env、token、MCP 地址/请求头；面板 run detail
+  的 `execution.sentPrompt` 只返回三种状态或 `{prefix, step, suffix}`，不暴露 `launch_intent` 的其他字段；运行
+  列表响应不变。调试导出白名单加入 `sent_prompt`，与相邻字段一样经过清洗（仅保留 prefix/step/suffix）。
+
 ---
 
 ## 9. 设计不变量与论证

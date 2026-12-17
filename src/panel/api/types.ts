@@ -975,6 +975,19 @@ export interface StepRunSummary {
   updatedAt: number;
 }
 
+/**
+ * The exact prompt text actually sent for one execution (issue #35):
+ * - sent: stored at first send; concatenation is prefix + step + suffix,
+ *   byte-identical to the daemon frame's `text`.
+ * - not_sent: `_promptSent` is not true; composed text is never exposed.
+ * - no_record: `_promptSent` is true but no valid stored record exists
+ *   (execution from before migration v19); never regenerated.
+ */
+export type ExecutionSentPrompt =
+  | { status: "sent"; prefix: string; step: string; suffix: string }
+  | { status: "not_sent" }
+  | { status: "no_record" };
+
 export interface ExecutionSummary {
   id: string;
   status: string;
@@ -989,6 +1002,8 @@ export interface ExecutionSummary {
   lastActivityAt: number | null;
   summary: string | null;
   error: string | null;
+  /** Prompt parts actually sent (or not_sent / no_record); never launch_intent secrets. */
+  sentPrompt: ExecutionSentPrompt;
   createdAt: number;
   updatedAt: number;
 }

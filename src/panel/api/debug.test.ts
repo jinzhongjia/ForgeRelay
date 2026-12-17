@@ -75,11 +75,17 @@ function seedSentinels(ctx: TestContext): void {
     now,
   );
   ctx.sql.run(
-    "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
-      "VALUES ('exec-1', 'run-1', 'step-1', 'daemon-1', 'running', ?, ?, ?, ?, ?)",
+    "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, completion_token_hash, hard_deadline_at, sent_prompt, created_at, updated_at) " +
+      "VALUES ('exec-1', 'run-1', 'step-1', 'daemon-1', 'running', ?, ?, ?, ?, ?, ?)",
     JSON.stringify({ agent: "claude", env: { API_TOKEN: SENTINELS.launchEnv } }),
     SENTINELS.completionHash,
     now + 1000,
+    JSON.stringify({
+      prefix: "Hub execution: exec-1",
+      step: "do the thing",
+      suffix: "\n\n---\nHub instructions",
+      ignored: "SENTINEL_SENT_PROMPT_EXTRA_9f27",
+    }),
     now,
     now,
   );
@@ -217,6 +223,18 @@ describe("debug export: allowlist", () => {
     const intent = JSON.parse(execBody.rows[0].launch_intent as string) as Record<string, unknown>;
     expect(intent.env).toBeUndefined();
     expect(intent.agent).toBe("claude");
+    // executions.sent_prompt is exported through the same sanitizing:
+    // exactly {prefix, step, suffix}, extra fields dropped.
+    const sentPrompt = JSON.parse(execBody.rows[0].sent_prompt as string) as Record<
+      string,
+      unknown
+    >;
+    expect(sentPrompt).toEqual({
+      prefix: "Hub execution: exec-1",
+      step: "do the thing",
+      suffix: "\n\n---\nHub instructions",
+    });
+    expect(execBody.rows[0].sent_prompt as string).not.toContain("SENTINEL_SENT_PROMPT_EXTRA_9f27");
 
     // pending_rpcs exports no payload column at all.
     const rpcRes = await client.get("/panel/api/debug/snapshot?table=pending_rpcs", { cookie });

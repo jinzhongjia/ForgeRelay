@@ -111,6 +111,7 @@ enrollment/pairing 的校验值与 token 缓存/租约是可被用来冒充设�
 | `daemons.credential_verifier`、`daemons.idempotency_key`、`daemons.machine_id` | 设备凭证校验值与注册幂等键，泄漏可冒充/重放配对 |
 | `executions.completion_token_hash` | 执行完成凭证的哈希，不导出 |
 | `executions.launch_intent` 里的 `env` 对象 | step 环境变量可能携带凭据；API 导出时会把 `env` 整个删掉，其余结构保留 |
+| `executions.sent_prompt` | 按 issue #35 导出（只含 `{prefix, step, suffix}` 提示词文本，导出时重新序列化并丢弃其他字段；不含 env/token/MCP 请求头） |
 | `pending_rpcs.payload` | RPC 请求载荷可能含敏感参数；只导出状态/响应等元数据 |
 | `receipts.signature_hash`、`trigger_runs.review_key` | 签名与去重校验材料，无调试价值 |
 | `trigger_runs.debounce_until`、`debounce_started_at`、`push_updated_at`、`push_before_sha`、`push_head_sha` | issue #32 PR 推送防抖/排序内部状态，默认不导出（等待时间通过面板 API 的 `debounceUntil` 条件暴露） |

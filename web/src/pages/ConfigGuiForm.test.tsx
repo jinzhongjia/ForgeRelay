@@ -3,6 +3,7 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigGuiForm } from "./ConfigGuiForm";
 import { formatGuiConfig, parseGuiConfig, type JsonRecord } from "../config/gui";
+import { composeAgentPrompt } from "../../../src/executions/prompt";
 
 const YAML = `repo: jinzhongjia/decky-music
 environments:
@@ -481,6 +482,88 @@ describe("ConfigGuiForm", () => {
     });
     expect(document.getElementById("gui-trigger-0-debounce")).toBeNull();
     expect(trigger()["debounce"]).toBeUndefined();
+  });
+
+  it("shows a collapsed read-only Hub attachment preview that follows github and continuation settings", () => {
+    const parsed = parseGuiConfig(YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+    const details = screen.getByTestId("gui-step-0-0-hub-attachment") as HTMLDetailsElement;
+    expect(details).not.toBeNull();
+    expect(details.querySelector("summary")?.textContent).toBe("Hub 自动附加内容");
+    expect(details.open).toBe(false);
+    const pres = () =>
+      Array.from(details.querySelectorAll("pre")).map((pre) => pre.textContent ?? "");
+    const suffixText = () => pres().at(-1) ?? "";
+
+    const expectedSuffix = (hasSession: boolean, github: boolean) =>
+      composeAgentPrompt({
+        executionId: "<执行 ID>",
+        hasSession,
+        stepPrompt: "",
+        repo: "jinzhongjia/decky-music#编号",
+        itemNumber: null,
+        github,
+      }).suffix;
+
+    // Default: continuation new (no prefix) + github block present.
+    expect(pres()).toHaveLength(1);
+    expect(details.textContent).toContain("（无；仅在使用会话延续时添加）");
+    expect(suffixText()).toBe(expectedSuffix(false, true));
+    expect(suffixText()).toContain("jinzhongjia/decky-music#编号");
+    expect(suffixText()).toContain("git forge-gh");
+
+    // continuation=conversation -> prefix appears with the placeholder id.
+    const mode = document.getElementById("gui-step-0-0-continuation-mode") as HTMLSelectElement;
+    fireEvent.change(mode, { target: { value: "conversation" } });
+    expect(pres()).toHaveLength(2);
+    expect(pres()[0]).toBe(
+      "Hub execution: <执行 ID>\nUse this executionId for Hub tool calls for this request.\n\n",
+    );
+    expect(suffixText()).toBe(expectedSuffix(true, true));
+    expect(suffixText()).toContain("jinzhongjia/decky-music#编号");
+
+    // continuation=key with a blank key behaves like new; a non-blank key gets the prefix.
+    fireEvent.change(mode, { target: { value: "key" } });
+    expect(pres()).toHaveLength(1);
+    fireEvent.input(document.getElementById("gui-step-0-0-continuation-key")!, {
+      target: { value: "thread-key" },
+    });
+    expect(pres()).toHaveLength(2);
+    expect(pres()[0]).toContain("Hub execution: <执行 ID>");
+    fireEvent.change(mode, { target: { value: "new" } });
+    expect(pres()).toHaveLength(1);
+
+    // github removed -> no GitHub instructions.
+    const setGithub = (value: unknown) => {
+      apply((draft) => {
+        const step = (
+          (draft["triggers"] as Array<Record<string, unknown>>)[0]!["steps"] as Array<
+            Record<string, unknown>
+          >
+        )[0]!;
+        if (value === undefined) delete step["github"];
+        else step["github"] = value;
+      });
+    };
+    setGithub(undefined);
+    expect(suffixText()).toBe(expectedSuffix(false, false));
+    expect(suffixText()).not.toContain("git forge-gh");
+    // An empty permissions object matches githubPermissionsFromIntent -> null.
+    setGithub({ permissions: {} });
+    expect(suffixText()).toBe(expectedSuffix(false, false));
+    expect(suffixText()).not.toContain("git forge-gh");
+    // `github: {}` compiles to the default contents: read -> instructions present.
+    setGithub({});
+    expect(suffixText()).toBe(expectedSuffix(false, true));
+    expect(suffixText()).toContain("git forge-gh");
   });
 });
 

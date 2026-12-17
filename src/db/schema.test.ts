@@ -50,14 +50,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 18 (v2..v18)", () => {
+  it("migrate() is idempotent and records schema_version = 19 (v2..v19)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("18");
+    expect(meta?.value).toBe("19");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -452,6 +452,7 @@ describe("schema", () => {
         "cancel_due_at",
         "cancel_attempts",
         "cancel_requested_at",
+        "sent_prompt",
       ]),
     );
     // Every table's full column definition and the object-name set match.
@@ -485,8 +486,9 @@ describe("schema", () => {
         cancel_due_at: number | null;
         cancel_attempts: number;
         cancel_requested_at: number | null;
+        sent_prompt: string | null;
       }>(
-        "SELECT status, last_activity_at, created_at, cancel_state, cancel_due_at, cancel_attempts, cancel_requested_at FROM executions WHERE id = 'surviving-exec'",
+        "SELECT status, last_activity_at, created_at, cancel_state, cancel_due_at, cancel_attempts, cancel_requested_at, sent_prompt FROM executions WHERE id = 'surviving-exec'",
       ),
     ).toEqual({
       status: "running",
@@ -496,10 +498,11 @@ describe("schema", () => {
       cancel_due_at: null,
       cancel_attempts: 0,
       cancel_requested_at: null,
+      sent_prompt: null,
     });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "18" });
+    ).toEqual({ value: "19" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));
@@ -519,5 +522,32 @@ describe("schema", () => {
       .all<{ name: string }>("PRAGMA table_info(device_authorizations)")
       .map((row) => row.name);
     expect(columns).toContain("token_lifetime_seconds");
+  });
+
+  it("v19 adds sent_prompt to executions and keeps existing rows NULL", () => {
+    const sql = nodeSql();
+    migrate(sql);
+    sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, " +
+        "completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('pre-v19', 'run-1', 'step-1', 'daemon-1', 'succeeded', '{\"_promptSent\":true}', 'hash', 2000, 1000, 1000)",
+    );
+    migrate(sql);
+    expect(sql.one("SELECT sent_prompt FROM executions WHERE id = 'pre-v19'")).toEqual({
+      sent_prompt: null,
+    });
+    const columns = sql
+      .all<{ name: string }>("PRAGMA table_info(executions)")
+      .map((row) => row.name);
+    expect(columns).toContain("sent_prompt");
+    // Idempotent re-run keeps the stored value untouched.
+    sql.run(
+      "UPDATE executions SET sent_prompt = ? WHERE id = 'pre-v19'",
+      JSON.stringify({ prefix: "", step: "x", suffix: "\n\n---" }),
+    );
+    migrate(sql);
+    expect(sql.one("SELECT sent_prompt FROM executions WHERE id = 'pre-v19'")).toEqual({
+      sent_prompt: JSON.stringify({ prefix: "", step: "x", suffix: "\n\n---" }),
+    });
   });
 });
