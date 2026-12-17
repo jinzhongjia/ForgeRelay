@@ -71,6 +71,13 @@ function expectPanelSecurityHeaders(response: Response, cacheControl: string): v
 }
 
 describe("SPA serving: public shell and assets (auth-plan §5)", () => {
+  it("CSP does not restrict custom-scheme navigation or break the Paseo deep link", () => {
+    // CSP `default-src` does not govern top-level navigations; only an
+    // explicit navigate-to (none here) could block `paseo://` links.
+    expect(PANEL_CONTENT_SECURITY_POLICY).not.toMatch(/\bnavigate-to\b/u);
+    expect(PANEL_CONTENT_SECURITY_POLICY).not.toContain("paseo:");
+  });
+
   it("unauthenticated shell requests serve the SPA (no 401 page, no session needed)", async () => {
     const ctx = makeTestContext();
     const { assets, calls } = makeAssetsFake();

@@ -43,7 +43,7 @@ Security outranks features and polish. If a UI idea conflicts with a rule below,
 - Audit every write (actor = Access email), exactly as the HTML handlers do today.
 
 **Secrets and data exposure**
-- API responses never include secrets, tokens, verifiers, ciphertexts, or `launch_intent` env values. Review each response type in `src/panel/api/types.ts` for this explicitly.
+- API responses never include secrets, tokens, verifiers, ciphertexts, or `launch_intent` env values. Review each response type in `src/panel/api/types.ts` for this explicitly. The daemon `machine_id` is never a raw response field; it is only used to build the opaque `executions[].paseoLink` in run detail (debug export still omits it).
 - The pairing key is returned only in the create response, once. The SPA keeps it only in the dialog's local state, clears it on close, never logs it, never puts it in the URL or storage.
 - No `localStorage`/`sessionStorage`/IndexedDB for anything sensitive; no third-party requests of any kind (no CDN, fonts, analytics) — everything self-hosted from the same origin.
 - The Vite build must not inject environment variables into the bundle (no `import.meta.env` secrets; only `MODE`/`DEV` allowed).
@@ -99,7 +99,7 @@ Keep the primary color `#1a56db` and the light theme. Build a small design syste
   - GitHub: webhook URL with copy, secret status pills, sync button with last result, installations, repositories with enable switches, recent receipts with status and replay.
   - 配置: project list; editor page with a monospace YAML editor (textarea with line numbers is enough; no heavy editor dependency), validate on demand and before save, errors/warnings listed with their path and clicking an item focuses the line if feasible; save with note; conflict view shows a side-by-side or unified diff and keeps the user's text; history list with view, diff vs active, activate; import/export.
   - 模拟器: event name + payload editor, optional draft YAML, AI toggle, load from a recent receipt; result shown as per-trigger cards (matched or not, reason, invocation, routing) plus raw JSON in a collapsible CodeBlock.
-  - 活动: filterable, paginated runs table; run detail page with a timeline (accepted → routed → dispatched → running → finished), a danger 停止 action with confirmation for live/running runs (取消排队 remains for queued/accepted without a live execution), and sections for routing decision, steps, executions.
+  - 活动: filterable, paginated runs table; run detail page with a timeline (accepted → routed → dispatched → running → finished), a danger 停止 action with confirmation for live/running runs (取消排队 remains for queued/accepted without a live execution), and sections for routing decision, steps, executions. Run detail also offers 「在 Paseo 中打开」 (`paseo://h/<serverId>/agent/<agentId>`, plain same-tab `<a>`, rendered only when `executions[].paseoLink` starts with `paseo://h/`): the main button-style link in the overview card prefers a live linked execution then the newest one, each execution row with a link gets a small link in the agent cell, and a muted hint under the main button notes the local Paseo app/connected device plus hidden-background (`background`) and possibly-auto-archived (`autoArchive` on a terminal execution) caveats.
   - 未匹配: dropped receipts with reason pills and "在模拟器中打开".
   - 系统: checklist with pass/fail icons, audit log with filter and pagination, row counts.
 

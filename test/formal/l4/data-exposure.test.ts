@@ -413,6 +413,7 @@ const EXPECTED: Record<string, TableSpec> = {
     api: [
       "id",
       "slug",
+      "machine_id",
       "name",
       "hostname",
       "platform",
@@ -1252,11 +1253,15 @@ describe("L4 data exposure: behavioural sweep", () => {
     const panelBodies: string[] = [];
     const runDetailPath = `/panel/api/runs/${ids.runId}`;
     let runDetail: RunDetailResponse | undefined;
+    let runDetailIndex = -1;
     for (const path of panelPaths) {
       const res = await call(path, sessionCookie);
       const text = await res.text();
+      if (path === runDetailPath) {
+        runDetailIndex = panelBodies.length;
+        runDetail = JSON.parse(text) as RunDetailResponse;
+      }
       panelBodies.push(text);
-      if (path === runDetailPath) runDetail = JSON.parse(text) as RunDetailResponse;
     }
     // Device lookup is a POST panel endpoint (not in the GET sweep
     // above): include it so the device_authorizations api/debug
@@ -1344,6 +1349,29 @@ describe("L4 data exposure: behavioural sweep", () => {
     expect(debugText, "launch_intent plain field must survive sanitization").toContain(
       C("executions", "launch_intent"),
     );
+
+    // Issue #5: daemons.machine_id is exposed only inside
+    // executions[].paseoLink of run detail (never raw, never on other
+    // responses/debug/logs).
+    expect(runDetail?.executions[0]?.paseoLink).toBe(
+      `paseo://h/${C("daemons", "machine_id")}/agent/${C("executions", "agent_id")}`,
+    );
+    expect(runDetail?.executions[0]?.autoArchive).toBe(false);
+    expect(runDetail?.executions[0]?.background).toBe(false);
+    expect(runDetailIndex, "run detail captured in sweep").toBeGreaterThanOrEqual(0);
+    const redactedRunDetail = JSON.parse(JSON.stringify(runDetail)) as RunDetailResponse;
+    for (const execution of redactedRunDetail.executions) {
+      if (typeof execution.paseoLink === "string" && execution.paseoLink.startsWith("paseo://h/")) {
+        execution.paseoLink = null;
+      }
+    }
+    const panelTextWithoutPaseoLink = panelBodies
+      .map((body, index) => (index === runDetailIndex ? JSON.stringify(redactedRunDetail) : body))
+      .join("\n");
+    expect(
+      panelTextWithoutPaseoLink,
+      "daemons.machine_id may only leave inside executions[].paseoLink of run detail",
+    ).not.toContain(C("daemons", "machine_id"));
 
     const problems: string[] = [];
     for (const [table, spec] of Object.entries(EXPECTED)) {

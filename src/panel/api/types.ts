@@ -8,14 +8,18 @@
  *
  * Secrets and data exposure (§2) — deliberately excluded from every type
  * below, after reviewing each response against the storage schema:
- * - daemon credential material: `daemons.credential_verifier` (and the
- *   daemon `machine_id`, which the UI never needs);
+ * - daemon credential material: `daemons.credential_verifier` (the daemon
+ *   `machine_id` is never a raw response field anywhere; it is only used to
+ *   build the opaque `executions[].paseoLink` in run detail, and the debug
+ *   export still omits it);
  * - one-time credential verifiers: `enrollment_tokens.verifier` and
  *   `pairing_keys.verifier` (only hashes are ever stored);
  * - GitHub App installation tokens: `token_leases.token_ciphertext` and
  *   `installation_token_cache.token_ciphertext`;
  * - execution secrets: `executions.launch_intent` (its env values can
- *   carry credentials) and `executions.completion_token_hash`;
+ *   carry credentials; only the whitelisted agent selection plus the
+ *   strict-boolean `autoArchive` / `background` flags leave) and
+ *   `executions.completion_token_hash`;
  * - review dedup material: `trigger_runs.review_key`;
  * - webhook verification material: `receipts.signature_hash`
  *   (receipt `delivery_id` is shown only as a plain identifier);
@@ -1004,6 +1008,15 @@ export interface ExecutionSummary {
   error: string | null;
   /** Prompt parts actually sent (or not_sent / no_record); never launch_intent secrets. */
   sentPrompt: ExecutionSentPrompt;
+  /**
+   * Paseo agent deep link built from the execution daemon's `machine_id`
+   * and `agent_id`; null when the daemon/ids are missing or unsafe.
+   */
+  paseoLink: string | null;
+  /** Strict boolean read from `launch_intent.autoArchive` (non-boolean → false). */
+  autoArchive: boolean;
+  /** Strict boolean read from `launch_intent.background` (non-boolean → false). */
+  background: boolean;
   createdAt: number;
   updatedAt: number;
 }

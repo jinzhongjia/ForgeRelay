@@ -343,9 +343,11 @@ Workers AI 的 Neurons 换算因模型而异，上表是按小模型粗估的。
 | **GitHub** | App 状态、Webhook URL、secret 是否已设置、订阅事件清单；已安装仓库列表与同步；最近投递健康度与对账结果；手动重放某个回执 |
 | **配置** | 编辑环境（设备 × cwd、画像）与触发器（过滤器、发送者白名单、路由、步骤、权限、超时、prompt）；版本历史、对比与回滚；YAML 导入导出。详见 8.1 |
 | **模拟器** | 粘贴 webhook JSON 或选一条真实回执，显示分类结果、命中/未命中的触发器及原因、参数解析结果、路由结果（可选择是否真的调用 AI） |
-| **活动** | 运行列表与详情，包括路由决策（来源、设备、AI 原因与置信度）；失败原因；重跑 |
+| **活动** | 运行列表与详情，包括路由决策（来源、设备、AI 原因与置信度）；失败原因；重跑；运行详情的「在 Paseo 中打开」深链 |
 | **未匹配收件箱** | 被丢弃的回执及原因 |
 | **系统** | 安全检查清单（secret 已设置、所有外部触发器都有发送者白名单、无循环风险警告、spending limit 已设）；密钥轮换；审计日志；整库导出 |
+
+运行详情的「在 Paseo 中打开」使用 `paseo://h/<serverId>/agent/<agentId>`，其中 serverId 来自 `daemons.machine_id`（按执行的 daemon 关联，daemon 缺失则为空）、agentId 来自 `executions.agent_id`；两者仅经过严格字符集/长度校验后编码为 `GET /panel/api/runs/:id` 的 `executions[].paseoLink`，不作为原始字段出现在任何其他字段或路由，调试导出仍不含 `machine_id`。不符合校验时该值为 null，界面只在值以 `paseo://h/` 开头时渲染同标签页的普通 `<a>`（不加 `target=_blank`，带 `rel="noreferrer"`）；主按钮选最新的有链接执行（优先 live），执行表 agent 单元格为每条有链接的执行显示小链接，按钮下方提示需要本机 Paseo 应用连接该设备、`background` 任务默认隐藏需打开“显示后台任务”、开了 `autoArchive` 且执行已结束时工作区可能已自动归档。执行字段还包含从 `launch_intent` 严格按布尔读取的 `autoArchive`、`background`，其余 `launch_intent` 字段不外泄。
 
 ### 8.1 配置编辑
 

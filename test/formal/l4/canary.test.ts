@@ -35,6 +35,7 @@ import { saveConfig } from "../../../src/config/store";
 interface Recorded {
   label: string;
   text: string;
+  body: string;
   allowed: Set<string>;
 }
 
@@ -46,6 +47,7 @@ describe("L4 canary: no secret leaves its channel", () => {
     const started = Date.now();
     const canaries = new Set<string>();
     const canarySource = new Map<string, string>();
+    const machineIdCanaries = new Set<string>();
     const recorded: Recorded[] = [];
     const addCanary = (v: string | null | undefined, source = "?"): string => {
       if (v !== null && v !== undefined && v !== "") {
@@ -53,6 +55,11 @@ describe("L4 canary: no secret leaves its channel", () => {
         if (!canarySource.has(v)) canarySource.set(v, source);
       }
       return v ?? "";
+    };
+    const addMachineIdCanary = (v: string | null | undefined): string => {
+      const value = addCanary(v, "daemons.machine_id");
+      if (value !== "") machineIdCanaries.add(value);
+      return value;
     };
 
     const h = await createHarness({ connect: ["linux"] });
@@ -82,7 +89,7 @@ describe("L4 canary: no secret leaves its channel", () => {
       });
       const text = await res.text();
       const full = `${headers.join("\n")}\n${text}`;
-      recorded.push({ label, text: full, allowed: allowedSet });
+      recorded.push({ label, text: full, body: text, allowed: allowedSet });
       // JSON body for the caller (strip our header prefix by re-parsing text).
       return text;
     };
@@ -262,7 +269,7 @@ describe("L4 canary: no secret leaves its channel", () => {
     ctx.sql.run(
       "INSERT INTO daemons (id, slug, machine_id, name, hostname, platform, version, permissions, credential_verifier, idempotency_key, status, generation, max_concurrent, connected, last_seen_at, created_at) " +
         "VALUES ('canary-daemon', 'canary-box', ?, 'Canary Box', 'host', 'linux', '1', '[\"hub.execute\"]', ?, ?, 'active', 0, 1, 0, ?, ?)",
-      seedCanary("CANARY_daemon_machine_id_x9f27"),
+      addMachineIdCanary("CANARY_daemon_machine_id_x9f27"),
       seedCanary("CANARY_daemon_credential_verifier_x9f27"),
       seedCanary("CANARY_daemon_idempotency_key_x9f27"),
       ctx.now(),
@@ -278,7 +285,7 @@ describe("L4 canary: no secret leaves its channel", () => {
     )) {
       addCanary(row.credential_verifier);
       addCanary(row.idempotency_key);
-      addCanary(row.machine_id);
+      addMachineIdCanary(row.machine_id);
     }
 
     // --- Full dispatch flow (webhook -> run -> create_agent -> MCP finish) ---
@@ -535,7 +542,57 @@ describe("L4 canary: no secret leaves its channel", () => {
           problems.push(`${label}: leaked [${canarySource.get(canary) ?? "?"}] ${canary}`);
       }
     };
-    for (const entry of recorded) checkCorpus(entry.label, entry.text, entry.allowed);
+    const collectRunDetailPaseoLinks = (body: string): string[] => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        return [];
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
+      const executions = (parsed as Record<string, unknown>)["executions"];
+      if (!Array.isArray(executions)) return [];
+      const links: string[] = [];
+      for (const execution of executions) {
+        if (typeof execution !== "object" || execution === null || Array.isArray(execution))
+          continue;
+        const paseoLink = (execution as Record<string, unknown>)["paseoLink"];
+        if (typeof paseoLink === "string" && paseoLink.startsWith("paseo://h/")) {
+          links.push(paseoLink);
+        }
+      }
+      return links;
+    };
+    const maskPaseoLinks = (entry: Recorded): string => {
+      const links = collectRunDetailPaseoLinks(entry.body);
+      if (links.length === 0) return entry.text;
+      let maskedBody = entry.body;
+      for (const link of links) maskedBody = maskedBody.split(link).join("[PASEO_LINK]");
+      return entry.text.slice(0, entry.text.length - entry.body.length) + maskedBody;
+    };
+    let machineIdSeenInPaseoLink = false;
+    for (const entry of recorded) {
+      const textWithoutPaseoLink = maskPaseoLinks(entry);
+      const paseoLinks = collectRunDetailPaseoLinks(entry.body);
+      for (const link of paseoLinks) {
+        if ([...machineIdCanaries].some((canary) => link.includes(canary))) {
+          machineIdSeenInPaseoLink = true;
+        }
+      }
+      for (const canary of canaries) {
+        if (canary === "" || entry.allowed.has(canary)) continue;
+        if (machineIdCanaries.has(canary)) {
+          // Issue #5: machine_id may leave only inside executions[].paseoLink
+          // of the run detail response; every other field/channel still fails.
+          if (textWithoutPaseoLink.includes(canary))
+            problems.push(`${entry.label}: leaked [${canarySource.get(canary) ?? "?"}] ${canary}`);
+          continue;
+        }
+        if (entry.text.includes(canary))
+          problems.push(`${entry.label}: leaked [${canarySource.get(canary) ?? "?"}] ${canary}`);
+      }
+    }
+    expect(machineIdSeenInPaseoLink, "run detail paseoLink carried a machine_id canary").toBe(true);
     checkCorpus("ctx.log", JSON.stringify(ctx.fakes.logs), new Set());
     if (problems.some((p) => p.startsWith("ctx.log"))) {
       for (const entry of ctx.fakes.logs) {

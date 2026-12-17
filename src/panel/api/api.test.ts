@@ -1618,6 +1618,126 @@ describe("panel API: simulator, activity, inbox, system, audit", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("run detail exposes paseoLink and strict launch flags per execution, never raw machine_id", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const { runId } = seedEverything(ctx, services);
+    const deps = makeDeps(ctx, services);
+    const now = ctx.now();
+
+    const noMachine = seedDaemon(ctx, {
+      id: "daemon-no-machine",
+      slug: "no-machine",
+      machine_id: "temporary-machine",
+    });
+    ctx.sql.run("UPDATE daemons SET machine_id = NULL WHERE id = ?", noMachine);
+    const badMachine = seedDaemon(ctx, {
+      id: "daemon-bad-machine",
+      slug: "bad-machine",
+      machine_id: "temporary-machine",
+    });
+    ctx.sql.run("UPDATE daemons SET machine_id = ? WHERE id = ?", "bad id/../", badMachine);
+
+    const insertExecution = (
+      id: string,
+      daemonId: string,
+      agentId: string | null,
+      launchIntent: string,
+      createdAt: number,
+    ) => {
+      ctx.sql.run(
+        "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, " +
+          "launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+          "VALUES (?, ?, 'step-1', ?, 'succeeded', ?, NULL, ?, 'hash', ?, ?, ?)",
+        id,
+        runId,
+        daemonId,
+        agentId,
+        launchIntent,
+        now + 3_600_000,
+        createdAt,
+        createdAt,
+      );
+    };
+    insertExecution(
+      "exec-flags",
+      "daemon-1",
+      "agent-456",
+      JSON.stringify({
+        autoArchive: true,
+        background: true,
+        plainField: "INTENT_PLAIN_CANARY",
+        env: { TOKEN: "INTENT_ENV_CANARY" },
+      }),
+      now + 10,
+    );
+    insertExecution(
+      "exec-nonbool",
+      "daemon-1",
+      "agent-789",
+      JSON.stringify({
+        autoArchive: "true",
+        background: 1,
+        plainField: "INTENT_NONBOOL_CANARY",
+      }),
+      now + 20,
+    );
+    insertExecution("exec-no-agent", "daemon-1", null, "{}", now + 30);
+    insertExecution("exec-no-machine", noMachine, "agent-2", "{}", now + 40);
+    insertExecution("exec-missing-daemon", "missing-daemon", "agent-3", "{}", now + 50);
+    insertExecution("exec-bad-machine", badMachine, "agent-4", "{}", now + 60);
+    insertExecution("exec-bad-intent", "daemon-1", "agent-5", "not-json", now + 70);
+
+    const res = await api(get(`/panel/api/runs/${runId}`), deps);
+    expect(res.status).toBe(200);
+    const detail = await jsonBody(res);
+    const byId = Object.fromEntries(
+      detail.executions.map((execution: any) => [execution.id, execution]),
+    );
+
+    expect(byId["exec-1"]).toMatchObject({
+      paseoLink: "paseo://h/machine-1/agent/agent-123",
+      autoArchive: false,
+      background: false,
+    });
+    expect(byId["exec-flags"]).toMatchObject({
+      paseoLink: "paseo://h/machine-1/agent/agent-456",
+      autoArchive: true,
+      background: true,
+    });
+    expect(byId["exec-nonbool"]).toMatchObject({
+      paseoLink: "paseo://h/machine-1/agent/agent-789",
+      autoArchive: false,
+      background: false,
+    });
+    expect(byId["exec-no-agent"].paseoLink).toBeNull();
+    expect(byId["exec-no-machine"].paseoLink).toBeNull();
+    expect(byId["exec-missing-daemon"].paseoLink).toBeNull();
+    expect(byId["exec-bad-machine"].paseoLink).toBeNull();
+    expect(byId["exec-bad-intent"]).toMatchObject({
+      paseoLink: "paseo://h/machine-1/agent/agent-5",
+      autoArchive: false,
+      background: false,
+    });
+
+    const detailText = JSON.stringify(detail);
+    expect(detailText).not.toContain("INTENT_PLAIN_CANARY");
+    expect(detailText).not.toContain("INTENT_ENV_CANARY");
+    expect(detailText).not.toContain("INTENT_NONBOOL_CANARY");
+    expect(detailText).not.toMatch(/"(?:machine_id|machineId)"/);
+
+    // Run list stays link-free; devices never carry the raw machine_id.
+    const list = await jsonBody(await api(get("/panel/api/runs"), deps));
+    for (const run of list.runs) {
+      expect(run.paseoLink).toBeUndefined();
+      expect(run.autoArchive).toBeUndefined();
+      expect(JSON.stringify(run)).not.toContain("paseoLink");
+    }
+    const devicesText = JSON.stringify(await jsonBody(await api(get("/panel/api/devices"), deps)));
+    expect(devicesText).not.toContain("machine-1");
+    expect(devicesText).not.toMatch(/"(?:machine_id|machineId)"/);
+  });
+
   it("run detail reports sentPrompt states per execution without exposing unsent or launch_intent data", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);

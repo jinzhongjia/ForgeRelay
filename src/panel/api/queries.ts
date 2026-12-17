@@ -18,6 +18,7 @@ import {
 } from "../../config/store";
 import { getLastGitHubSync } from "../../hub/github-sync";
 import { parseSentPrompt } from "../../executions/prompt";
+import { agentDeepLink } from "../../executions/deep-link";
 import { formatInt, formatTime, hasExecutePermission, parsePermissions, setText } from "./shared";
 import type { PanelEnv, PanelSecretFlags, PanelServices } from "../services";
 import type {
@@ -425,6 +426,72 @@ export function listStepRuns(sql: Sql, runId: string): StepRunRow[] {
     "SELECT id, ordinal, step_id, execution_id, status, created_at, updated_at FROM step_runs WHERE run_id = ? ORDER BY ordinal ASC",
     runId,
   );
+}
+
+export interface ExecutionLaunchFlags {
+  autoArchive: boolean;
+  background: boolean;
+}
+
+function parseLaunchIntentFlags(launchIntent: string): ExecutionLaunchFlags {
+  let intent: unknown;
+  try {
+    intent = JSON.parse(launchIntent);
+  } catch {
+    return { autoArchive: false, background: false };
+  }
+  if (typeof intent !== "object" || intent === null || Array.isArray(intent)) {
+    return { autoArchive: false, background: false };
+  }
+  const record = intent as Record<string, unknown>;
+  return {
+    autoArchive: record["autoArchive"] === true,
+    background: record["background"] === true,
+  };
+}
+
+/**
+ * Strict-boolean launch_intent flags per execution (run detail only).
+ * `launch_intent` is read here only for `autoArchive` / `background`; no
+ * other field ever leaves this function.
+ */
+export function getExecutionLaunchFlags(
+  sql: Sql,
+  runId: string,
+): Map<string, ExecutionLaunchFlags> {
+  const rows = sql.all<ExecutionIntentRow>(
+    "SELECT id, launch_intent FROM executions WHERE run_id = ? ORDER BY created_at ASC",
+    runId,
+  );
+  const flags = new Map<string, ExecutionLaunchFlags>();
+  for (const row of rows) {
+    flags.set(row.id, parseLaunchIntentFlags(row.launch_intent));
+  }
+  return flags;
+}
+
+interface ExecutionLinkRow {
+  id: string;
+  agent_id: string | null;
+  machine_id: string | null;
+}
+
+/**
+ * Build each execution's `paseoLink` from `daemons.machine_id` (joined on
+ * the execution's daemon; missing daemon → null) and `executions.agent_id`.
+ * The raw `machine_id` never leaves this function.
+ */
+export function getExecutionPaseoLinks(sql: Sql, runId: string): Map<string, string | null> {
+  const rows = sql.all<ExecutionLinkRow>(
+    "SELECT e.id, e.agent_id, d.machine_id FROM executions e " +
+      "LEFT JOIN daemons d ON d.id = e.daemon_id WHERE e.run_id = ? ORDER BY e.created_at ASC",
+    runId,
+  );
+  const links = new Map<string, string | null>();
+  for (const row of rows) {
+    links.set(row.id, agentDeepLink(row.machine_id, row.agent_id));
+  }
+  return links;
 }
 
 // Deliberately no `launch_intent` / `completion_token_hash` columns: the

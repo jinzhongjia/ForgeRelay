@@ -5,6 +5,8 @@ import { encodeCursor, parsePagination } from "./pagination";
 import {
   RUN_STATUSES,
   getExecutionAgentSelections,
+  getExecutionLaunchFlags,
+  getExecutionPaseoLinks,
   getExecutionSentPrompts,
   getRoutingDecision,
   getRunDetailRow,
@@ -201,6 +203,8 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
   }
   const executionAgents = getExecutionAgentSelections(ac.ctx.sql, runId);
   const executionSentPrompts = getExecutionSentPrompts(ac.ctx.sql, runId);
+  const executionPaseoLinks = getExecutionPaseoLinks(ac.ctx.sql, runId);
+  const executionLaunchFlags = getExecutionLaunchFlags(ac.ctx.sql, runId);
 
   const body: RunDetailResponse = {
     run: {
@@ -270,6 +274,9 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       summary: execution.summary,
       error: execution.error,
       sentPrompt: executionSentPrompts.get(execution.id) ?? { status: "no_record" },
+      paseoLink: executionPaseoLinks.get(execution.id) ?? null,
+      autoArchive: executionLaunchFlags.get(execution.id)?.autoArchive ?? false,
+      background: executionLaunchFlags.get(execution.id)?.background ?? false,
       createdAt: execution.created_at,
       updatedAt: execution.updated_at,
     })),

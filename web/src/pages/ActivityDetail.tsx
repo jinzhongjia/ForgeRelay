@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type {
   AgentSelection,
   ExecutionSentPrompt,
+  ExecutionSummary,
   RunDetailResponse,
   RunTriggerInfo,
 } from "../../../src/panel/api/types";
@@ -102,6 +103,45 @@ export function agentLabel(agent: AgentSelection | null | undefined): string {
   if (agent.mode !== null) parts.push(agent.mode);
   if (agent.thinkingOptionId !== null) parts.push(`思考:${agent.thinkingOptionId}`);
   return parts.join(" · ");
+}
+
+const LIVE_EXECUTION_STATUSES = new Set(["pending", "spawning", "running"]);
+const PASEO_LINK_PREFIX = "paseo://h/";
+
+/** Render a Paseo link only when it has the exact custom-scheme prefix. */
+export function paseoHref(link: string | null | undefined): string | null {
+  if (typeof link !== "string" || !link.startsWith(PASEO_LINK_PREFIX)) return null;
+  return link;
+}
+
+/**
+ * Main overview link target: prefer a live execution with a valid link,
+ * then the newest by createdAt (ties: later in the API's ASC list).
+ */
+export function selectMainPaseoExecution(
+  executions: ReadonlyArray<ExecutionSummary>,
+): ExecutionSummary | null {
+  const linked = executions.filter((execution) => paseoHref(execution.paseoLink) !== null);
+  if (linked.length === 0) return null;
+  const live = linked.filter((execution) => LIVE_EXECUTION_STATUSES.has(execution.status));
+  const pool = live.length > 0 ? live : linked;
+  return pool.reduce((newest, execution) =>
+    execution.createdAt >= newest.createdAt ? execution : newest,
+  );
+}
+
+/** Muted hint under the main "在 Paseo 中打开" button. */
+export function paseoOpenHint(
+  execution: Pick<ExecutionSummary, "status" | "background" | "autoArchive">,
+): string {
+  const parts = ["需要在这台电脑上安装 Paseo 应用，并已连接到该设备。"];
+  if (execution.background) {
+    parts.push("该任务在 Paseo 中默认隐藏，需要打开“显示后台任务”。");
+  }
+  if (execution.autoArchive && TERMINAL_STATUSES.has(execution.status)) {
+    parts.push("工作区可能已自动归档。");
+  }
+  return parts.join(" ");
 }
 
 /** Distinct agent summaries in input order. */
@@ -338,6 +378,11 @@ export function ActivityDetailPage() {
     );
   });
 
+  const mainPaseoExecution = createMemo(() => {
+    const detail = detailRes();
+    return detail === undefined ? null : selectMainPaseoExecution(detail.executions);
+  });
+
   const doStop = async () => {
     setStopping(true);
     try {
@@ -395,19 +440,31 @@ export function ActivityDetailPage() {
               <>
                 <Card title="时间线">
                   <Timeline detail={detail()} />
-                  <Show when={canCancel()}>
-                    <p>
+                  <div class="inline-flex paseo-actions">
+                    <Show when={mainPaseoExecution()}>
+                      {(execution) => (
+                        <a
+                          class={buttonClass({ variant: "secondary" })}
+                          href={paseoHref(execution().paseoLink)!}
+                          rel="noreferrer"
+                        >
+                          在 Paseo 中打开
+                        </a>
+                      )}
+                    </Show>
+                    <Show when={canCancel()}>
                       <Button variant="danger" onClick={() => setConfirmCancel(true)}>
                         取消排队
                       </Button>
-                    </p>
-                  </Show>
-                  <Show when={canStop()}>
-                    <p>
+                    </Show>
+                    <Show when={canStop()}>
                       <Button variant="danger" onClick={() => setConfirmStop(true)}>
                         停止
                       </Button>
-                    </p>
+                    </Show>
+                  </div>
+                  <Show when={mainPaseoExecution()}>
+                    {(execution) => <p class="muted paseo-hint">{paseoOpenHint(execution())}</p>}
                   </Show>
                 </Card>
 
@@ -697,6 +754,13 @@ export function ActivityDetailPage() {
                                   <IdText value={execution.agentId!} />
                                 </Show>
                               </span>
+                              <Show when={paseoHref(execution.paseoLink)}>
+                                {(href) => (
+                                  <a class="paseo-link-small" href={href()} rel="noreferrer">
+                                    在 Paseo 中打开
+                                  </a>
+                                )}
+                              </Show>
                               <Show when={execution.workspaceId !== null}>
                                 <span class="cell-sub">
                                   工作区 <IdText value={execution.workspaceId!} />

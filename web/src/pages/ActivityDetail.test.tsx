@@ -1,4 +1,4 @@
-import type { RunDetailResponse } from "../../../src/panel/api/types";
+import type { ExecutionSummary, RunDetailResponse } from "../../../src/panel/api/types";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { MemoryRouter, Route } from "@solidjs/router";
 import type { MemoryHistory } from "@solidjs/router";
@@ -10,7 +10,10 @@ import {
   agentLabel,
   buildTimeline,
   parseRunContext,
+  paseoHref,
+  paseoOpenHint,
   RunContext,
+  selectMainPaseoExecution,
   SENT_PROMPT_LONG_CHARS,
   SentPromptDetails,
   triggerItemText,
@@ -234,7 +237,10 @@ describe("run context", () => {
   });
 });
 
-function executionSummary(status: string) {
+function executionSummary(
+  status: string,
+  overrides: Partial<ExecutionSummary> = {},
+): ExecutionSummary {
   return {
     id: "exec-1",
     status,
@@ -249,8 +255,12 @@ function executionSummary(status: string) {
     summary: null,
     error: null,
     sentPrompt: { status: "not_sent" as const },
+    paseoLink: null,
+    autoArchive: false,
+    background: false,
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_001_000,
+    ...overrides,
   };
 }
 
@@ -400,6 +410,191 @@ describe("ActivityDetail manual stop action", () => {
       expect(screen.getByRole("button", { name: "停止" })).not.toBeNull();
     });
     expect(screen.queryByRole("button", { name: "取消排队" })).toBeNull();
+  });
+});
+
+describe("open in Paseo link (issue #5)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function detailWithExecutions(executions: ExecutionSummary[]): RunDetailResponse {
+    const detail = detailWith({
+      status: "running",
+      dispatchedAt: 1_700_000_000_000,
+      startedAt: 1_700_000_001_000,
+      finishedAt: null,
+    });
+    detail.executions = executions;
+    return detail;
+  }
+
+  function mockDetail(detail: RunDetailResponse): void {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === "/panel/api/runs/run-1") return fakeResponse(200, detail);
+        return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
+      }),
+    );
+  }
+
+  function renderDetail() {
+    return render(() => (
+      <MemoryRouter history={makeHistory("/activity/run-1")}>
+        <Route path="/activity/:runId" component={ActivityDetailPage} />
+      </MemoryRouter>
+    ));
+  }
+
+  it("renders the main button-style link and a small row link only for valid paseo://h/ values", async () => {
+    const link = "paseo://h/machine-1/agent/agent-1";
+    mockDetail(
+      detailWithExecutions([
+        executionSummary("succeeded", { id: "exec-1", paseoLink: link, autoArchive: true }),
+      ]),
+    );
+    renderDetail();
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: "在 Paseo 中打开" })).toHaveLength(2);
+    });
+    const links = screen.getAllByRole("link", { name: "在 Paseo 中打开" });
+    for (const anchor of links) {
+      expect(anchor.getAttribute("href")).toBe(link);
+      expect(anchor.getAttribute("rel")).toBe("noreferrer");
+      expect(anchor.hasAttribute("target")).toBe(false);
+    }
+    expect(links[0]?.className).toContain("btn");
+    expect(document.body.textContent).toContain("需要在这台电脑上安装 Paseo 应用");
+    expect(document.body.textContent).toContain("工作区可能已自动归档");
+    expect(document.body.textContent).not.toContain("显示后台任务");
+    cleanup();
+
+    for (const invalid of [
+      "https://evil.example/agent",
+      "paseo://evil/machine-1/agent/agent-1",
+      "javascript:alert(1)",
+      "",
+    ]) {
+      mockDetail(detailWithExecutions([executionSummary("running", { paseoLink: invalid })]));
+      renderDetail();
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "时间线" })).not.toBeNull();
+      });
+      expect(screen.queryByRole("link", { name: "在 Paseo 中打开" })).toBeNull();
+      expect(document.body.textContent).not.toContain("需要在这台电脑上安装 Paseo 应用");
+      expect(document.body.textContent).not.toContain("显示后台任务");
+      expect(document.body.textContent).not.toContain("工作区可能已自动归档");
+      cleanup();
+    }
+  });
+
+  it("selects the newest live linked execution for the main link, falling back to newest linked", async () => {
+    const olderLive = executionSummary("running", {
+      id: "exec-old-live",
+      paseoLink: "paseo://h/machine-1/agent/agent-live-1",
+      createdAt: 100,
+    });
+    const newerLive = executionSummary("spawning", {
+      id: "exec-new-live",
+      paseoLink: "paseo://h/machine-1/agent/agent-live-2",
+      createdAt: 300,
+    });
+    const newestTerminal = executionSummary("succeeded", {
+      id: "exec-terminal",
+      paseoLink: "paseo://h/machine-1/agent/agent-terminal",
+      createdAt: 400,
+    });
+    const newestUnlinked = executionSummary("running", {
+      id: "exec-no-link",
+      paseoLink: null,
+      createdAt: 500,
+    });
+    const all = [olderLive, newerLive, newestTerminal, newestUnlinked];
+    expect(selectMainPaseoExecution(all)?.id).toBe("exec-new-live");
+    expect(selectMainPaseoExecution([olderLive, newestTerminal])?.id).toBe("exec-old-live");
+    expect(selectMainPaseoExecution([newestTerminal, olderLive])?.id).toBe("exec-old-live");
+    expect(selectMainPaseoExecution([newestTerminal, newestUnlinked])?.id).toBe("exec-terminal");
+    expect(selectMainPaseoExecution([newestUnlinked])).toBeNull();
+    expect(paseoHref("paseo://h/x/agent/y")).toBe("paseo://h/x/agent/y");
+    expect(paseoHref("paseo://h/")).toBe("paseo://h/");
+    expect(paseoHref("PASEO://h/x/agent/y")).toBeNull();
+    expect(paseoHref("https://paseo://h/x")).toBeNull();
+    expect(paseoHref(null)).toBeNull();
+
+    mockDetail(detailWithExecutions(all));
+    renderDetail();
+    await waitFor(() => {
+      expect(document.querySelector("a.btn[href^='paseo://']")).not.toBeNull();
+    });
+    const mainAnchor = document.querySelector("a.btn[href^='paseo://']") as HTMLAnchorElement;
+    expect(mainAnchor.getAttribute("href")).toBe("paseo://h/machine-1/agent/agent-live-2");
+    const rowHrefs = screen
+      .getAllByRole("link", { name: "在 Paseo 中打开" })
+      .slice(1)
+      .map((anchor) => anchor.getAttribute("href"));
+    expect(rowHrefs).toEqual([
+      "paseo://h/machine-1/agent/agent-live-1",
+      "paseo://h/machine-1/agent/agent-live-2",
+      "paseo://h/machine-1/agent/agent-terminal",
+    ]);
+  });
+
+  it("shows background and terminal auto-archive hints only when applicable", async () => {
+    expect(paseoOpenHint(executionSummary("running"))).not.toContain("显示后台任务");
+    expect(paseoOpenHint(executionSummary("running"))).not.toContain("工作区可能已自动归档");
+    const backgroundLive = paseoOpenHint(
+      executionSummary("running", { background: true, autoArchive: true }),
+    );
+    expect(backgroundLive).toContain("该任务在 Paseo 中默认隐藏，需要打开“显示后台任务”");
+    expect(backgroundLive).not.toContain("工作区可能已自动归档");
+    const archivedTerminal = paseoOpenHint(
+      executionSummary("cancelled", { background: true, autoArchive: true }),
+    );
+    expect(archivedTerminal).toContain("显示后台任务");
+    expect(archivedTerminal).toContain("工作区可能已自动归档");
+
+    mockDetail(
+      detailWithExecutions([
+        executionSummary("running", {
+          id: "exec-bg",
+          paseoLink: "paseo://h/machine-1/agent/agent-bg",
+          background: true,
+          autoArchive: true,
+        }),
+      ]),
+    );
+    renderDetail();
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: "在 Paseo 中打开" })).toHaveLength(2);
+    });
+    expect(document.body.textContent).toContain("显示后台任务");
+    expect(document.body.textContent).not.toContain("工作区可能已自动归档");
+  });
+
+  it("does not let the SPA router default-prevent the custom-scheme anchor click", async () => {
+    mockDetail(
+      detailWithExecutions([
+        executionSummary("running", {
+          paseoLink: "paseo://h/machine-1/agent/agent-1",
+        }),
+      ]),
+    );
+    renderDetail();
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: "在 Paseo 中打开" })).toHaveLength(2);
+    });
+    const anchor = screen.getAllByRole("link", { name: "在 Paseo 中打开" })[0]!;
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    // jsdom logs a "navigation not implemented" error once the un-prevented
+    // custom-scheme default action runs; silence only that expected noise.
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const notCancelled = anchor.dispatchEvent(event);
+    consoleError.mockRestore();
+    expect(event.defaultPrevented).toBe(false);
+    expect(notCancelled).toBe(true);
   });
 });
 

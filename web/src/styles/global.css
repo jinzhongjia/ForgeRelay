@@ -538,6 +538,19 @@ a:hover {
   font-size: var(--font-size-xs);
 }
 
+.paseo-link-small {
+  font-size: var(--font-size-xs);
+}
+
+.paseo-actions {
+  margin-top: var(--space-sm);
+}
+
+.paseo-hint {
+  margin: var(--space-xs) 0 0;
+  font-size: var(--font-size-xs);
+}
+
 .cell-actions {
   display: inline-flex;
   gap: 6px;
