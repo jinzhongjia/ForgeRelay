@@ -1164,7 +1164,9 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
       }
       continue;
     }
-    if (execution.status !== "spawning") continue;
+    // An unacked prompt is resent even when the execution already counts as
+    // running (see promptDecision); creation only happens while spawning.
+    if (execution.status !== "spawning" && row.kind !== "send_agent_message") continue;
     if (execution.startupDeadlineAt !== null && execution.startupDeadlineAt <= now) continue;
     if (row.kind === "create_agent" && execution.agentId === null) {
       await sendCreateAgentRequest(ctx, execution.id, {

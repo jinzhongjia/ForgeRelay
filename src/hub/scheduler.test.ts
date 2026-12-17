@@ -686,6 +686,10 @@ describe("runRetention", () => {
     // Kept: recent terminal RPC, and an old still-'sent' RPC (not terminal).
     insertRpc("rpc-answered-new", "exec-f17-recent", "answered", now - 1 * DAY_MS);
     insertRpc("rpc-sent-old", "exec-f17-recent", "sent", now - 8 * DAY_MS);
+    // Kept: an old answered RPC of a live execution (proof of prompt delivery).
+    insertExecution("exec-f17-live", "run-f17-recent");
+    ctx.sql.run("UPDATE executions SET status = 'running' WHERE id = 'exec-f17-live'");
+    insertRpc("rpc-live-old", "exec-f17-live", "answered", now - 8 * DAY_MS);
 
     ctx.sql.run(
       "INSERT INTO token_leases (execution_id, installation_id, token_ciphertext, expires_at) VALUES ('exec-f17-recent', 42, 'cipher-old', ?)",
@@ -703,7 +707,7 @@ describe("runRetention", () => {
     const rpcIds = ctx.sql
       .all<{ request_id: string }>("SELECT request_id FROM pending_rpcs ORDER BY request_id ASC")
       .map((row) => row.request_id);
-    expect(rpcIds).toEqual(["rpc-answered-new", "rpc-sent-old"]);
+    expect(rpcIds).toEqual(["rpc-answered-new", "rpc-live-old", "rpc-sent-old"]);
     // Expired lease deleted; the not-yet-expired lease is kept (F17 scope).
     expect(
       ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-f17-recent'"),

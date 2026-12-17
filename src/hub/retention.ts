@@ -102,7 +102,11 @@ export async function runRetention(ctx: HubContext): Promise<void> {
     // they may belong to a live execution), and token leases whose token
     // is already dead at expires_at.
     ctx.sql.run(
-      "DELETE FROM pending_rpcs WHERE status IN ('answered', 'lost', 'timed_out') AND created_at < ?",
+      // A live execution still needs its answered rows: without them its
+      // prompt would look unacknowledged and be resent.
+      "DELETE FROM pending_rpcs WHERE status IN ('answered', 'lost', 'timed_out') AND created_at < ? " +
+        "AND NOT EXISTS (SELECT 1 FROM executions WHERE executions.id = pending_rpcs.execution_id " +
+        "AND executions.status IN ('pending', 'spawning', 'running'))",
       rpcCutoff,
     );
     ctx.sql.run("DELETE FROM token_leases WHERE expires_at <= ?", now);

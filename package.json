@@ -19,6 +19,7 @@
     "deploy": "wrangler deploy",
     "e2e": "node test/e2e/smoke.mjs",
     "e2e:real": "node test/e2e/real-daemon.mjs",
+    "e2e:faults": "node test/e2e/faults.mjs",
     "data:pull": "node scripts/data-pull.mjs"
   },
   "dependencies": {

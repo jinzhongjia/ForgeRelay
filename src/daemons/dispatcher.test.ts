@@ -1169,6 +1169,49 @@ describe("dispatcher", () => {
     expect(executionRow(ctx, "exec-1").status).toBe("running");
   });
 
+  it.each(["running", "idle"])(
+    "#36: resends an unacked prompt with the same messageId after a live %s update",
+    async (status) => {
+      const ctx = makeTestContext();
+      const dispatcher = installDispatcher(ctx);
+      const { daemonId, generation } = await openSession(ctx);
+      await sendServerInfo(ctx, daemonId, generation);
+      const project = seedProject(ctx);
+      seedRun(ctx, project, { waitingForDaemonId: daemonId });
+      expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+      await respondCreateOk(ctx, daemonId, generation, "exec-1");
+      await driveWatch(ctx, daemonId, generation, "exec-1");
+      const prompts = () => framesOfType(ctx, daemonId, "send_agent_message_request");
+      expect(prompts()).toHaveLength(1);
+      await agentUpdate(ctx, daemonId, generation, "agent-1", status);
+      expect(executionRow(ctx, "exec-1").status).toBe("running");
+
+      // RPC timeout on the same connection.
+      ctx.clock.advance(30_001);
+      await dispatcher.runTimers(ctx);
+      expect(prompts()).toHaveLength(2);
+
+      // Lost with the connection: resent once after the reconnect.
+      const second = acceptSession(ctx, daemonId, { sessionProtocol: "session-v1" });
+      ctx.fakes.sockets.setConnected(daemonId, second.generation);
+      await sendServerInfo(ctx, daemonId, second.generation);
+      await driveWatch(ctx, daemonId, second.generation, "exec-1");
+      expect(prompts()).toHaveLength(3);
+      expect(prompts().map((prompt) => prompt["messageId"])).toEqual([
+        "exec-1",
+        "exec-1",
+        "exec-1",
+      ]);
+      expect(new Set(prompts().map((prompt) => prompt["text"])).size).toBe(1);
+
+      // Acked: never sent again.
+      await respondPromptOk(ctx, daemonId, second.generation, "exec-1");
+      ctx.clock.advance(30_001);
+      await dispatcher.runTimers(ctx);
+      expect(prompts()).toHaveLength(3);
+    },
+  );
+
   it("F5: idle deadline expiry without finish_execution fails with step_idle_timeout", async () => {
     const ctx = makeTestContext();
     const dispatcher = installDispatcher(ctx);

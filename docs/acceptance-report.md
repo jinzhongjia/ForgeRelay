@@ -58,6 +58,31 @@ pnpm e2e:real
 paseo daemon stop --home $H    # 跑完停掉
 ```
 
+### 故障注入端到端测试（`pnpm e2e:faults`，issue #36）
+
+怎么跑：
+
+```bash
+pnpm e2e:faults                 # 依次跑 6 个场景
+pnpm e2e:faults -- --only 3     # 只跑某个场景（1..6）
+pnpm e2e:faults -- --keep       # 保留 /tmp/forge-faults-XXXXXX 便于排查
+```
+
+每次运行都会新建独立的 `/tmp/forge-faults-XXXXXX`（隔离 home/userhome/仓库/Worker 状态/agent 日志）、独立随机端口、自己的真实 Paseo daemon、假 ACP agent、假 GitHub，以及一个可注入故障的 HTTP/WebSocket 代理（`PUBLIC_URL` 和配对地址都是代理地址）。脚本只通过 `test/e2e/isolated-daemon.mjs` 调用 `paseo`（强制 `--home` 或 `--host`，环境变量从零构造，拒绝真实 `~/.paseo` 和 6767 端口），启动后先断言 daemon。结束时（正常、失败、SIGINT/SIGTERM）都会断开并停止 daemon、停掉 wrangler 进程组与代理、恢复 `.dev.vars`、删除临时目录，并断言自己启动的 pid 已退出、端口已释放、主 daemon pid 与 `~/.paseo/config.json` 哈希未变。
+
+它证明的是（对真实 daemon + 真实 Worker `wrangler dev --local`）：
+
+1. 创建 agent 的响应丢失（连接保持）：约 30 秒 RPC 超时后 Hub 用同一个 `idempotencyKey` 重发，daemon 里只有 1 个 agent，run 成功且只回 1 条完成评论。
+2. 创建响应丢失并同时断开、短暂拒绝重连：重连后仍复用同一个 agent，只有 1 个 agent。
+3. 提示词已送达但响应丢失：Hub 用同一个 `messageId` 重发，假 agent 日志里该 execution 只收到 1 次 prompt，只回 1 条完成评论。
+4. 执行中重启 Worker（同 `--persist-to`、端口、变量）：daemon 重连，agent 通过 gate 后完成，1 个 agent、1 次 prompt、1 条评论。
+5. 执行中短暂断开连接：同样的最终断言。
+6. 反向对照：代理把重发的 `idempotencyKey` 改成不同值后，daemon 真的出现 2 个 agent（即“只有 1 个 agent”的断言具备失败能力），随后删掉多余 agent 清理干净。
+
+agent 数量只从 daemon 自己的 `paseo ls --host ... -a --json` 统计；代理时间线只记录时间、方向、代际、消息类型、requestId 和 id（不含 prompt、header、token、env），且只在失败时打印。
+
+局限：假 ACP agent 不调用模型，只访问 Hub 的 MCP 地址；`TESTED_PASEO_VERSION` 是 `0.21.5`，其他版本只告警不保证；只在 macOS 验证；测试会改写仓库根目录 `.dev.vars`，不要并发运行多份。场景 3 曾发现一个真实缺陷：execution 变成 `running` 后，未得到确认的提示词不会重发；现在只要没有收到确认就会用同一个 `messageId` 重发，由 daemon 去重。
+
 ## 3. 设计不变量与测试的对应
 
 `test/acceptance/` 按设计 §11 逐条写了验收测试，使用真实的派发器和生命周期代码，只替换了 GitHub、AI 和 socket：

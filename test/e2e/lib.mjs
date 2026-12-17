@@ -211,7 +211,14 @@ export function startWrangler(port, persistDir, logs, options = {}) {
       persistDir,
       ...extraVars,
     ],
-    { cwd: REPO_ROOT, env: minimalEnv(), stdio: ["ignore", "pipe", "pipe"] },
+    {
+      cwd: REPO_ROOT,
+      env: minimalEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+      // Optional process group so the fault-proxy runner can stop wrangler
+      // together with every child it spawned, without killing by name.
+      ...(options.processGroup === true ? { detached: true } : {}),
+    },
   );
   const onData = (chunk) => {
     logs.push(chunk.toString());

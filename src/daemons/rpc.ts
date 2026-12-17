@@ -719,21 +719,15 @@ async function promptDecision(ctx: HubContext, execution: ExecutionRecord): Prom
     sendAgentPrompt(ctx, execution.id);
     return;
   }
-  // Prompt was sent on an earlier connection but never acked (its RPC was
-  // lost): resend under the same messageId once the watch completes.
-  if (execution.status === "spawning") {
-    const sent = ctx.sql.one<{ request_id: string }>(
-      "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'send_agent_message' AND status = 'sent' LIMIT 1",
-      execution.id,
-    );
-    const answered = ctx.sql.one<{ request_id: string }>(
-      "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'send_agent_message' AND status = 'answered' LIMIT 1",
-      execution.id,
-    );
-    if (sent === undefined && answered === undefined) {
-      sendAgentPrompt(ctx, execution.id);
-    }
-  }
+  // The prompt was sent but never acked (its RPC timed out or the connection
+  // was lost): resend under the same messageId, which the daemon
+  // deduplicates durably. A `running` execution is not proof of delivery: an
+  // idle update, or the earlier turn of a continued agent, also sets it.
+  const settled = ctx.sql.one<{ request_id: string }>(
+    "SELECT request_id FROM pending_rpcs WHERE execution_id = ? AND kind = 'send_agent_message' AND status IN ('sent', 'answered') LIMIT 1",
+    execution.id,
+  );
+  if (settled === undefined) sendAgentPrompt(ctx, execution.id);
 }
 
 /**
