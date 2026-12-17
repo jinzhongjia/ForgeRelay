@@ -25,6 +25,8 @@ import {
   usePageTitle,
 } from "./format";
 import { CopyButton } from "../ui/CopyButton";
+import { activityHref, clearActivityFilters, utcDayStart } from "./activityFilters";
+import { errorCodeLabelFor } from "../ui/status";
 import { useI18n } from "../i18n";
 import { closeParenFor, openParenFor } from "../i18n/format";
 
@@ -41,7 +43,7 @@ function RunIdCell(props: { run: RunSummary }) {
 }
 
 export function HomePage() {
-  const { t, locale } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
   usePageTitle(() => t("home.title"));
   const [overview, { refetch, mutate: mutateOverview }] = createResource(() => api.overview());
   const [inboxRes, { refetch: refetchInbox, mutate: mutateInbox }] = createResource(() =>
@@ -107,27 +109,47 @@ export function HomePage() {
             {(data) => (
               <>
                 <div class="stats-row">
-                  <div class="stat-card">
+                  <A href="/devices" class="stat-card">
                     <div class="stat-value">
-                      {data().devicesOnline}
-                      <span class="muted"> / {data().devicesTotal}</span>
+                      {formatNumber(data().devicesOnline)}
+                      <span class="muted"> / {formatNumber(data().devicesTotal)}</span>
                     </div>
                     <div class="stat-label">{t("home.devicesOnline")}</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-value">{data().runningToday}</div>
+                  </A>
+                  <A
+                    href={activityHref({
+                      ...clearActivityFilters(),
+                      status: "running",
+                      from: utcDayStart(Date.now()),
+                    })}
+                    class="stat-card"
+                  >
+                    <div class="stat-value">{formatNumber(data().runningToday)}</div>
                     <div class="stat-label">{t("home.runningToday")}</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-value">{data().queuedToday}</div>
+                  </A>
+                  <A
+                    href={activityHref({
+                      ...clearActivityFilters(),
+                      status: "queued,accepted",
+                      from: utcDayStart(Date.now()),
+                    })}
+                    class="stat-card"
+                  >
+                    <div class="stat-value">{formatNumber(data().queuedToday)}</div>
                     <div class="stat-label">{t("home.queuedToday")}</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-value">{data().todayRuns}</div>
+                  </A>
+                  <A
+                    href={activityHref({
+                      ...clearActivityFilters(),
+                      from: utcDayStart(Date.now()),
+                    })}
+                    class="stat-card"
+                  >
+                    <div class="stat-value">{formatNumber(data().todayRuns)}</div>
                     <div class="stat-label">{t("home.todayRuns")}</div>
-                  </div>
+                  </A>
                   <div class="stat-card">
-                    <div class="stat-value">{data().unmatched7d}</div>
+                    <div class="stat-value">{formatNumber(data().unmatched7d)}</div>
                     <div class="stat-label">
                       {t("home.unmatched7dPrefix")}
                       {openParenFor(locale())}
@@ -163,7 +185,12 @@ export function HomePage() {
                             <RunIdCell run={run} />
                           </td>
                           <td>
-                            <StatusPill value={run.status} />
+                            <span class="cell-stack">
+                              <StatusPill value={run.status} />
+                              <Show when={run.error}>
+                                <span class="cell-sub">{errorCodeLabelFor(run.error!, t)}</span>
+                              </Show>
+                            </span>
                           </td>
                           <td>{run.triggerName}</td>
                           <td>{repoRef(run.repoFullName, run.itemNumber)}</td>

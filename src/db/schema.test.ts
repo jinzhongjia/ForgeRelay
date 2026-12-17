@@ -51,14 +51,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 20 (v2..v20)", () => {
+  it("migrate() is idempotent and records schema_version = 21 (v2..v21)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("20");
+    expect(meta?.value).toBe("21");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -503,7 +503,7 @@ describe("schema", () => {
     });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "20" });
+    ).toEqual({ value: "21" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));
@@ -536,7 +536,7 @@ describe("schema", () => {
 
     expect(
       sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "20" });
+    ).toEqual({ value: "21" });
     const columns = sql
       .all<{ name: string }>("PRAGMA table_info(ci_reruns)")
       .map((row) => row.name);
@@ -598,6 +598,33 @@ describe("schema", () => {
     migrate(sql);
     expect(sql.one("SELECT sent_prompt FROM executions WHERE id = 'pre-v19'")).toEqual({
       sent_prompt: JSON.stringify({ prefix: "", step: "x", suffix: "\n\n---" }),
+    });
+  });
+
+  it("v21 adds the trigger_runs created_at/id index idempotently to existing data", () => {
+    const sql = nodeSql();
+    migrate(sql);
+    sql.run(
+      "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
+        "repo_full_name, installation_id, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+        "VALUES ('pre-v21-run', 'receipt-v21', 'project-v21', 1, 'fix', 'succeeded', " +
+        "'owner/repo', 42, '{}', 'p', '{}', 3000, 1000, 1000)",
+    );
+    // Simulate a v20 database: drop the v21 index and restore its version.
+    sql.run("DROP INDEX idx_trigger_runs_created_at_id");
+    sql.run("UPDATE meta SET value = '20' WHERE key = 'schema_version'");
+    migrate(sql);
+    migrate(sql);
+
+    expect(
+      sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
+    ).toEqual({ value: "21" });
+    const indexes = sql.all<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'trigger_runs'",
+    );
+    expect(indexes.map((row) => row.name)).toContain("idx_trigger_runs_created_at_id");
+    expect(sql.one("SELECT id FROM trigger_runs WHERE id = 'pre-v21-run'")).toEqual({
+      id: "pre-v21-run",
     });
   });
 });

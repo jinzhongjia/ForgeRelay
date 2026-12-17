@@ -48,7 +48,7 @@ import {
 } from "./account";
 import { handleDebugSnapshot, handleDebugTables } from "./debug";
 import { handleDeviceApprove, handleDeviceDeny, handleDeviceLookup } from "./device";
-import { handleGetRun, handleListRuns } from "./activity";
+import { handleGetRun, handleListRunFilters, handleListRuns } from "./activity";
 import {
   handleCancelRun,
   handleCreatePairingKey,
@@ -374,6 +374,12 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (rest.length === 1) {
         assertMethod(request, "GET");
         return handleListRuns(ac);
+      }
+      // Static segment before the :runId GET below so /runs/filters is
+      // never interpreted as a run id.
+      if (a === "filters" && rest.length === 2) {
+        assertMethod(request, "GET");
+        return handleListRunFilters(ac);
       }
       if (a !== undefined && rest.length === 3 && b === "cancel") {
         assertMethod(request, "POST");

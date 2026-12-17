@@ -127,6 +127,9 @@ const ERROR_CODE_KEYS: Readonly<Record<string, TranslationKey>> = {
   github_token_lease_failed: "errorCode.github_token_lease_failed",
 };
 
+/** Known run/execution error codes for the Activity reason dropdown. */
+export const RUN_ERROR_CODES: readonly string[] = Object.keys(ERROR_CODE_KEYS);
+
 export function errorCodeLabelFor(
   raw: string,
   t: TranslateStatus = (key) => translateForLocale("zh-CN", key),

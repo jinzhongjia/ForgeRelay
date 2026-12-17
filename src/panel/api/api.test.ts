@@ -3217,3 +3217,345 @@ describe("panel API: debounce waiting state (issue #32)", () => {
     expect(queuedById.get(pastId)?.debounceUntil).toBeNull();
   });
 });
+
+describe("panel API: activity filters (issue #9)", () => {
+  const DAY_MS = 86_400_000;
+
+  function seedActivityFixture(ctx: TestContext) {
+    const now = ctx.now();
+    const seedOne = (input: {
+      id: string;
+      receiptId: string;
+      eventName: string;
+      trigger: string;
+      status: string;
+      repo: string;
+      itemNumber: number;
+      createdAt: number;
+      daemonSlug?: string;
+      error?: string | null;
+      prompt?: string;
+    }) => {
+      seedReceipt(ctx, {
+        id: input.receiptId,
+        event_name: input.eventName,
+        repository_full_name: input.repo,
+        received_at: input.createdAt,
+      });
+      seedRun(ctx, {
+        id: input.id,
+        receipt_id: input.receiptId,
+        trigger_name: input.trigger,
+        status: input.status,
+        repo_full_name: input.repo,
+        item_number: input.itemNumber,
+        created_at: input.createdAt,
+      });
+      ctx.sql.run(
+        "UPDATE trigger_runs SET error = ?, prompt = ? WHERE id = ?",
+        input.error ?? null,
+        input.prompt ?? "ordinary prompt",
+        input.id,
+      );
+      if (input.daemonSlug !== undefined) {
+        ctx.sql.run(
+          "INSERT INTO routing_decisions (run_id, source, environment, daemon_slug, confidence, reason, model, created_at) VALUES (?, 'explicit', 'linux', ?, NULL, NULL, NULL, ?)",
+          input.id,
+          input.daemonSlug,
+          now,
+        );
+      }
+      return input.id;
+    };
+
+    const alpha = seedOne({
+      id: "run-alpha",
+      receiptId: "receipt-alpha",
+      eventName: "github.issue_comment_created",
+      trigger: "fix",
+      status: "failed",
+      repo: "acme/widgets",
+      itemNumber: 123,
+      createdAt: now - 1_000,
+      daemonSlug: "box-a",
+      error: "superseded_by_newer_push",
+      prompt: "SECRET_PROMPT_TEXT",
+    });
+    const beta = seedOne({
+      id: "run-beta",
+      receiptId: "receipt-beta",
+      eventName: "github.push",
+      trigger: "review",
+      status: "queued",
+      repo: "acme/gadgets",
+      itemNumber: 456,
+      createdAt: now - 8 * DAY_MS,
+      daemonSlug: "box-b",
+    });
+    const gamma = seedOne({
+      id: "run-gamma",
+      receiptId: "receipt-gamma",
+      eventName: "github.pull_request_ci_failed",
+      trigger: "fix",
+      status: "running",
+      repo: "other/widgets",
+      itemNumber: 7,
+      createdAt: now - 3 * DAY_MS,
+      daemonSlug: "box-a",
+    });
+    return { alpha, beta, gamma };
+  }
+
+  async function listIds(deps: PanelDeps, query = ""): Promise<string[]> {
+    const res = await api(get(`/panel/api/runs${query}`), deps);
+    expect(res.status, query).toBe(200);
+    return (await jsonBody(res)).runs.map((run: any) => run.id);
+  }
+
+  async function expectValidationError(
+    deps: PanelDeps,
+    query: string,
+    path: string,
+  ): Promise<void> {
+    const res = await api(get(`/panel/api/runs${query}`), deps);
+    expect(res.status, query).toBe(400);
+    const body = await jsonBody(res);
+    expect(body.error.code, query).toBe("validation_failed");
+    expect(body.error.details.issues[0].path, query).toEqual([path]);
+  }
+
+  it("applies each filter alone and combined with AND", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const { alpha, beta, gamma } = seedActivityFixture(ctx);
+    const now = ctx.now();
+
+    expect(await listIds(deps, "?status=failed")).toEqual([alpha]);
+    expect(await listIds(deps, "?status=failed,queued")).toEqual([alpha, beta]);
+    expect((await listIds(deps)).sort()).toEqual([alpha, beta, gamma].sort());
+
+    expect(await listIds(deps, "?range=24h")).toEqual([alpha]);
+    expect(await listIds(deps, "?range=7d")).toEqual([alpha, gamma]);
+    expect(await listIds(deps, "?range=30d")).toEqual([alpha, gamma, beta]);
+
+    expect(await listIds(deps, `?from=${now - 1_000}`)).toEqual([alpha]);
+    expect(await listIds(deps, `?to=${now - 2 * DAY_MS}`)).toEqual([gamma, beta]);
+    expect(await listIds(deps, `?from=${now - 4 * DAY_MS}&to=${now - 2 * DAY_MS}`)).toEqual([
+      gamma,
+    ]);
+
+    expect(await listIds(deps, "?trigger=fix")).toEqual([alpha, gamma]);
+    expect(await listIds(deps, "?repo=widgets")).toEqual([alpha, gamma]);
+    expect(await listIds(deps, "?daemon=box-b")).toEqual([beta]);
+    expect(await listIds(deps, "?event=github.push")).toEqual([beta]);
+    expect(await listIds(deps, "?reason=superseded_by_newer_push")).toEqual([alpha]);
+
+    expect(await listIds(deps, "?repo=acme&status=failed")).toEqual([alpha]);
+    expect(await listIds(deps, "?trigger=fix&range=24h")).toEqual([alpha]);
+    expect(
+      await listIds(
+        deps,
+        "?status=queued,accepted&daemon=box-b&trigger=review&repo=gadgets&event=github.push",
+      ),
+    ).toEqual([beta]);
+
+    const list = await jsonBody(await api(get("/panel/api/runs"), deps));
+    const byId = new Map<string, any>(list.runs.map((run: any) => [run.id, run]));
+    expect(byId.get(alpha).error).toBe("superseded_by_newer_push");
+    expect(byId.get(beta).error).toBeNull();
+  });
+
+  it("q searches id/trigger/repo/error case-insensitively and matches #123/123 item numbers only", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const { alpha, beta, gamma } = seedActivityFixture(ctx);
+
+    expect(await listIds(deps, "?q=ALPHA")).toEqual([alpha]);
+    expect(await listIds(deps, "?q=REVIEW")).toEqual([beta]);
+    expect(await listIds(deps, "?q=WIDGETS")).toEqual([alpha, gamma]);
+    expect(await listIds(deps, "?q=newer_PUSH")).toEqual([alpha]);
+    expect(await listIds(deps, "?q=%23123")).toEqual([alpha]);
+    expect(await listIds(deps, "?q=123")).toEqual([alpha]);
+    expect(await listIds(deps, "?q=%23456")).toEqual([beta]);
+    expect(await listIds(deps, "?q=%20%20alpha%20%20")).toEqual([alpha]);
+    // Prompts and context are never searched.
+    expect(await listIds(deps, "?q=SECRET_PROMPT_TEXT")).toEqual([]);
+  });
+
+  it("treats wildcards literally and keeps SQL metacharacters as bound text", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const now = ctx.now();
+    const seedPlain = (id: string) =>
+      seedRun(ctx, {
+        id,
+        receipt_id: `receipt-${id}`,
+        trigger_name: "fix",
+        status: "running",
+        created_at: now - 1_000,
+      });
+    seedPlain("run-percent-%");
+    seedPlain("run_under");
+    seedPlain("run-back\\slash");
+    seedPlain("run-plain");
+    const injection = "run' OR 1=1 --";
+
+    expect((await listIds(deps, "?q=%25")).sort()).toEqual(["run-percent-%"]);
+    expect(await listIds(deps, "?q=_")).toEqual(["run_under"]);
+    expect(await listIds(deps, "?q=%5C")).toEqual(["run-back\\slash"]);
+    expect(await listIds(deps, `?q=${encodeURIComponent(injection)}`)).toEqual([]);
+    expect(await listIds(deps, `?repo=${encodeURIComponent(injection)}`)).toEqual([]);
+    // A bound-ish variant with SQL comment syntax still just matches nothing.
+    expect(await listIds(deps, `?trigger=${encodeURIComponent("fix' OR '1'='1")}`)).toEqual([]);
+    expect((await listIds(deps)).length).toBe(4);
+  });
+
+  it("rejects duplicate params, bad enums/integers, over-long values, and invalid ranges with issues paths", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    seedActivityFixture(ctx);
+
+    await expectValidationError(deps, "?status=bogus", "status");
+    await expectValidationError(deps, "?status=running,bogus", "status");
+    await expectValidationError(deps, "?status=running&status=queued", "status");
+    await expectValidationError(deps, "?range=1h", "range");
+    await expectValidationError(deps, "?range=7d&from=1", "range");
+    await expectValidationError(deps, "?range=7d&to=2", "range");
+    await expectValidationError(deps, "?from=200&to=200", "from");
+    await expectValidationError(deps, "?from=300&to=200", "from");
+    await expectValidationError(deps, "?from=abc", "from");
+    await expectValidationError(deps, "?from=-1", "from");
+    await expectValidationError(deps, "?from=1.5", "from");
+    await expectValidationError(deps, "?to=1e3", "to");
+    await expectValidationError(deps, `?to=${"9".repeat(30)}`, "to");
+    await expectValidationError(deps, `?q=${"a".repeat(101)}`, "q");
+    await expectValidationError(deps, "?q=a&q=b", "q");
+    await expectValidationError(deps, `?trigger=${"t".repeat(101)}`, "trigger");
+    await expectValidationError(deps, `?repo=${"r".repeat(201)}`, "repo");
+    await expectValidationError(deps, `?daemon=${"d".repeat(101)}`, "daemon");
+    await expectValidationError(deps, `?event=${"e".repeat(101)}`, "event");
+    await expectValidationError(deps, `?reason=${"x".repeat(101)}`, "reason");
+    await expectValidationError(deps, "?repo=a&repo=b", "repo");
+    await expectValidationError(deps, "?limit=10&limit=20", "limit");
+
+    // Unknown params keep today's behavior (ignored).
+    expect((await listIds(deps, "?unknown=whatever")).length).toBe(3);
+  });
+
+  it("paginates stably over equal created_at with combined filters and no duplicates or gaps", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const sameAt = ctx.now() - 5_000;
+    const expected: string[] = [];
+    for (let i = 0; i < 55; i += 1) {
+      const id = `run-equal-${String(i).padStart(2, "0")}`;
+      seedRun(ctx, {
+        id,
+        receipt_id: `receipt-${id}`,
+        trigger_name: "fix",
+        status: "running",
+        repo_full_name: "owner/repo",
+        created_at: sameAt,
+      });
+      expected.push(id);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      seedRun(ctx, {
+        id: `run-other-${i}`,
+        receipt_id: `receipt-other-${i}`,
+        trigger_name: "fix",
+        status: "failed",
+        repo_full_name: "owner/repo",
+        created_at: sameAt,
+      });
+    }
+
+    const collected: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const query =
+        "?status=running&trigger=fix&repo=owner%2Frepo&limit=10" +
+        (cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`);
+      const res = await api(get(`/panel/api/runs${query}`), deps);
+      expect(res.status).toBe(200);
+      const body = await jsonBody(res);
+      const ids = body.runs.map((run: any) => run.id);
+      expect(ids.length).toBeLessThanOrEqual(10);
+      for (let i = 1; i < ids.length; i += 1) {
+        expect(ids[i - 1] > ids[i], "descending id tie-break").toBe(true);
+      }
+      collected.push(...ids);
+      cursor = body.nextCursor;
+      pages += 1;
+    } while (cursor !== null && pages < 20);
+
+    expect(pages).toBe(6);
+    expect(new Set(collected).size).toBe(55);
+    expect(collected.sort()).toEqual(expected.sort());
+  });
+
+  it("relative range pagination never repeats rows when the window start moves forward", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const start = ctx.now();
+    for (let i = 0; i < 15; i += 1) {
+      seedRun(ctx, {
+        id: `run-window-${String(i).padStart(2, "0")}`,
+        receipt_id: `receipt-window-${i}`,
+        status: "running",
+        created_at: start - i * 60_000,
+      });
+    }
+    const page1 = await jsonBody(await api(get("/panel/api/runs?range=24h&limit=5"), deps));
+    expect(page1.runs).toHaveLength(5);
+    ctx.clock.advance(3 * 60_000); // window start moves forward by 3m: older rows may drop out
+    const page2 = await jsonBody(
+      await api(
+        get(`/panel/api/runs?range=24h&limit=5&cursor=${encodeURIComponent(page1.nextCursor)}`),
+        deps,
+      ),
+    );
+    const page1Ids = new Set(page1.runs.map((run: any) => run.id));
+    expect(page2.runs.every((run: any) => !page1Ids.has(run.id))).toBe(true);
+    const cutoff = ctx.now() - DAY_MS;
+    expect(page2.runs.every((run: any) => run.createdAt >= cutoff && run.createdAt <= start)).toBe(
+      true,
+    );
+  });
+
+  it("runs/filters returns distinct trigger/repo/daemon values and is not treated as /runs/:id", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    seedActivityFixture(ctx);
+    // Duplicate values collapse to one distinct entry each.
+    seedRun(ctx, {
+      id: "run-dup",
+      trigger_name: "fix",
+      repo_full_name: "acme/widgets",
+      status: "failed",
+    });
+
+    const res = await api(get("/panel/api/runs/filters"), deps);
+    expect(res.status).toBe(200);
+    expectSecurityHeaders(res);
+    const body = await jsonBody(res);
+    expect(body.triggers).toEqual(["fix", "review"]);
+    expect(body.repos).toEqual(["acme/gadgets", "acme/widgets", "other/widgets"]);
+    expect(body.daemons).toEqual(["box-a", "box-b"]);
+
+    // An actual run detail still resolves normally.
+    const detail = await api(get("/panel/api/runs/run-alpha"), deps);
+    expect(detail.status).toBe(200);
+    expect((await jsonBody(detail)).run.id).toBe("run-alpha");
+    const missing = await api(get("/panel/api/runs/not-a-run"), deps);
+    expect(missing.status).toBe(404);
+  });
+});

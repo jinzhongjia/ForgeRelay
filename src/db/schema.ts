@@ -87,6 +87,9 @@ import type { Sql } from "./sql";
 // Schema v20 (additive, idempotent): ci_reruns — at-most-once ledger for the
 // Hub `rerun_failed_ci` tool, keyed by lower-case (repo_full_name, head_sha,
 // workflow_key). Holds no tokens; rows are removed/aged by status policy.
+// Schema v21 (additive, idempotent): idx_trigger_runs_created_at_id on
+// trigger_runs(created_at, id) so Activity's default list and filter
+// queries walk the order index instead of a full table scan + temp sort.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -299,7 +302,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 20;
+export const SCHEMA_VERSION = 21;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -863,6 +866,19 @@ function migrateV20(sql: Sql): void {
   );
 }
 
+/**
+ * v21 migration (additive only, idempotent): cover Activity's
+ * `(created_at DESC, id DESC)` pagination order on trigger_runs. The
+ * left-joined routing/receipt lookups are by run id and the time/filter
+ * predicates restrict this index range, so the default and time-filtered
+ * lists no longer full-scan + sort (EXPLAIN QUERY PLAN in activity tests).
+ */
+function migrateV21(sql: Sql): void {
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_trigger_runs_created_at_id ON trigger_runs(created_at, id);",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -884,6 +900,7 @@ export function migrate(sql: Sql): void {
   migrateV18(sql);
   migrateV19(sql);
   migrateV20(sql);
+  migrateV21(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

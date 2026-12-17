@@ -335,6 +335,8 @@ export interface RunSummary {
   daemonSlug: string | null;
   environment: string | null;
   routingSource: string | null;
+  /** Stored terminal/stop error code (e.g. superseded_by_newer_push); null when unset. */
+  error: string | null;
   /** Epoch ms expected dispatch time while a debounce run is waiting; null otherwise. */
   debounceUntil: number | null;
 }
@@ -913,6 +915,13 @@ export interface ReceiptDetailResponse {
 export interface RunsResponse {
   runs: RunSummary[];
   nextCursor: string | null;
+}
+
+/** Distinct dropdown values for Activity filters (each list capped at 100). */
+export interface RunFiltersResponse {
+  triggers: string[];
+  repos: string[];
+  daemons: string[];
 }
 
 export interface RunDetail {

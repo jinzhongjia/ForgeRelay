@@ -10,6 +10,7 @@ import {
   getExecutionSentPrompts,
   getRoutingDecision,
   getRunDetailRow,
+  getRunFilterOptions,
   getRunReceiptInfo,
   listExecutions,
   listRunRows,
@@ -18,38 +19,154 @@ import {
   toRunSummary,
   visibleDebounceUntil,
   type RunDetailRow,
+  type RunListFilters,
   type RunReceiptInfoRow,
 } from "./queries";
-import type { AgentSelection, RunDetailResponse, RunTriggerInfo, RunsResponse } from "./types";
+import type {
+  AgentSelection,
+  RunDetailResponse,
+  RunFiltersResponse,
+  RunTriggerInfo,
+  RunsResponse,
+} from "./types";
 
 // Activity (§3): cursor-paginated run list (50/page, cap 100) with
-// status/repo filters, and one run's detail — run fields, routing
-// decision, step runs and executions. Sensitive columns (review dedup
-// material, launch intent, completion hashes) are never selected.
+// combined status/range/trigger/repo/daemon/event/reason/q filters, one
+// run's detail — run fields, routing decision, step runs and executions —
+// and distinct dropdown values. Sensitive columns (review dedup material,
+// launch intent, completion hashes, prompt/context/payload text) are never
+// selected or searched.
 
 const RUN_STATUS_SET: ReadonlySet<string> = new Set(RUN_STATUSES);
 
+const RANGE_MS: ReadonlyMap<string, number> = new Map([
+  ["24h", 86_400_000],
+  ["7d", 7 * 86_400_000],
+  ["30d", 30 * 86_400_000],
+]);
+
+const FILTER_STRING_CAPS = {
+  status: 200,
+  trigger: 100,
+  repo: 200,
+  daemon: 100,
+  event: 100,
+  reason: 100,
+  q: 100,
+} as const;
+
+function filterError(path: string, message: string): ApiError {
+  return new ApiError(400, "validation_failed", message, {
+    issues: [{ path: [path], message }],
+  });
+}
+
+/** Read one optional string filter; repeated params and over-long values are 400. */
+function readStringParam(url: URL, name: string, maxLength: number): string | null {
+  const values = url.searchParams.getAll(name);
+  if (values.length > 1) throw filterError(name, `${name} filter may only appear once`);
+  const raw = values[0] ?? "";
+  if (raw === "") return null;
+  if (raw.length > maxLength) throw filterError(name, `${name} filter is too long`);
+  return raw;
+}
+
+/** Read one optional integer epoch-ms bound; empty means absent, bad ints are 400. */
+function readEpochParam(url: URL, name: string): number | null {
+  const values = url.searchParams.getAll(name);
+  if (values.length > 1) throw filterError(name, `${name} filter may only appear once`);
+  const raw = values[0] ?? "";
+  if (raw === "") return null;
+  if (raw.length > 20 || !/^\d+$/u.test(raw)) {
+    throw filterError(name, `${name} must be an integer epoch ms`);
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    throw filterError(name, `${name} must be an integer epoch ms`);
+  }
+  return parsed;
+}
+
+function readStatusParam(url: URL): string[] {
+  const raw = readStringParam(url, "status", FILTER_STRING_CAPS.status);
+  if (raw === null) return [];
+  const parts = raw.split(",").map((part) => part.trim());
+  if (parts.some((part) => !RUN_STATUS_SET.has(part))) {
+    throw filterError("status", "status filter is not a known run status");
+  }
+  return [...new Set(parts)];
+}
+
+/** q is text, trimmed, max 100 chars; empty after trim is no filter. */
+function readQueryParam(url: URL): string | null {
+  const values = url.searchParams.getAll("q");
+  if (values.length > 1) throw filterError("q", "q filter may only appear once");
+  const raw = values[0] ?? "";
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  if (trimmed.length > FILTER_STRING_CAPS.q) throw filterError("q", "q filter is too long");
+  return trimmed;
+}
+
+function parseRunListFilters(url: URL, now: number): RunListFilters {
+  const statuses = readStatusParam(url);
+  const rangeRaw = readStringParam(url, "range", 16);
+  if (rangeRaw !== null && !RANGE_MS.has(rangeRaw)) {
+    throw filterError("range", "range filter must be 24h, 7d or 30d");
+  }
+  const fromParam = readEpochParam(url, "from");
+  const toParam = readEpochParam(url, "to");
+  if (rangeRaw !== null && (fromParam !== null || toParam !== null)) {
+    throw filterError("range", "range cannot be combined with from or to");
+  }
+  if (fromParam !== null && toParam !== null && fromParam >= toParam) {
+    throw filterError("from", "from must be less than to");
+  }
+  let from: number | undefined;
+  let to: number | undefined;
+  if (rangeRaw !== null) {
+    // Relative presets use a moving lower bound only, so page 2 never
+    // repeats rows: the window start can only move forward, older rows
+    // may drop out, and the cursor keeps descending from the last row.
+    from = now - (RANGE_MS.get(rangeRaw) as number);
+  } else {
+    if (fromParam !== null) from = fromParam;
+    if (toParam !== null) to = toParam;
+  }
+
+  const repo = readStringParam(url, "repo", FILTER_STRING_CAPS.repo);
+  const trigger = readStringParam(url, "trigger", FILTER_STRING_CAPS.trigger);
+  const daemon = readStringParam(url, "daemon", FILTER_STRING_CAPS.daemon);
+  const event = readStringParam(url, "event", FILTER_STRING_CAPS.event);
+  const reason = readStringParam(url, "reason", FILTER_STRING_CAPS.reason);
+  const q = readQueryParam(url);
+
+  return {
+    ...(statuses.length > 0 ? { statuses } : {}),
+    ...(repo !== null ? { repo } : {}),
+    ...(from !== undefined ? { from } : {}),
+    ...(to !== undefined ? { to } : {}),
+    ...(trigger !== null ? { trigger } : {}),
+    ...(daemon !== null ? { daemon } : {}),
+    ...(event !== null ? { event } : {}),
+    ...(reason !== null ? { reason } : {}),
+    ...(q !== null ? { q } : {}),
+  };
+}
+
+function rejectDuplicatePaginationParams(url: URL): void {
+  for (const name of ["limit", "pageSize", "cursor"]) {
+    if (url.searchParams.getAll(name).length > 1) {
+      throw filterError(name, `${name} may only appear once`);
+    }
+  }
+}
+
 export function handleListRuns(ac: PanelApiContext): Response {
-  const statusParam = ac.url.searchParams.get("status") ?? "";
-  const repoParam = ac.url.searchParams.get("repo") ?? "";
-  if (repoParam.length > 200) {
-    throw new ApiError(400, "validation_failed", "repo filter is too long");
-  }
-  if (statusParam !== "" && !RUN_STATUS_SET.has(statusParam)) {
-    throw new ApiError(400, "validation_failed", "status filter is not a known run status", {
-      issues: [{ path: ["status"], message: "unknown run status" }],
-    });
-  }
+  rejectDuplicatePaginationParams(ac.url);
+  const filters = parseRunListFilters(ac.url, ac.ctx.now());
   const { limit, cursor } = parsePagination(ac.url);
-  const rows = listRunRows(
-    ac.ctx.sql,
-    {
-      ...(statusParam !== "" ? { status: statusParam } : {}),
-      ...(repoParam !== "" ? { repo: repoParam } : {}),
-    },
-    limit + 1,
-    cursor,
-  );
+  const rows = listRunRows(ac.ctx.sql, filters, limit + 1, cursor);
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   const nextCursor =
@@ -61,6 +178,11 @@ export function handleListRuns(ac: PanelApiContext): Response {
     runs: page.map((row) => toRunSummary(row, now)),
     nextCursor,
   };
+  return jsonResponse(body);
+}
+
+export function handleListRunFilters(ac: PanelApiContext): Response {
+  const body: RunFiltersResponse = getRunFilterOptions(ac.ctx.sql);
   return jsonResponse(body);
 }
 

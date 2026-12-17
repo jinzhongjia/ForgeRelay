@@ -57,6 +57,7 @@ import type {
   RevokeOtherSessionsResponse,
   RevokeSessionResponse,
   RunDetailResponse,
+  RunFiltersResponse,
   RunsResponse,
   SessionsResponse,
   SetupFinishRequest,
@@ -554,8 +555,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get(`/receipts/${seg(receiptId)}`),
 
     runs: (
-      params: { status?: string; repo?: string; cursor?: string; limit?: number } = {},
+      params: {
+        status?: string;
+        repo?: string;
+        range?: string;
+        from?: number;
+        to?: number;
+        trigger?: string;
+        daemon?: string;
+        event?: string;
+        reason?: string;
+        q?: string;
+        cursor?: string;
+        limit?: number;
+      } = {},
     ): Promise<RunsResponse> => get(`/runs${buildQuery(params)}`),
+    runsFilters: (): Promise<RunFiltersResponse> => get("/runs/filters"),
     run: (runId: string): Promise<RunDetailResponse> => get(`/runs/${seg(runId)}`),
 
     inbox: (params: { cursor?: string; limit?: number } = {}): Promise<InboxResponse> =>

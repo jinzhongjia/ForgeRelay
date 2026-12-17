@@ -62,6 +62,7 @@ export interface DeviceRunRow {
   repo_full_name: string;
   item_number: number | null;
   created_at: number;
+  error: string | null;
   daemon_slug: string | null;
   daemon_id: string | null;
   via: string;
@@ -99,16 +100,17 @@ export function runsForDaemon(sql: Sql, daemon: DaemonRow): DeviceRunRow[] {
   const byId = new Map<string, DeviceRunRow>();
   const rows = sql.all<DeviceRunRow>(
     "SELECT r.id AS run_id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "d.daemon_slug AS daemon_slug, NULL AS daemon_id, 'routing' AS via, r.debounce_until AS debounce_until, " +
+      "r.error AS error, d.daemon_slug AS daemon_slug, NULL AS daemon_id, 'routing' AS via, " +
+      "r.debounce_until AS debounce_until, " +
       "EXISTS(SELECT 1 FROM executions e WHERE e.run_id = r.id) AS has_execution " +
       "FROM trigger_runs r JOIN routing_decisions d ON d.run_id = r.id WHERE d.daemon_slug = ? " +
       "UNION ALL " +
       "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "NULL, e.daemon_id, 'execution', r.debounce_until, 1 " +
+      "r.error, NULL, e.daemon_id, 'execution', r.debounce_until, 1 " +
       "FROM trigger_runs r JOIN executions e ON e.run_id = r.id WHERE e.daemon_id = ? " +
       "UNION ALL " +
       "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "NULL, w.waiting_for_daemon_id, 'wakeup', r.debounce_until, " +
+      "r.error, NULL, w.waiting_for_daemon_id, 'wakeup', r.debounce_until, " +
       "EXISTS(SELECT 1 FROM executions e WHERE e.run_id = r.id) " +
       "FROM trigger_runs r JOIN wakeups w ON w.run_id = r.id WHERE w.waiting_for_daemon_id = ?",
     daemon.slug,
@@ -174,6 +176,7 @@ export function deviceRunToRunSummary(
     daemonSlug: row.daemon_slug ?? fallbackSlug,
     environment: null,
     routingSource: null,
+    error: row.error,
     debounceUntil: visibleDebounceUntil(
       row.status,
       row.debounce_until,
@@ -214,6 +217,7 @@ export interface RunRow {
   repo_full_name: string;
   item_number: number | null;
   created_at: number;
+  error: string | null;
   daemon_slug: string | null;
   environment: string | null;
   routing_source: string | null;
@@ -232,6 +236,7 @@ export function toRunSummary(row: RunRow, now: number): RunSummary {
     daemonSlug: row.daemon_slug,
     environment: row.environment,
     routingSource: row.routing_source,
+    error: row.error,
     debounceUntil: visibleDebounceUntil(
       row.status,
       row.debounce_until,
@@ -244,7 +249,7 @@ export function toRunSummary(row: RunRow, now: number): RunSummary {
 const RUN_SUMMARY_SELECT =
   "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
   "d.daemon_slug AS daemon_slug, d.environment AS environment, d.source AS routing_source, " +
-  "r.debounce_until AS debounce_until, " +
+  "r.error AS error, r.debounce_until AS debounce_until, " +
   "EXISTS(SELECT 1 FROM executions e WHERE e.run_id = r.id) AS has_execution " +
   "FROM trigger_runs r LEFT JOIN routing_decisions d ON d.run_id = r.id ";
 
@@ -318,21 +323,92 @@ export const RUN_STATUSES = [
   "cancelled",
 ] as const;
 
+export interface RunListFilters {
+  /** Known statuses; IN-list when more than one (Home combined counters). */
+  statuses?: readonly string[];
+  repo?: string;
+  /** Half-open lower/upper bounds on created_at (epoch ms). */
+  from?: number;
+  to?: number;
+  trigger?: string;
+  daemon?: string;
+  event?: string;
+  reason?: string;
+  q?: string;
+}
+
+/**
+ * Case-insensitive (ASCII) substring test. Not LIKE: Durable Object SQLite
+ * rejects LIKE patterns longer than 50 bytes, and instr needs no escaping.
+ */
+function containsText(expression: string): string {
+  return `instr(lower(${expression}), lower(?)) > 0`;
+}
+
+/** `#123` / `123` match item_number exactly; other text only uses substring matching. */
+function itemNumberForQuery(text: string): number | null {
+  const match = /^#?(\d+)$/u.exec(text);
+  if (match === null) return null;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 export function listRunRows(
   sql: Sql,
-  filters: { status?: string; repo?: string },
+  filters: RunListFilters,
   limit: number,
   cursor: CursorPosition | null,
 ): RunRow[] {
   const conditions: string[] = [];
   const bindings: (string | number)[] = [];
-  if (filters.status !== undefined && filters.status !== "") {
-    conditions.push("r.status = ?");
-    bindings.push(filters.status);
+  if (filters.statuses !== undefined && filters.statuses.length > 0) {
+    conditions.push(`r.status IN (${filters.statuses.map(() => "?").join(", ")})`);
+    bindings.push(...filters.statuses);
   }
   if (filters.repo !== undefined && filters.repo !== "") {
-    conditions.push("r.repo_full_name LIKE ?");
-    bindings.push(`%${filters.repo}%`);
+    conditions.push(containsText("r.repo_full_name"));
+    bindings.push(filters.repo);
+  }
+  if (filters.from !== undefined) {
+    conditions.push("r.created_at >= ?");
+    bindings.push(filters.from);
+  }
+  if (filters.to !== undefined) {
+    conditions.push("r.created_at < ?");
+    bindings.push(filters.to);
+  }
+  if (filters.trigger !== undefined && filters.trigger !== "") {
+    conditions.push("r.trigger_name = ?");
+    bindings.push(filters.trigger);
+  }
+  if (filters.daemon !== undefined && filters.daemon !== "") {
+    conditions.push("d.daemon_slug = ?");
+    bindings.push(filters.daemon);
+  }
+  if (filters.event !== undefined && filters.event !== "") {
+    conditions.push(
+      "EXISTS (SELECT 1 FROM receipts rc WHERE rc.id = r.receipt_id AND rc.event_name = ?)",
+    );
+    bindings.push(filters.event);
+  }
+  if (filters.reason !== undefined && filters.reason !== "") {
+    conditions.push("r.error = ?");
+    bindings.push(filters.reason);
+  }
+  if (filters.q !== undefined && filters.q !== "") {
+    const clauses = [
+      containsText("r.id"),
+      containsText("r.trigger_name"),
+      containsText("r.repo_full_name"),
+      containsText("COALESCE(r.error, '')"),
+    ];
+    bindings.push(filters.q, filters.q, filters.q, filters.q);
+    const itemNumber = itemNumberForQuery(filters.q);
+    if (itemNumber !== null) {
+      clauses.push("r.item_number = ?");
+      bindings.push(itemNumber);
+    }
+    conditions.push(`(${clauses.join(" OR ")})`);
   }
   if (cursor !== null) {
     conditions.push("(r.created_at < ? OR (r.created_at = ? AND r.id < ?))");
@@ -344,6 +420,30 @@ export function listRunRows(
     ...bindings,
     limit,
   );
+}
+
+/** Distinct Activity dropdown values: trigger names, repos and routing daemon slugs, each <= 100. */
+export function getRunFilterOptions(sql: Sql): {
+  triggers: string[];
+  repos: string[];
+  daemons: string[];
+} {
+  const values = (query: string): string[] =>
+    sql
+      .all<{ value: string }>(query)
+      .map((row) => row.value)
+      .filter((value) => typeof value === "string" && value !== "");
+  return {
+    triggers: values(
+      "SELECT DISTINCT trigger_name AS value FROM trigger_runs WHERE trigger_name <> '' ORDER BY trigger_name ASC LIMIT 100",
+    ),
+    repos: values(
+      "SELECT DISTINCT repo_full_name AS value FROM trigger_runs WHERE repo_full_name <> '' ORDER BY repo_full_name ASC LIMIT 100",
+    ),
+    daemons: values(
+      "SELECT DISTINCT daemon_slug AS value FROM routing_decisions WHERE daemon_slug IS NOT NULL AND daemon_slug <> '' ORDER BY daemon_slug ASC LIMIT 100",
+    ),
+  };
 }
 
 export interface RunDetailRow {

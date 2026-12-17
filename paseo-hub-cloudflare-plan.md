@@ -349,6 +349,8 @@ Workers AI 的 Neurons 换算因模型而异，上表是按小模型粗估的。
 | **配置** | 编辑环境（设备 × cwd、画像）与触发器（过滤器、发送者白名单、路由、步骤、权限、超时、prompt）；版本历史、对比与回滚；YAML 导入导出。详见 8.1 |
 | **模拟器** | 粘贴 webhook JSON 或选一条真实回执，显示分类结果、命中/未命中的触发器及原因、参数解析结果、路由结果（可选择是否真的调用 AI） |
 | **活动** | 运行列表与详情，包括路由决策（来源、设备、AI 原因与置信度）；失败原因；重跑；运行详情的「在 Paseo 中打开」深链 |
+
+活动列表筛选（issue #9）：`GET /panel/api/runs` 支持 `status`（可逗号分隔多个已知状态）、`range`（`24h`/`7d`/`30d`，相对当前时间只有下界）或 `from`/`to`（整数毫秒，半开区间 `[from, to)`）、`trigger`（精确名称）、`repo`（沿用子串匹配）、`daemon`（路由决策的 `daemon_slug`，与列表 `daemonSlug` 同源）、`event`（回执 `event_name`，由 `receipt_id` 关联）、`reason`（`trigger_runs.error` 精确值）和 `q`（去空白后不超过 100 字符；对运行 ID、触发器、仓库、错误做大小写不敏感子串匹配，`#123`/`123` 同时精确匹配 item number，用 `instr` 而不用 LIKE，因为 Durable Object SQLite 的 LIKE 模式上限是 50 字节；绝不搜索 prompt/context/webhook payload）。所有条件按 AND 组合且全部使用绑定参数；重复参数、未知枚举、非法整数和超长值返回 400 `validation_failed`（带 `issues` 路径）。分页仍按 `(created_at, id)` 倒序、游标格式不变；`range` 的相对起点只会向前移动，翻页时更旧的行可能掉出窗口，但不会重复或产生空洞。`RunSummary` 增加 `error` 字段供列表显示已翻译的替换/失败原因（不新增提示词字段）。`GET /panel/api/runs/filters` 返回最多各 100 个去重的触发器名、仓库与 daemon slug 供下拉框使用；与 `/runs/:id` 一样需要登录会话。迁移 v21 为 `trigger_runs(created_at, id)` 增加幂等索引，使默认列表与状态/仓库/时间筛选按顺序扫描索引、不再全表扫描后临时排序（`EXPLAIN QUERY PLAN`）。前端活动页以 URL query 为筛选的唯一事实源：选择框立即生效并新增历史记录（后退可回到上一组条件），文本输入在回车/提交或 400ms 防抖后使用 `replace` 更新 URL，翻页游标不入 URL，复制链接可还原全部筛选；新请求淘汰旧响应（含较慢的“加载更多”），筛选变化总是从第一页重新加载。`from`/`to` 以可移除的只读时间标签显示；无筛选与有筛选无结果使用不同空态并提供清除按钮；首页计数卡片链接到活动页并复用与计数完全相同的条件（今日按 UTC 日起点传 `from`，排队计数传 `status=queued,accepted`；设备卡片到设备页，未匹配卡片到未匹配页）。
 | **未匹配收件箱** | 被丢弃的回执及原因 |
 | **系统** | 安全检查清单（secret 已设置、所有外部触发器都有发送者白名单、无循环风险警告、spending limit 已设）；密钥轮换；审计日志；整库导出 |
 

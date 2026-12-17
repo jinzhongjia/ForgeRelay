@@ -114,6 +114,7 @@ const SPEC: Record<string, RouteSpec> = {
     allow: [404],
   },
   "/panel/api/runs": { access: "session", methods: ["GET"], allow: [200] },
+  "/panel/api/runs/filters": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/runs/:runId/cancel": { access: "session", methods: ["POST"], allow: [200] },
   "/panel/api/runs/:runId/stop": { access: "session", methods: ["POST"], allow: [404] },
   "/panel/api/runs/:runId": { access: "session", methods: ["GET"], allow: [404] },
