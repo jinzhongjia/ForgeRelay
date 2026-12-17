@@ -42,6 +42,7 @@ function detailWith(overrides: {
       context: "",
       error: null,
       queuedNoticeSent: false,
+      debounceUntil: null,
       startupDeadlineAt: null,
       deadlineAt: t + 3_600_000,
       dispatchedAt: overrides.dispatchedAt,

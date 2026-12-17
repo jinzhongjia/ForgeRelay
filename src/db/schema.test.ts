@@ -50,14 +50,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 16 (v2..v16)", () => {
+  it("migrate() is idempotent and records schema_version = 17 (v2..v17)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("16");
+    expect(meta?.value).toBe("17");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -166,6 +166,16 @@ describe("schema", () => {
     // v8: per-run reaction lifecycle state on trigger_runs (nullable).
     expect(columnsOf("trigger_runs")).toEqual(
       expect.arrayContaining(["comment_kind", "reaction_id", "reaction_content"]),
+    );
+    // v17: PR push debounce/ordering state on trigger_runs (nullable).
+    expect(columnsOf("trigger_runs")).toEqual(
+      expect.arrayContaining([
+        "debounce_until",
+        "debounce_started_at",
+        "push_updated_at",
+        "push_before_sha",
+        "push_head_sha",
+      ]),
     );
     // v9: global prompt-partial library + execution audit column.
     expect(columnsOf("prompt_partials")).toEqual(
@@ -406,7 +416,7 @@ describe("schema", () => {
     ).toBeDefined();
   });
 
-  it("v13/v14/v15/v16 migrations keep v12 rows and yield a schema identical to a fresh DB", () => {
+  it("v13/v14/v15/v16/v17 migrations keep v12 rows and yield a schema identical to a fresh DB", () => {
     // A v12-shaped executions table (v1 columns + v6/v9/v10 ALTERs).
     const migrated = nodeSql();
     migrated.script(`
@@ -488,7 +498,7 @@ describe("schema", () => {
     });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "16" });
+    ).toEqual({ value: "17" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));

@@ -101,6 +101,7 @@ export function routingSourceLabelFor(raw: string): string {
 const ERROR_CODE_MAP: Readonly<Record<string, string>> = {
   stopped_by_user: "已被手动停止",
   superseded_by_newer_message: "已被新消息取代",
+  superseded_by_newer_push: "已被更新的推送取代",
   cancelled_by_panel: "已取消排队",
   run_timeout: "运行超时",
   startup_timeout: "启动超时",
@@ -139,6 +140,7 @@ const DROP_REASON_MAP: Readonly<Record<string, StatusMeta>> = {
   ci_pr_not_found: { label: "未找到对应 PR", tone: "warning" },
   ci_pr_ambiguous: { label: "对应 PR 不唯一", tone: "warning" },
   ci_pr_head_moved: { label: "PR 已有新提交", tone: "warning" },
+  stale_push: { label: "过期推送", tone: "neutral" },
   error: { label: "处理出错", tone: "danger" },
 };
 

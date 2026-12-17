@@ -2093,3 +2093,76 @@ describe("dispatcher", () => {
     expect(sessions).toHaveLength(1);
   });
 });
+
+describe("dispatcher: debounce gate (issue #32)", () => {
+  it("tryDispatch returns debouncing with no side effects while debounce_until is in the future and no execution exists", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const project = seedProject(ctx);
+    const session = await openSession(ctx);
+    await sendServerInfo(ctx, session.daemonId, session.generation);
+    const runId = seedRun(ctx, project, { runId: "run-deb", waitingForDaemonId: session.daemonId });
+    const until = ctx.now() + 30_000;
+    ctx.sql.run("UPDATE trigger_runs SET debounce_until = ? WHERE id = ?", until, runId);
+    ctx.sql.run("UPDATE wakeups SET available_at = ? WHERE run_id = ?", until, runId);
+
+    expect(await dispatcher.tryDispatch(ctx, runId)).toBe("debouncing");
+    expect(ctx.sql.one("SELECT id FROM executions WHERE run_id = ?", runId)).toBeUndefined();
+    expect(ctx.sql.all("SELECT request_id FROM pending_rpcs")).toEqual([]);
+    expect(ctx.fakes.sockets.framesFor(session.daemonId)).toEqual([]);
+
+    // At debounce_until the same run dispatches normally.
+    ctx.clock.set(until);
+    expect(await dispatcher.tryDispatch(ctx, runId)).toBe("dispatched");
+    expect(ctx.sql.one("SELECT id FROM executions WHERE run_id = ?", runId)).toBeDefined();
+  });
+
+  it("dispatchWaitingRuns continues past a debouncing run to dispatch the next waiting run", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const project = seedProject(ctx);
+    const session = await openSession(ctx);
+    await sendServerInfo(ctx, session.daemonId, session.generation);
+    const debouncing = seedRun(ctx, project, {
+      runId: "run-debouncing",
+      steps: [{ stepId: "fix", executionId: "exec-debouncing" }],
+      waitingForDaemonId: session.daemonId,
+    });
+    const until = ctx.now() + 60_000;
+    ctx.sql.run("UPDATE trigger_runs SET debounce_until = ? WHERE id = ?", until, debouncing);
+    ctx.sql.run("UPDATE wakeups SET available_at = ? WHERE run_id = ?", until, debouncing);
+    const next = seedRun(ctx, project, {
+      runId: "run-next",
+      steps: [{ stepId: "fix", executionId: "exec-next" }],
+      waitingForDaemonId: session.daemonId,
+      createdOffsetMs: 1,
+    });
+
+    await dispatcher.onConnected(ctx, session.daemonId, session.generation);
+    const executions = ctx.sql.all<{ run_id: string }>("SELECT run_id FROM executions");
+    expect(executions).toEqual([{ run_id: next }]);
+    expect(ctx.sql.one("SELECT id FROM executions WHERE run_id = ?", debouncing)).toBeUndefined();
+  });
+
+  it("a dispatch in progress that loses to a supersede creates no execution", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const project = seedProject(ctx);
+    const session = await openSession(ctx);
+    await sendServerInfo(ctx, session.daemonId, session.generation);
+    const runId = seedRun(ctx, project, { runId: "run-race" });
+
+    const pending = dispatcher.tryDispatch(ctx, runId);
+    // The dispatch is now awaiting WebCrypto before its claim transaction.
+    // Simulate a newer push superseding it (run cancelled, step left pending
+    // to prove the run-status re-check itself rejects the claim).
+    ctx.sql.run(
+      "UPDATE trigger_runs SET status = 'cancelled', error = 'superseded_by_newer_push' WHERE id = ?",
+      runId,
+    );
+    const outcome = await pending;
+    expect(outcome).toBe("failed");
+    expect(ctx.sql.one("SELECT id FROM executions WHERE run_id = ?", runId)).toBeUndefined();
+    expect(ctx.fakes.sockets.framesFor(session.daemonId)).toEqual([]);
+  });
+});

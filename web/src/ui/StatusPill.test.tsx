@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DropReasonPill, RoutingSourcePill, StatusPill } from "./StatusPill";
 import {
   dropReasonLabelFor,
+  errorCodeLabelFor,
   dropReasonMeta,
   routingSourceLabelFor,
   routingSourceMeta,
@@ -89,12 +90,15 @@ describe("RoutingSourcePill / drop-reason mapping (P1)", () => {
     expect(dropReasonLabelFor("installation_event")).toBe("安装事件");
     expect(dropReasonLabelFor("invocation_rejected")).toBe("参数被拒");
     expect(dropReasonLabelFor("invalid_event")).toBe("无法解析");
+    expect(dropReasonLabelFor("stale_push")).toBe("过期推送");
     expect(dropReasonLabelFor("error")).toBe("处理出错");
     expect(dropReasonMeta("error").tone).toBe("danger");
     expect(dropReasonMeta("some_future_reason")).toEqual({
       label: "some_future_reason",
       tone: "neutral",
     });
+
+    expect(errorCodeLabelFor("superseded_by_newer_push")).toBe("已被更新的推送取代");
 
     render(() => <DropReasonPill value="no_match" />);
     const pill = screen.getByText("未匹配触发器");

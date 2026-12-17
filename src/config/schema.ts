@@ -365,6 +365,8 @@ export const AuthoredTriggerSchema = z
     routing: RoutingSchema.optional(),
     /** True → one run per (repo, PR, head SHA, trigger) for PR events (design §4.3). */
     review_dedup: z.boolean().optional(),
+    /** Optional push debounce duration (issue #32), pull_request_synchronized only. */
+    debounce: z.string().min(1).optional(),
     steps: z.array(StepSchema).min(1),
   })
   .strict();

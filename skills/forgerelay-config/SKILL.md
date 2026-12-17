@@ -97,6 +97,8 @@ keep trigger-specific rules (e.g. "WRITE RULES for this trigger") as `text` bloc
   (only allowed for pull_request_* triggers), `continuation key: review-pr-${{ event.number }}`,
   `github.permissions: {contents: read, pull_requests: write}`, prompt `ack.md` + `pr-security.md` +
   WRITE RULES text + task text + `pr-review-delivery.md` + `pr-untrusted-context.md`.
+- PR push review on `github.pull_request_synchronized` with `debounce: 30s` (10s–15m): a burst of pushes
+  starts one run for the last commit after they settle (capped at 15m from the first push).
 - Auto review on `github.pull_request_created` with `review_dedup: true`. Manual review via
   `github.pull_request_comment_created` + `filters.contains: "@paseo-forge"`.
 - The hub shows status itself: 👀 when accepted, replaced by 👍 / 👎 when the run ends.

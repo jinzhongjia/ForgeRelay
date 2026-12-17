@@ -70,6 +70,11 @@ import type { Sql } from "./sql";
 // cancel_attempts (sends/retries so far) and cancel_requested_at (epoch ms
 // the panel stopped the run). Persisted so DO eviction/reconnect cannot lose
 // a manual stop's interrupt (issue #25, src/executions/agent-cancel.ts).
+// Schema v17 (additive, nullable): PR push debounce/ordering state on
+// trigger_runs (issue #32) — debounce_until (epoch ms dispatch gate),
+// debounce_started_at (first push of the burst), push_updated_at
+// (pull_request.updated_at epoch ms), push_before_sha, push_head_sha (all
+// validated 40/64-hex payload SHAs; invalid payload values are stored NULL).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -282,7 +287,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -778,6 +783,30 @@ function migrateV16(sql: Sql): void {
   );
 }
 
+/**
+ * v17 migration (additive only, idempotent): PR push debounce timer and
+ * ordering snapshots on trigger_runs (issue #32). Existing rows keep NULL
+ * (not a debounce run / missing push ordering data).
+ */
+function migrateV17(sql: Sql): void {
+  const columns = columnNames(sql, "trigger_runs");
+  if (!columns.has("debounce_until")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN debounce_until INTEGER");
+  }
+  if (!columns.has("debounce_started_at")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN debounce_started_at INTEGER");
+  }
+  if (!columns.has("push_updated_at")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN push_updated_at INTEGER");
+  }
+  if (!columns.has("push_before_sha")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN push_before_sha TEXT");
+  }
+  if (!columns.has("push_head_sha")) {
+    sql.run("ALTER TABLE trigger_runs ADD COLUMN push_head_sha TEXT");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -795,6 +824,7 @@ export function migrate(sql: Sql): void {
   migrateV14(sql);
   migrateV15(sql);
   migrateV16(sql);
+  migrateV17(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

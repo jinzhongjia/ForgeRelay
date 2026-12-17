@@ -81,6 +81,7 @@ interface RunRow {
   prompt: string;
   context: string;
   deadline_at: number;
+  debounce_until: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -114,7 +115,7 @@ function parseJsonRecord(text: string): Record<string, unknown> {
 function loadRun(ctx: HubContext, runId: string): RunRow | undefined {
   return ctx.sql.one<RunRow>(
     "SELECT id, project_id, config_version, trigger_name, status, repo_full_name, installation_id, " +
-      "item_number, inputs, prompt, context, deadline_at, created_at, updated_at FROM trigger_runs WHERE id = ?",
+      "item_number, inputs, prompt, context, deadline_at, debounce_until, created_at, updated_at FROM trigger_runs WHERE id = ?",
     runId,
   );
 }
@@ -380,6 +381,18 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     return "failed";
   }
 
+  // Issue #32 central debounce gate: one check here covers every caller
+  // (scheduler, reconnect/finished-run dispatchWaitingRuns, direct
+  // tryDispatch). A run with no execution yet whose debounce_until is still
+  // in the future must wait with zero side effects.
+  if (run.debounce_until !== null && run.debounce_until > ctx.now()) {
+    const anyExecution = ctx.sql.one<{ id: string }>(
+      "SELECT id FROM executions WHERE run_id = ? LIMIT 1",
+      runId,
+    );
+    if (anyExecution === undefined) return "debouncing";
+  }
+
   const active = ctx.sql.one<{ id: string }>(
     "SELECT id FROM executions WHERE run_id = ? AND status IN ('pending', 'spawning', 'running') ORDER BY created_at ASC LIMIT 1",
     runId,
@@ -630,6 +643,20 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
   // the execution row, all in one synchronous transaction.
   const claim = ctx.sql.transaction(
     (): "proceed" | "queued" | "offline" | "failed" | "continuation_mismatch" => {
+      // Issue #32: re-check the run status inside the claim transaction. A
+      // supersede that happened while async dispatch work was in progress
+      // must never create an execution row.
+      const runNow = ctx.sql.one<{ status: string }>(
+        "SELECT status FROM trigger_runs WHERE id = ?",
+        run.id,
+      );
+      if (
+        runNow === undefined ||
+        (runNow.status !== "accepted" && runNow.status !== "queued" && runNow.status !== "running")
+      ) {
+        return "failed";
+      }
+
       const freshRow = getDaemonRow(ctx, daemon.id);
       if (freshRow === undefined) return "offline";
       const fresh = rowToDaemon(freshRow);
@@ -1051,6 +1078,8 @@ export async function dispatchWaitingRuns(
   );
   for (const row of waiting) {
     const outcome = await tryDispatchRun(ctx, row.run_id);
+    // "debouncing" (issue #32) is not a device block: continue to the next
+    // waiting run so a debounce wait never stalls the device queue.
     if (outcome === "queued" || outcome === "offline") break;
   }
 
@@ -1172,7 +1201,7 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
       });
       outcome = "queued";
     }
-    if (outcome !== "dispatched") {
+    if (outcome !== "dispatched" && outcome !== "debouncing") {
       ctx.sql.run(
         "UPDATE wakeups SET available_at = ? WHERE run_id = ?",
         ctx.now() + 60_000,
@@ -1217,9 +1246,15 @@ function nextTimerAtImpl(ctx: HubContext): number | null {
   const runDeadline = nextRunDeadlineAt(ctx);
   if (runDeadline !== null) candidates.push(runDeadline);
   const wakeup = ctx.sql.one<{ earliest: number | null }>(
-    "SELECT MIN(available_at) AS earliest FROM wakeups",
+    "SELECT MIN(CASE WHEN tr.debounce_until IS NOT NULL " +
+      "AND tr.status IN ('accepted', 'queued') " +
+      "AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.run_id = tr.id) " +
+      "AND tr.debounce_until > w.available_at THEN tr.debounce_until ELSE w.available_at END) AS earliest " +
+      "FROM wakeups w LEFT JOIN trigger_runs tr ON tr.id = w.run_id",
   );
-  if (wakeup?.earliest !== null && wakeup?.earliest !== undefined) candidates.push(wakeup.earliest);
+  if (wakeup?.earliest !== null && wakeup?.earliest !== undefined) {
+    candidates.push(wakeup.earliest);
+  }
   const lease = nextLeaseTimerAt(ctx);
   if (lease !== null) candidates.push(lease);
   const archive = nextArchiveTimerAt(ctx);

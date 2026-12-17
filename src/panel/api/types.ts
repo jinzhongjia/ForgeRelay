@@ -307,6 +307,8 @@ export interface RunSummary {
   daemonSlug: string | null;
   environment: string | null;
   routingSource: string | null;
+  /** Epoch ms expected dispatch time while a debounce run is waiting; null otherwise. */
+  debounceUntil: number | null;
 }
 
 export interface OverviewResponse {
@@ -901,6 +903,8 @@ export interface RunDetail {
   context: string;
   error: string | null;
   queuedNoticeSent: boolean;
+  /** Epoch ms expected dispatch time while a debounce run is waiting; null otherwise. */
+  debounceUntil: number | null;
   startupDeadlineAt: number | null;
   deadlineAt: number;
   /**

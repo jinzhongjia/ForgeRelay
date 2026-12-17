@@ -3,7 +3,7 @@ import type { HubContext } from "../hub/context";
 // Dispatcher interface (implementation plan §2). T5 implements it
 // (src/daemons/dispatcher.ts); tests use the fake in test/helpers.ts.
 
-export type DispatchOutcome = "dispatched" | "queued" | "offline" | "failed";
+export type DispatchOutcome = "dispatched" | "queued" | "debouncing" | "offline" | "failed";
 
 export interface Dispatcher {
   tryDispatch(ctx: HubContext, runId: string): Promise<DispatchOutcome>;

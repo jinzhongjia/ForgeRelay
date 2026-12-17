@@ -211,6 +211,7 @@ triggers:
   - fix 类触发器**不得**放行 bot，并用 `exclude_contains` 排除 Hub 自己回帖里的标记（回帖统一带一个隐藏标记如 `<!-- forge:reply -->`），防止 bot 回帖再次触发。
   - 编译期警告：同一项目里，若某个触发器放行 bot 且其 step 有 `issues: write` 或 `pull_requests: write`，提示可能形成循环。
 - **review 去重**：review 类触发器按 `(repo, pr_number, head_sha, trigger_name)` 去重（上游没有，本方案新增），同一个 SHA 只自动 review 一次。评论里手动要求再 review 不受此键约束。
+- **PR 推送防抖（`debounce`）**：`on: github.pull_request_synchronized` 触发器可设 `debounce: 30s`（10s–15m）。同一项目 + 触发器 + 仓库 + PR 的连续推送只启动一次，等最后一次推送稳定后再派发；从首个推送起最多等待 15 分钟。更新的推送取代尚未派发的旧 run（`cancelled` / `superseded_by_newer_push`，清空其 `review_key`；不评论、不点 👎，共享的 PR 👀 转交给新 run）；同 head SHA 的重复推送不重置计时器；晚到的旧推送记为 `stale_push` 丢弃；已派发/已有执行的 run 不受影响。`wakeups.available_at`、`startup_deadline_at`、`deadline_at` 都按 `debounce_until` 计算，派发门禁集中在 `tryDispatchRun`（等待中返回 `debouncing`，不阻塞设备队列）；状态全部在 SQL，设备重连或 DO 重启不提前也不丢失。
 - **PR CI 失败自动分析**：新增语义事件 `github.pull_request_ci_failed`，来源是 `workflow_run` webhook。只处理 `action=completed`、`workflow_run.event=pull_request` 且结论为 `failure`/`timed_out` 的运行；`success`、`cancelled`、`skipped`、`action_required` 和非 PR 触发都在匹配前静态丢弃。可按 workflow 显示名称精确过滤。
   - fork PR 的 `workflow_run.pull_requests` 常为空，因此为空时用 head 仓库 owner + 分支反查未关闭 PR；嵌入引用非空时取其中的 PR 编号并重新读取当前 PR。两种路径都要求恰好一个候选、head 仓库一致、当前 PR head SHA 与 workflow run 的 SHA 一致。找不到、候选不唯一或 head 已移动分别记录 `ci_pr_not_found`、`ci_pr_ambiguous`、`ci_pr_head_moved`；GitHub API 异常走普通重试而不是永久丢弃。
   - `from_users`/`author_associations` 按 **PR 作者**判断，不按 `workflow_run` sender（可能只是点重跑的人）判断；未配置白名单仍是默认拒绝。
@@ -239,7 +240,7 @@ triggers:
 |---|---|---|
 | `receipts` | `UNIQUE(delivery_id)`、`UNIQUE(signature_hash)` | 回执；`status`：received / processed / dropped(reason) |
 | `pending_work` | 主键 `receipt_id` | 待 Alarm 处理的回执，处理完删除 |
-| `trigger_runs` | `UNIQUE(receipt_id, project_id, trigger_name)`；review 类另加 `UNIQUE(repo, pr_number, head_sha, trigger_name)` 部分索引 | 运行 |
+| `trigger_runs` | `UNIQUE(receipt_id, project_id, trigger_name)`；review 类另加 `UNIQUE(repo, pr_number, head_sha, trigger_name)` 部分索引；v17 增加 PR 推送防抖/排序状态（`debounce_until`、`debounce_started_at`、`push_updated_at`、`push_before_sha`、`push_head_sha`，均可空） | 运行 |
 | `routing_decisions` | 主键 `run_id` | 来源（explicit / label / single / ai / default）、environment、AI 的 confidence 与 reason、模型名 |
 | `step_runs` | `UNIQUE(run_id, ordinal)`、`UNIQUE(execution_id)` | 步骤 |
 | `wakeups` | 主键 `run_id`；`waiting_for_daemon_id` 索引 | 待派发与离线等待 |

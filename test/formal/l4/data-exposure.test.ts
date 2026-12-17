@@ -184,6 +184,11 @@ const EXPECTED: Record<string, TableSpec> = {
       "comment_kind",
       "reaction_id",
       "reaction_content",
+      "debounce_until",
+      "debounce_started_at",
+      "push_updated_at",
+      "push_before_sha",
+      "push_head_sha",
     ],
     api: [
       "id",
@@ -975,6 +980,11 @@ async function seedCanaries(ctx: TestContext): Promise<{
     comment_kind: C("trigger_runs", "comment_kind"),
     reaction_id: N("trigger_runs", "reaction_id"),
     reaction_content: C("trigger_runs", "reaction_content"),
+    debounce_until: N("trigger_runs", "debounce_until"),
+    debounce_started_at: N("trigger_runs", "debounce_started_at"),
+    push_updated_at: N("trigger_runs", "push_updated_at"),
+    push_before_sha: C("trigger_runs", "push_before_sha"),
+    push_head_sha: C("trigger_runs", "push_head_sha"),
   });
   ins(ctx, "routing_decisions", {
     run_id: C("trigger_runs", "id"),

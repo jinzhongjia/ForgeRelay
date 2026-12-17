@@ -28,6 +28,7 @@ import {
 import {
   HUB_REPLY_MARKER,
   acknowledge,
+  clearRunReaction,
   rejectionNotice,
   routingNotice,
   supersededNotice,
@@ -54,6 +55,113 @@ import { processWebhookReceipt } from "../webhooks/process";
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30 * 60_000;
 const MAX_ATTEMPTS = 8;
+const DEBOUNCE_MAX_WAIT_MS = 15 * 60_000;
+const HEX_SHA = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/u;
+
+/** Push ordering snapshot used by comparePush (issue #32). */
+export interface PushOrder {
+  updatedAt: number | null;
+  before: string | null;
+  head: string | null;
+}
+
+/** Tolerant input shape for comparePush (accepts canonical + column/snake aliases). */
+export type PushOrderInput = {
+  updatedAt?: number | null;
+  updated_at?: number | null;
+  push_updated_at?: number | null;
+  before?: string | null;
+  beforeSha?: string | null;
+  before_sha?: string | null;
+  push_before_sha?: string | null;
+  head?: string | null;
+  headSha?: string | null;
+  head_sha?: string | null;
+  push_head_sha?: string | null;
+};
+
+function pickNumber(...values: Array<number | null | undefined>): number | null {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+    if (value === null) return null;
+  }
+  return null;
+}
+
+function pickSha(...values: Array<string | null | undefined>): string | null {
+  for (const value of values) {
+    if (typeof value === "string") return value.toLowerCase();
+    if (value === null) return null;
+  }
+  return null;
+}
+
+function normalizePush(input: PushOrderInput): PushOrder {
+  return {
+    updatedAt: pickNumber(input.updatedAt, input.updated_at, input.push_updated_at),
+    before: pickSha(input.before, input.beforeSha, input.before_sha, input.push_before_sha),
+    head: pickSha(input.head, input.headSha, input.head_sha, input.push_head_sha),
+  };
+}
+
+/**
+ * Order two PR pushes (issue #32). Pure function:
+ *  - same head SHA as the latest sibling → duplicate;
+ *  - differing push_updated_at (both present) decides newer/stale;
+ *  - equal/missing updated_at: stale only when old.before === new.head and
+ *    new.before !== old.head (new looks like the older force-push chain),
+ *    otherwise newer by arrival order.
+ */
+export function comparePush(
+  newPushInput: PushOrderInput,
+  oldPushInput: PushOrderInput,
+): "newer" | "stale" | "duplicate" {
+  const newPush = normalizePush(newPushInput);
+  const oldPush = normalizePush(oldPushInput);
+  if (newPush.head !== null && oldPush.head !== null && newPush.head === oldPush.head) {
+    return "duplicate";
+  }
+  if (
+    newPush.updatedAt !== null &&
+    oldPush.updatedAt !== null &&
+    newPush.updatedAt !== oldPush.updatedAt
+  ) {
+    return newPush.updatedAt > oldPush.updatedAt ? "newer" : "stale";
+  }
+  if (
+    oldPush.before !== null &&
+    newPush.head !== null &&
+    oldPush.before === newPush.head &&
+    newPush.before !== oldPush.head
+  ) {
+    return "stale";
+  }
+  return "newer";
+}
+
+function readValidSha(value: unknown): string | null {
+  if (typeof value !== "string" || !HEX_SHA.test(value)) return null;
+  return value.toLowerCase();
+}
+
+/** Validate untrusted push ordering payload fields; invalid values become null. */
+export function readPushOrder(payload: unknown): PushOrder {
+  const top = isRecord(payload) ? payload : undefined;
+  const pr = nestedRecord(payload, "pull_request");
+  const rawUpdated = pr?.["updated_at"];
+  let updatedAt: number | null = null;
+  if (typeof rawUpdated === "string") {
+    const parsed = Date.parse(rawUpdated);
+    if (Number.isFinite(parsed)) updatedAt = Math.trunc(parsed);
+  } else if (typeof rawUpdated === "number" && Number.isFinite(rawUpdated)) {
+    updatedAt = Math.trunc(rawUpdated);
+  }
+  return {
+    updatedAt,
+    before: readValidSha(top?.["before"]),
+    head: readValidSha(top?.["after"]),
+  };
+}
 
 interface ReceiptRow {
   id: string;
@@ -66,6 +174,78 @@ interface ReceiptRow {
 
 interface RunRow {
   id: string;
+  status: string;
+  debounce_until: number | null;
+}
+
+interface SiblingRow {
+  id: string;
+  status: string;
+  review_key: string | null;
+  debounce_started_at: number | null;
+  debounce_until: number | null;
+  push_updated_at: number | null;
+  push_before_sha: string | null;
+  push_head_sha: string | null;
+  reaction_id: number | null;
+  reaction_content: string | null;
+}
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "rejected",
+  "cancelled",
+]);
+
+function siblingPush(row: SiblingRow): PushOrder {
+  return {
+    updatedAt: row.push_updated_at,
+    before: row.push_before_sha,
+    head: row.push_head_sha,
+  };
+}
+
+function loadDebounceSiblings(
+  ctx: HubContext,
+  projectId: string,
+  triggerName: string,
+  repo: string,
+  itemNumber: number | null,
+): SiblingRow[] {
+  return ctx.sql.all<SiblingRow>(
+    "SELECT id, status, review_key, debounce_started_at, debounce_until, push_updated_at, " +
+      "push_before_sha, push_head_sha, reaction_id, reaction_content FROM trigger_runs " +
+      "WHERE project_id = ? AND trigger_name = ? AND repo_full_name = ? AND item_number IS ? " +
+      "AND debounce_started_at IS NOT NULL ORDER BY created_at ASC, rowid ASC",
+    projectId,
+    triggerName,
+    repo,
+    itemNumber,
+  );
+}
+
+function latestSiblingByPushOrder(siblings: readonly SiblingRow[]): SiblingRow | undefined {
+  let latest: SiblingRow | undefined;
+  for (const sibling of siblings) {
+    if (latest === undefined) {
+      latest = sibling;
+      continue;
+    }
+    const cmp = comparePush(siblingPush(sibling), siblingPush(latest));
+    if (cmp === "newer" || cmp === "duplicate") latest = sibling;
+  }
+  return latest;
+}
+
+function isUndispatchedSibling(ctx: HubContext, row: SiblingRow): boolean {
+  if (row.status !== "accepted" && row.status !== "queued") return false;
+  const execution = ctx.sql.one<{ id: string }>(
+    "SELECT id FROM executions WHERE run_id = ? LIMIT 1",
+    row.id,
+  );
+  return execution === undefined;
 }
 
 function markReceipt(
@@ -110,7 +290,10 @@ function headShaFor(payload: unknown, classified: GitHubClassifiedEvent): string
   if (classified.pullRequest?.headSha) return classified.pullRequest.headSha;
   const head = nestedRecord(nestedRecord(payload, "pull_request"), "head");
   const sha = head?.["sha"];
-  return typeof sha === "string" && sha.length > 0 ? sha : null;
+  if (typeof sha === "string" && sha.length > 0) return sha;
+  // synchronized payloads also carry the pushed head at top-level `after`;
+  // use it only as a validated fallback when pull_request.head.sha is absent.
+  return readValidSha(isRecord(payload) ? payload["after"] : undefined);
 }
 
 function prNumberFor(payload: unknown, classified: GitHubClassifiedEvent): number | null {
@@ -412,6 +595,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
     let anyAccepted = false;
     let anyDedupSkipped = false;
     let anyRejected = false;
+    let anyStale = false;
 
     for (const match of matches) {
       const trigger = config.triggers.find((candidate) => candidate.name === match.trigger.name);
@@ -462,7 +646,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       // Already accepted for this receipt? Reuse the stored decision and
       // skip every side effect (AI once, reactions/notices at most once).
       const existingRun = ctx.sql.one<RunRow>(
-        "SELECT id FROM trigger_runs WHERE receipt_id = ? AND project_id = ? AND trigger_name = ?",
+        "SELECT id, status, debounce_until FROM trigger_runs WHERE receipt_id = ? AND project_id = ? AND trigger_name = ?",
         receiptId,
         project.id,
         trigger.name,
@@ -470,6 +654,12 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       if (existingRun !== undefined) {
         const existingDecision = existingDecisionForRun(ctx, existingRun.id);
         if (existingDecision !== undefined) {
+          anyAccepted = true;
+          continue;
+        }
+        // A superseded/cancelled run must never be revived by replay/repair
+        // (issue #32 rule 6): no routing repair, no wakeup re-creation.
+        if (TERMINAL_RUN_STATUSES.has(existingRun.status)) {
           anyAccepted = true;
           continue;
         }
@@ -490,6 +680,14 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
         const repairNow = ctx.now();
         const repairDaemonId = daemonIdForSlug(ctx, repaired.daemonSlug);
         ctx.sql.transaction(() => {
+          // Re-check inside the transaction: a supersede may have run while
+          // the repair route was awaited. Never revive a cancelled run or
+          // re-create its wakeup; and never restart a debounce timer.
+          const current = ctx.sql.one<RunRow>(
+            "SELECT id, status, debounce_until FROM trigger_runs WHERE id = ?",
+            existingRun.id,
+          );
+          if (current === undefined || TERMINAL_RUN_STATUSES.has(current.status)) return;
           ctx.sql.run(
             "INSERT INTO routing_decisions (run_id, source, environment, daemon_slug, confidence, reason, model, created_at) " +
               "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO NOTHING",
@@ -506,7 +704,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
             "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES (?, ?, ?) " +
               "ON CONFLICT(run_id) DO NOTHING",
             existingRun.id,
-            repairNow,
+            current.debounce_until ?? repairNow,
             repairDaemonId,
           );
         });
@@ -515,9 +713,11 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       }
 
       const reviewKey = reviewKeyFor(trigger, event, classified);
-      if (reviewKey !== null) {
+      const debounceMs = trigger.debounceMs ?? null;
+      const isDebounce = debounceMs !== null && debounceMs > 0;
+      if (!isDebounce && reviewKey !== null) {
         const deduped = ctx.sql.one<RunRow>(
-          "SELECT id FROM trigger_runs WHERE review_key = ? LIMIT 1",
+          "SELECT id, status, debounce_until FROM trigger_runs WHERE review_key = ? LIMIT 1",
           reviewKey,
         );
         if (deduped !== undefined) {
@@ -550,12 +750,281 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
           await executionIdFor(runId, active.version, trigger.name, stepRunIds[index]!),
         );
       }
-      const startupDeadlineAt =
-        now + (trigger.steps[0]?.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS);
-      const deadlineAt = now + trigger.maxRuntimeMs;
       const waitingForDaemonId = daemonIdForSlug(ctx, decision.daemonSlug);
       const contextJson = JSON.stringify(buildContext(event, classified));
       const prompt = classified.text;
+
+      if (isDebounce) {
+        const push = readPushOrder(event.payload);
+        const itemNumber = classified.item?.number ?? null;
+        type DebounceOutcome =
+          | { kind: "duplicate" }
+          | { kind: "stale" }
+          | { kind: "dedup"; clearReactionRunId: string | null }
+          | { kind: "conflict" }
+          | { kind: "inserted"; rerouteSuperseded: number };
+        const outcomeRef: { value: DebounceOutcome | null } = { value: null };
+        ctx.sql.transaction(() => {
+          // A concurrent pass of the SAME receipt already accepted this run:
+          // never supersede it with itself (the raced-run path below).
+          const sameReceipt = ctx.sql.one<{ id: string }>(
+            "SELECT id FROM trigger_runs WHERE receipt_id = ? AND project_id = ? AND trigger_name = ?",
+            receiptId,
+            project.id,
+            trigger.name,
+          );
+          if (sameReceipt !== undefined) {
+            outcomeRef.value = { kind: "conflict" };
+            return;
+          }
+          // Re-read siblings inside the accept transaction: the routeRun
+          // await above gave another receipt time to accept meanwhile.
+          const siblings = loadDebounceSiblings(
+            ctx,
+            project.id,
+            trigger.name,
+            event.repo,
+            itemNumber,
+          );
+          const latest = latestSiblingByPushOrder(siblings);
+          if (latest !== undefined) {
+            const cmp = comparePush(push, siblingPush(latest));
+            // Duplicate rule applies only while the latest sibling is
+            // undispatched or live; terminal siblings fall through to
+            // review_dedup / run again.
+            if (cmp === "duplicate" && !TERMINAL_RUN_STATUSES.has(latest.status)) {
+              outcomeRef.value = { kind: "duplicate" };
+              return;
+            }
+            if (cmp === "stale") {
+              outcomeRef.value = { kind: "stale" };
+              return;
+            }
+          }
+
+          const undispatched = siblings.filter((sibling) => isUndispatchedSibling(ctx, sibling));
+          let earliestStart: number | null = null;
+          for (const old of undispatched) {
+            if (old.debounce_started_at !== null) {
+              earliestStart =
+                earliestStart === null
+                  ? old.debounce_started_at
+                  : Math.min(earliestStart, old.debounce_started_at);
+            }
+            ctx.sql.run(
+              "UPDATE trigger_runs SET status = 'cancelled', error = 'superseded_by_newer_push', " +
+                "review_key = NULL, updated_at = ? WHERE id = ? AND status IN ('accepted', 'queued')",
+              now,
+              old.id,
+            );
+            ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", old.id);
+            ctx.sql.run(
+              "UPDATE step_runs SET status = 'cancelled', updated_at = ? WHERE run_id = ? " +
+                "AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+              now,
+              old.id,
+            );
+          }
+
+          // Review dedup for debounce runs runs after superseding cleared
+          // the review_key of undispatched siblings, so an undispatched
+          // sibling being superseded never counts as a hit.
+          if (reviewKey !== null) {
+            const deduped = ctx.sql.one<RunRow>(
+              "SELECT id, status, debounce_until FROM trigger_runs WHERE review_key = ? LIMIT 1",
+              reviewKey,
+            );
+            if (deduped !== undefined) {
+              const keeper =
+                [...undispatched]
+                  .reverse()
+                  .find((old) => old.reaction_content === "eyes" && old.reaction_id !== null) ??
+                null;
+              for (const old of undispatched) {
+                if (
+                  old.id !== keeper?.id &&
+                  (old.reaction_content !== null || old.reaction_id !== null)
+                ) {
+                  ctx.sql.run(
+                    "UPDATE trigger_runs SET reaction_id = NULL, reaction_content = NULL WHERE id = ?",
+                    old.id,
+                  );
+                }
+              }
+              outcomeRef.value = { kind: "dedup", clearReactionRunId: keeper?.id ?? null };
+              return;
+            }
+          }
+
+          // New run inherits the shared PR 👀 (if any) from a superseded
+          // sibling; clearing the old row's metadata transfers ownership.
+          const reactionSource =
+            [...undispatched]
+              .reverse()
+              .find((old) => old.reaction_content === "eyes" && old.reaction_id !== null) ?? null;
+          const debounceStartedAt = earliestStart ?? now;
+          const debounceUntil = Math.max(
+            now,
+            Math.min(now + debounceMs, debounceStartedAt + DEBOUNCE_MAX_WAIT_MS),
+          );
+          const startupDeadlineAt =
+            debounceUntil + (trigger.steps[0]?.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS);
+          const deadlineAt = debounceUntil + trigger.maxRuntimeMs;
+          const runInsert = ctx.sql.run(
+            "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
+              "review_key, repo_full_name, installation_id, item_number, comment_id, comment_kind, inputs, prompt, context, " +
+              "error, queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at, " +
+              "reaction_id, reaction_content, debounce_until, debounce_started_at, push_updated_at, push_before_sha, push_head_sha) " +
+              "VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+              "ON CONFLICT DO NOTHING",
+            runId,
+            receiptId,
+            project.id,
+            active.version,
+            trigger.name,
+            reviewKey,
+            event.repo,
+            event.installationId,
+            itemNumber,
+            classified.commentId,
+            classified.commentKind,
+            JSON.stringify(invocation.inputs),
+            prompt,
+            contextJson,
+            startupDeadlineAt,
+            deadlineAt,
+            now,
+            now,
+            reactionSource?.reaction_id ?? null,
+            reactionSource !== null ? "eyes" : null,
+            debounceUntil,
+            debounceStartedAt,
+            push.updatedAt,
+            push.before,
+            push.head,
+          );
+          if (runInsert.changes === 0) {
+            outcomeRef.value = { kind: "conflict" };
+            return;
+          }
+          for (const old of undispatched) {
+            if (old.reaction_content !== null || old.reaction_id !== null) {
+              ctx.sql.run(
+                "UPDATE trigger_runs SET reaction_id = NULL, reaction_content = NULL WHERE id = ?",
+                old.id,
+              );
+            }
+          }
+          ctx.sql.run(
+            "INSERT INTO routing_decisions (run_id, source, environment, daemon_slug, confidence, reason, model, created_at) " +
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO NOTHING",
+            runId,
+            decision.source,
+            decision.environment,
+            decision.daemonSlug,
+            decision.confidence ?? null,
+            decision.reason ?? null,
+            decision.model ?? null,
+            now,
+          );
+          trigger.steps.forEach((_step, ordinal) => {
+            ctx.sql.run(
+              "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+                "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT DO NOTHING",
+              stepRunIds[ordinal]!,
+              runId,
+              ordinal,
+              trigger.steps[ordinal]!.id,
+              executionIds[ordinal]!,
+              now,
+              now,
+            );
+          });
+          ctx.sql.run(
+            "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES (?, ?, ?) " +
+              "ON CONFLICT(run_id) DO NOTHING",
+            runId,
+            debounceUntil,
+            waitingForDaemonId,
+          );
+          let rerouteSuperseded = 0;
+          if (decision.source === "explicit") {
+            const prior = ctx.sql.all<{ id: string }>(
+              "SELECT r.id FROM trigger_runs r LEFT JOIN routing_decisions d ON d.run_id = r.id " +
+                "WHERE r.repo_full_name = ? AND r.item_number IS ? " +
+                "AND r.trigger_name = ? AND r.status IN ('accepted', 'queued') AND r.id != ? " +
+                "AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.run_id = r.id) " +
+                "AND (d.environment IS NULL OR d.environment != ? OR d.daemon_slug != ?)",
+              event.repo,
+              itemNumber,
+              trigger.name,
+              runId,
+              decision.environment,
+              decision.daemonSlug,
+            );
+            for (const old of prior) {
+              ctx.sql.run(
+                "UPDATE trigger_runs SET status = 'rejected', error = 'superseded by reroute', updated_at = ? WHERE id = ?",
+                now,
+                old.id,
+              );
+              ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", old.id);
+              enqueueTerminalNotifications(ctx, old.id, { reaction: "-1" });
+              rerouteSuperseded += 1;
+            }
+          }
+          outcomeRef.value = { kind: "inserted", rerouteSuperseded };
+        });
+
+        const outcome: DebounceOutcome = outcomeRef.value ?? { kind: "conflict" };
+        if (outcome.kind === "duplicate") {
+          anyDedupSkipped = true;
+          continue;
+        }
+        if (outcome.kind === "stale") {
+          anyStale = true;
+          continue;
+        }
+        if (outcome.kind === "dedup") {
+          anyDedupSkipped = true;
+          if (outcome.clearReactionRunId !== null) {
+            await clearRunReaction(ctx, outcome.clearReactionRunId);
+          }
+          continue;
+        }
+        if (outcome.kind === "conflict") {
+          const racedRun = ctx.sql.one<RunRow>(
+            "SELECT id, status, debounce_until FROM trigger_runs WHERE receipt_id = ? AND project_id = ? AND trigger_name = ?",
+            receiptId,
+            project.id,
+            trigger.name,
+          );
+          if (racedRun !== undefined) {
+            anyAccepted = true;
+          } else {
+            anyDedupSkipped = true;
+          }
+          continue;
+        }
+        anyAccepted = true;
+        await acknowledge(ctx, target, runId);
+        if (decision.source === "ai" || isFallbackDefault(decision)) {
+          await routingNotice(ctx, {
+            ...target,
+            decision,
+            inputName: trigger.routing?.input ?? "device",
+          });
+        }
+        if (outcome.rerouteSuperseded > 0) {
+          await supersededNotice(ctx, target);
+          await processDueNotifications(ctx);
+        }
+        continue;
+      }
+
+      const startupDeadlineAt =
+        now + (trigger.steps[0]?.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS);
+      const deadlineAt = now + trigger.maxRuntimeMs;
 
       let supersededCount = 0;
       const inserted = ctx.sql.transaction((): boolean => {
@@ -662,7 +1131,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
         // won; a conflict with no such run is the review_dedup key — skip
         // silently either way (design §4.3/§9 I4).
         const racedRun = ctx.sql.one<RunRow>(
-          "SELECT id FROM trigger_runs WHERE receipt_id = ? AND project_id = ? AND trigger_name = ?",
+          "SELECT id, status, debounce_until FROM trigger_runs WHERE receipt_id = ? AND project_id = ? AND trigger_name = ?",
           receiptId,
           project.id,
           trigger.name,
@@ -696,6 +1165,8 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       markReceipt(ctx, receiptId, "processed", null);
     } else if (anyRejected) {
       markReceipt(ctx, receiptId, "dropped", "invocation_rejected");
+    } else if (anyStale) {
+      markReceipt(ctx, receiptId, "dropped", "stale_push");
     } else {
       markReceipt(ctx, receiptId, "dropped", "no_match");
     }

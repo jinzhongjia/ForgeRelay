@@ -3,7 +3,11 @@ import type { ReactionTarget } from "../github/types";
 import type { RoutingDecision } from "./routing";
 import { formatInvocationRejection, type InvocationRejection } from "../github/invocation";
 import { HUB_REPLY_MARKER, formatHubComment } from "./comment-format";
-import { enqueueTerminalNotifications, processDueNotifications } from "./notifications";
+import {
+  anotherLiveRunNeedsEyes,
+  enqueueTerminalNotifications,
+  processDueNotifications,
+} from "./notifications";
 
 // GitHub feedback (design §3.5, plan §7). Every comment ends with the hidden
 // marker; process.ts drops events whose text contains it before matching, so
@@ -65,6 +69,28 @@ function reactionIdOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+/** Find an existing live run's 👀 id on the same target (issue #32 sharing). */
+function sharedLiveEyesReactionId(
+  ctx: HubContext,
+  target: ReplyTarget,
+  excludeRunId: string,
+): number | null {
+  // PR runs react on the PR itself (no comment target), so they share the
+  // one 👀 reaction. Comment reactions stay per-comment.
+  if (target.commentId !== null && target.commentId !== undefined) return null;
+  if (target.issueNumber === null || target.issueNumber === undefined) return null;
+  const row = ctx.sql.one<{ reaction_id: number | null }>(
+    "SELECT reaction_id FROM trigger_runs WHERE id != ? AND status IN ('accepted', 'queued', 'running') " +
+      "AND installation_id = ? AND repo_full_name = ? AND comment_id IS NULL AND item_number = ? " +
+      "AND reaction_content = 'eyes' AND reaction_id IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
+    excludeRunId,
+    target.installationId,
+    target.repo,
+    target.issueNumber,
+  );
+  return reactionIdOrNull(row?.reaction_id);
+}
+
 /**
  * 👀 on the triggering comment when there is one, else on the issue/PR.
  * When `runId` is given, the created reaction id (and content) is stored on
@@ -82,6 +108,37 @@ export async function acknowledge(
     if (reactionTarget === null) {
       ctx.log("warn", "reply_skipped_no_issue_number", { repo: target.repo });
       return null;
+    }
+    // Issue #32: when this run already carries a transferred/shared 👀, or
+    // another live run on the same target already has one, reuse that
+    // reaction id instead of posting a duplicate. PR runs share one 👀.
+    if (runId !== undefined) {
+      const current = ctx.sql.one<{
+        reaction_id: number | null;
+        reaction_content: string | null;
+      }>("SELECT reaction_id, reaction_content FROM trigger_runs WHERE id = ?", runId);
+      if (
+        current?.reaction_content === "eyes" &&
+        current.reaction_id !== null &&
+        reactionIdOrNull(current.reaction_id) !== null
+      ) {
+        return current.reaction_id;
+      }
+      const existingId = sharedLiveEyesReactionId(ctx, target, runId);
+      if (existingId !== null) {
+        try {
+          ctx.sql.run(
+            "UPDATE trigger_runs SET reaction_id = ?, reaction_content = 'eyes', updated_at = ? " +
+              "WHERE id = ? AND (reaction_content IS NULL OR reaction_content = 'eyes')",
+            existingId,
+            ctx.now(),
+            runId,
+          );
+        } catch (error) {
+          logFailure(ctx, "reply_reaction_persist_failed", error);
+        }
+        return existingId;
+      }
     }
     const reactionId = reactionIdOrNull(
       await ctx.github.addReaction(target.installationId, target.repo, reactionTarget, "eyes"),
@@ -169,7 +226,8 @@ export async function clearRunReaction(ctx: HubContext, runId: string): Promise<
     if (
       target !== null &&
       previousReactionId !== null &&
-      typeof ctx.github.deleteReaction === "function"
+      typeof ctx.github.deleteReaction === "function" &&
+      !anotherLiveRunNeedsEyes(ctx, runId, run, previousReactionId)
     ) {
       try {
         await ctx.github.deleteReaction(

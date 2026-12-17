@@ -699,3 +699,78 @@ describe("runRetention", () => {
     ).toBeDefined();
   });
 });
+
+describe("scheduler: debounce waiting runs (issue #32)", () => {
+  it("does not move available_at or post the queued notice for a debouncing outcome", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "linux-box", "daemon-linux");
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    ctx.fakes.dispatcher.outcome = "debouncing";
+    const availableAt = ctx.now();
+    const before = ctx.sql.one<{ available_at: number }>(
+      "SELECT available_at FROM wakeups WHERE run_id = ?",
+      runId,
+    );
+
+    await runDue(ctx);
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([runId]);
+    expect(
+      ctx.sql.one<{ available_at: number }>(
+        "SELECT available_at FROM wakeups WHERE run_id = ?",
+        runId,
+      ),
+    ).toEqual({ available_at: before?.available_at ?? availableAt });
+    expect(commentBodies(ctx)).toEqual([]);
+    expect(
+      ctx.sql.one<{ queued_notice_sent: number }>(
+        "SELECT queued_notice_sent FROM trigger_runs WHERE id = ?",
+        runId,
+      )?.queued_notice_sent,
+    ).toBe(0);
+  });
+
+  it("does not spin the alarm when a waiting run has an earlier wakeup row than debounce_until", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    const now = ctx.now();
+    const until = now + 30_000;
+    ctx.sql.run("UPDATE wakeups SET available_at = ? WHERE run_id = ?", now, runId);
+    ctx.sql.run(
+      "UPDATE trigger_runs SET debounce_until = ?, startup_deadline_at = ?, deadline_at = ? WHERE id = ?",
+      until,
+      until + 30 * 60_000,
+      until + 2 * 3_600_000,
+      runId,
+    );
+    setMeta(ctx, "next_reconcile_at", until + 60_000);
+    setMeta(ctx, "next_retention_at", until + 60_000);
+    setMeta(ctx, "next_github_sync_at", until + 60_000);
+    expect(nextAlarmAt(ctx)).toBe(until);
+  });
+
+  it("fires the single alarm at wakeups.available_at (debounce_until)", async () => {
+    const ctx = makeTestContext();
+    seedConfig(ctx);
+    seedDaemon(ctx, "win-box", "daemon-win");
+    const runId = await processRun(ctx);
+    const now = ctx.now();
+    const until = now + 30_000;
+    ctx.sql.run("UPDATE wakeups SET available_at = ? WHERE run_id = ?", until, runId);
+    ctx.sql.run(
+      "UPDATE trigger_runs SET debounce_until = ?, startup_deadline_at = ?, deadline_at = ? WHERE id = ?",
+      until,
+      until + 30 * 60_000,
+      until + 2 * 3_600_000,
+      runId,
+    );
+    expect(nextAlarmAt(ctx)).toBeLessThanOrEqual(until);
+    // At debounce_until the wakeup is due and dispatches.
+    ctx.clock.set(until);
+    await runDue(ctx);
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([runId]);
+  });
+});

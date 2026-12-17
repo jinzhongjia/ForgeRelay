@@ -3,7 +3,7 @@ import { stringify } from "yaml";
 import { makeTestContext, type TestContext } from "../../test/helpers";
 import { saveConfig } from "../config/store";
 import { ingest } from "./ingest";
-import { processReceipt, replayReceipt } from "./process";
+import { comparePush, processReceipt, readPushOrder, replayReceipt } from "./process";
 import { executionIdFor } from "./ids";
 import { routeRun } from "./routing";
 import { compileConfig } from "../config/compile";
@@ -21,6 +21,8 @@ interface HubYamlOptions {
   triggerName?: string;
   on?: string;
   filters?: Record<string, unknown>;
+  debounce?: string;
+  reviewDedup?: boolean;
 }
 
 function hubYaml(options: HubYamlOptions = {}): string {
@@ -31,6 +33,8 @@ function hubYaml(options: HubYamlOptions = {}): string {
       on: options.on ?? "github.issue_comment_created",
       max_runtime: "2h",
       filters: options.filters ?? { pattern: "@forge", from_users: ["me"] },
+      ...(options.debounce !== undefined ? { debounce: options.debounce } : {}),
+      ...(options.reviewDedup === true ? { review_dedup: true } : {}),
       routing: {
         input: "device",
         label_prefix: "device:",
@@ -1425,5 +1429,529 @@ describe("processReceipt: pull_request_ci_failed", () => {
     await processReceipt(ctx, receiptByDelivery(ctx, "ci-dup").id);
     expect(count(ctx, "trigger_runs")).toBe(1);
     expect(count(ctx, "receipts")).toBe(1);
+  });
+});
+
+describe("comparePush and readPushOrder (issue #32)", () => {
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+  const c = "c".repeat(40);
+
+  it("same head is duplicate; differing updated_at decides newer/stale", () => {
+    expect(
+      comparePush({ updatedAt: 2, before: a, head: b }, { updatedAt: 1, before: c, head: b }),
+    ).toBe("duplicate");
+    expect(
+      comparePush({ updatedAt: 2, before: b, head: c }, { updatedAt: 1, before: a, head: b }),
+    ).toBe("newer");
+    expect(
+      comparePush({ updatedAt: 1, before: b, head: c }, { updatedAt: 2, before: a, head: b }),
+    ).toBe("stale");
+  });
+
+  it("equal/missing updated_at uses force-push chain then arrival order", () => {
+    // old A->C, new B->A: new.head === old.before and new.before !== old.head -> stale
+    expect(
+      comparePush({ updatedAt: null, before: b, head: a }, { updatedAt: null, before: a, head: c }),
+    ).toBe("stale");
+    // old B->A, new A->B (reverse chain from arrival order) -> newer
+    expect(
+      comparePush({ updatedAt: null, before: a, head: b }, { updatedAt: null, before: b, head: a }),
+    ).toBe("newer");
+    // unrelated pushes with missing times -> arrival order newer
+    expect(
+      comparePush({ updatedAt: null, before: b, head: c }, { updatedAt: null, before: a, head: b }),
+    ).toBe("newer");
+  });
+
+  it("accepts column-name aliases and validates untrusted payload values", () => {
+    expect(
+      comparePush(
+        { push_updated_at: 5, push_before_sha: a, push_head_sha: b },
+        { push_updated_at: 4, push_before_sha: c, push_head_sha: b },
+      ),
+    ).toBe("duplicate");
+    const parsed = readPushOrder({
+      before: "NOT-A-SHA",
+      after: "C".repeat(40),
+      pull_request: { updated_at: "2026-01-02T03:04:05.000Z" },
+    });
+    expect(parsed).toEqual({
+      updatedAt: Date.parse("2026-01-02T03:04:05.000Z"),
+      before: null,
+      head: "c".repeat(40),
+    });
+    expect(
+      readPushOrder({
+        before: a,
+        after: "x".repeat(64),
+        pull_request: { updated_at: "not-a-time" },
+      }),
+    ).toEqual({ updatedAt: null, before: a, head: null });
+    expect(readPushOrder("not-an-object")).toEqual({ updatedAt: null, before: null, head: null });
+  });
+});
+
+describe("processReceipt: debounce trigger accept (issue #32)", () => {
+  function pushPayload(
+    headSha: string,
+    beforeSha: string,
+    updatedAtMs: number,
+    prNumber = 5,
+  ): Record<string, unknown> {
+    return {
+      action: "synchronize",
+      installation: { id: 42 },
+      repository: { id: 123, full_name: "owner/repo" },
+      sender: { login: "me", type: "User" },
+      before: beforeSha,
+      after: headSha,
+      pull_request: {
+        number: prNumber,
+        title: "Add thing",
+        body: "PR body",
+        html_url: `https://github.test/owner/repo/pull/${prNumber}`,
+        user: { login: "me" },
+        draft: false,
+        head: { sha: headSha, ref: "feat" },
+        updated_at: new Date(updatedAtMs).toISOString(),
+        labels: [],
+      },
+    };
+  }
+
+  const shaA = "1".repeat(40);
+  const shaB = "2".repeat(40);
+  const shaC = "3".repeat(40);
+  const base = 1_700_000_000_000;
+
+  function seedDebounce(ctx: TestContext, extra: Partial<HubYamlOptions> = {}): void {
+    seedConfig(
+      ctx,
+      hubYaml({
+        triggerName: "pushed",
+        on: "github.pull_request_synchronized",
+        filters: { from_users: ["me"] },
+        candidates: ["linux"],
+        debounce: "30s",
+        ...extra,
+      }),
+    );
+  }
+
+  function runs(ctx: TestContext) {
+    return ctx.sql.all<{
+      id: string;
+      status: string | null;
+      error: string | null;
+      review_key: string | null;
+      debounce_until: number | null;
+      debounce_started_at: number | null;
+      push_updated_at: number | null;
+      push_before_sha: string | null;
+      push_head_sha: string | null;
+      reaction_id: number | null;
+      reaction_content: string | null;
+      startup_deadline_at: number | null;
+      deadline_at: number | null;
+    }>(
+      "SELECT id, status, error, review_key, debounce_until, debounce_started_at, push_updated_at, " +
+        "push_before_sha, push_head_sha, reaction_id, reaction_content, startup_deadline_at, deadline_at " +
+        "FROM trigger_runs ORDER BY created_at ASC, rowid ASC",
+    );
+  }
+
+  it("stores debounce/push state, sets wakeup/deadlines from debounce_until, and does not dispatch", async () => {
+    const ctx = makeTestContext();
+    seedDebounce(ctx);
+    const receipt = await ingestAndProcess(
+      ctx,
+      "d-deb-1",
+      "pull_request",
+      pushPayload(shaB, shaA, base),
+    );
+    expect(receipt).toMatchObject({ status: "processed", drop_reason: null });
+    const [run] = runs(ctx);
+    expect(run).toMatchObject({
+      status: "accepted",
+      error: null,
+      debounce_started_at: ctx.now(),
+      debounce_until: ctx.now() + 30_000,
+      push_updated_at: base,
+      push_before_sha: shaA,
+      push_head_sha: shaB,
+      reaction_content: "eyes",
+    });
+    expect(run?.startup_deadline_at).toBe(ctx.now() + 30_000 + 30 * 60_000);
+    expect(run?.deadline_at).toBe(ctx.now() + 30_000 + 2 * 3_600_000);
+    const wakeup = ctx.sql.one<{ available_at: number }>(
+      "SELECT available_at FROM wakeups WHERE run_id = ?",
+      run!.id,
+    );
+    expect(wakeup?.available_at).toBe(ctx.now() + 30_000);
+    expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([]);
+    expect(commentBodies(ctx)).toEqual([]);
+  });
+
+  it("a newer push supersedes the undispatched sibling, inherits start, shares 👀, and resets the timer", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx);
+    await ingestAndProcess(ctx, "d-p1", "pull_request", pushPayload(shaB, shaA, base));
+    const first = runs(ctx)[0]!;
+    const firstReaction = first.reaction_id;
+
+    ctx.clock.advance(5_000);
+    await ingestAndProcess(ctx, "d-p2", "pull_request", pushPayload(shaC, shaB, base + 5_000));
+    const all = runs(ctx);
+    expect(all).toHaveLength(2);
+    expect(all[0]).toMatchObject({
+      id: first.id,
+      status: "cancelled",
+      error: "superseded_by_newer_push",
+      reaction_id: null,
+      reaction_content: null,
+    });
+    expect(all[1]).toMatchObject({
+      status: "accepted",
+      debounce_started_at: base,
+      debounce_until: base + 5_000 + 30_000,
+      push_head_sha: shaC,
+      reaction_id: firstReaction,
+      reaction_content: "eyes",
+    });
+    expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", first.id)).toBeUndefined();
+    expect(
+      ctx.sql.one<{ status: string }>("SELECT status FROM step_runs WHERE run_id = ?", first.id)
+        ?.status,
+    ).toBe("cancelled");
+    // Same shared PR reaction id: no duplicate 👀 add, no delete, no comment/👎.
+    expect(githubCalls(ctx, "addReaction")).toHaveLength(1);
+    expect(githubCalls(ctx, "deleteReaction")).toEqual([]);
+    expect(commentBodies(ctx)).toEqual([]);
+    expect(ctx.sql.one("SELECT 1 FROM pending_notifications LIMIT 1")).toBeUndefined();
+  });
+
+  it("caps the inherited waiting time at 15 minutes from the first push", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx, { debounce: "10m" });
+    await ingestAndProcess(ctx, "d-cap-1", "pull_request", pushPayload(shaB, shaA, base));
+    ctx.clock.set(base + 9 * 60_000);
+    await ingestAndProcess(
+      ctx,
+      "d-cap-2",
+      "pull_request",
+      pushPayload(shaC, shaB, base + 9 * 60_000),
+    );
+    ctx.clock.set(base + 14 * 60_000);
+    await ingestAndProcess(
+      ctx,
+      "d-cap-3",
+      "pull_request",
+      pushPayload("4".repeat(40), shaC, base + 14 * 60_000),
+    );
+    const live = runs(ctx).filter((run) => run.status === "accepted");
+    expect(live).toHaveLength(1);
+    expect(live[0]?.debounce_started_at).toBe(base);
+    expect(live[0]?.debounce_until).toBe(base + 15 * 60_000);
+  });
+
+  it("duplicate same-head push does not create a run or change the timer; receipt is like dedup skip", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx);
+    await ingestAndProcess(ctx, "d-dup-1", "pull_request", pushPayload(shaB, shaA, base));
+    const first = runs(ctx)[0]!;
+    ctx.clock.advance(10_000);
+    const dupReceipt = await ingestAndProcess(ctx, "d-dup-2", "pull_request", {
+      ...pushPayload(shaB, shaA, base),
+      after: shaB,
+    });
+    expect(dupReceipt).toMatchObject({ status: "processed", drop_reason: null });
+    const all = runs(ctx);
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({
+      id: first.id,
+      status: "accepted",
+      debounce_until: first.debounce_until,
+    });
+    const wakeup = ctx.sql.one<{ available_at: number }>(
+      "SELECT available_at FROM wakeups WHERE run_id = ?",
+      first.id,
+    );
+    expect(wakeup?.available_at).toBe(first.debounce_until);
+    expect(githubCalls(ctx, "addReaction")).toHaveLength(1);
+  });
+
+  it("stale out-of-order old push is dropped with stale_push while waiting and after dispatch", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx);
+    await ingestAndProcess(ctx, "d-new", "pull_request", pushPayload(shaB, shaA, base + 10_000));
+
+    ctx.clock.advance(1_000);
+    const staleWhileWaiting = await ingestAndProcess(
+      ctx,
+      "d-old-1",
+      "pull_request",
+      pushPayload(shaA, "0".repeat(40), base),
+    );
+    expect(staleWhileWaiting).toMatchObject({ status: "dropped", drop_reason: "stale_push" });
+    expect(runs(ctx)).toHaveLength(1);
+
+    // Simulate the newer run already dispatched (execution row exists).
+    const newer = runs(ctx)[0]!;
+    const step = ctx.sql.one<{ id: string }>("SELECT id FROM step_runs WHERE run_id = ?", newer.id);
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, " +
+        "completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('exec-deb', ?, ?, 'daemon-linux', 'running', '{}', 'hash', ?, ?, ?)",
+      newer.id,
+      step!.id,
+      base + 3_600_000,
+      ctx.now(),
+      ctx.now(),
+    );
+    const staleAfterDispatch = await ingestAndProcess(
+      ctx,
+      "d-old-2",
+      "pull_request",
+      pushPayload(shaA, "0".repeat(40), base),
+    );
+    expect(staleAfterDispatch).toMatchObject({ status: "dropped", drop_reason: "stale_push" });
+    expect(runs(ctx)).toHaveLength(1);
+  });
+
+  it("validates invalid SHAs/time as missing and still accepts the debounce run", async () => {
+    const ctx = makeTestContext();
+    seedDebounce(ctx);
+    await ingestAndProcess(ctx, "d-invalid", "pull_request", {
+      action: "synchronize",
+      installation: { id: 42 },
+      repository: { id: 123, full_name: "owner/repo" },
+      sender: { login: "me", type: "User" },
+      before: "bad",
+      after: "also-bad",
+      pull_request: {
+        number: 5,
+        title: "Add thing",
+        body: "body",
+        html_url: "https://github.test/owner/repo/pull/5",
+        user: { login: "me" },
+        head: { sha: "not-validated-head" },
+        updated_at: "garbage",
+        labels: [],
+      },
+    });
+    const [run] = runs(ctx);
+    expect(run).toMatchObject({
+      push_updated_at: null,
+      push_before_sha: null,
+      push_head_sha: null,
+      debounce_until: ctx.now() + 30_000,
+    });
+  });
+
+  it("force-push back to an already reviewed commit with review_dedup supersedes siblings without a new run and clears 👀", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx, { reviewDedup: true });
+    // First A run finishes (terminal with review_key preserved).
+    await ingestAndProcess(ctx, "d-fpa-1", "pull_request", pushPayload(shaA, "0".repeat(40), base));
+    const runA = runs(ctx)[0]!;
+    ctx.sql.run("UPDATE trigger_runs SET status = 'succeeded' WHERE id = ?", runA.id);
+    ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", runA.id);
+    // Newer B run waits undispatched.
+    ctx.clock.advance(5_000);
+    await ingestAndProcess(ctx, "d-fpb", "pull_request", pushPayload(shaB, shaA, base + 5_000));
+    const runB = runs(ctx).find((run) => run.push_head_sha === shaB)!;
+    expect(runB.status).toBe("accepted");
+    // Force-push back to A: review_dedup hit on terminal A; B still superseded.
+    ctx.clock.advance(5_000);
+    const back = await ingestAndProcess(
+      ctx,
+      "d-fpa-2",
+      "pull_request",
+      pushPayload(shaA, shaB, base + 10_000),
+    );
+    expect(back).toMatchObject({ status: "processed", drop_reason: null });
+    const all = runs(ctx);
+    expect(all.filter((run) => run.push_head_sha === shaA)).toHaveLength(1);
+    const bAfter = all.find((run) => run.id === runB.id)!;
+    expect(bAfter).toMatchObject({
+      status: "cancelled",
+      error: "superseded_by_newer_push",
+      review_key: null,
+    });
+    expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", runB.id)).toBeUndefined();
+    // B was superseded with no new run and no other live run -> 👀 cleared.
+    expect(githubCalls(ctx, "deleteReaction")).toEqual([
+      [42, "owner/repo", { kind: "issue", number: 5 }, runB.reaction_id],
+    ]);
+    expect(commentBodies(ctx)).toEqual([]);
+  });
+
+  it("review_key of an undispatched sibling being superseded does not count as a review_dedup hit", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx, { reviewDedup: true });
+    // A (review_key A) -> B supersedes A and clears its key -> back to A.
+    await ingestAndProcess(ctx, "d-sib-1", "pull_request", pushPayload(shaA, "0".repeat(40), base));
+    ctx.clock.advance(1_000);
+    await ingestAndProcess(ctx, "d-sib-2", "pull_request", pushPayload(shaB, shaA, base + 1_000));
+    ctx.clock.advance(1_000);
+    await ingestAndProcess(ctx, "d-sib-3", "pull_request", pushPayload(shaA, shaB, base + 2_000));
+    const all = runs(ctx).filter((run) => run.status === "accepted");
+    expect(all).toHaveLength(1);
+    expect(all[0]?.push_head_sha).toBe(shaA);
+    expect(runs(ctx)).toHaveLength(3);
+    expect(runs(ctx).filter((run) => run.status === "cancelled")).toHaveLength(2);
+  });
+
+  it("force-push back without review_dedup creates a new run", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx, { reviewDedup: false });
+    await ingestAndProcess(ctx, "d-fp-1", "pull_request", pushPayload(shaA, "0".repeat(40), base));
+    const runA = runs(ctx)[0]!;
+    ctx.sql.run("UPDATE trigger_runs SET status = 'succeeded' WHERE id = ?", runA.id);
+    ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", runA.id);
+    ctx.clock.advance(5_000);
+    await ingestAndProcess(ctx, "d-fp-2", "pull_request", pushPayload(shaB, shaA, base + 5_000));
+    ctx.clock.advance(5_000);
+    await ingestAndProcess(ctx, "d-fp-3", "pull_request", pushPayload(shaA, shaB, base + 10_000));
+    const aRuns = runs(ctx).filter((run) => run.push_head_sha === shaA);
+    expect(aRuns).toHaveLength(2);
+    expect(aRuns[1]?.status).toBe("accepted");
+  });
+
+  it("replay of the same receipt does not restart the timer or revive a superseded run", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx);
+    const firstReceipt = await ingestAndProcess(
+      ctx,
+      "d-rep-1",
+      "pull_request",
+      pushPayload(shaB, shaA, base),
+    );
+    const first = runs(ctx)[0]!;
+    ctx.clock.advance(5_000);
+    await ingestAndProcess(ctx, "d-rep-2", "pull_request", pushPayload(shaC, shaB, base + 5_000));
+    const second = runs(ctx).find((run) => run.push_head_sha === shaC)!;
+    // Replay the superseded receipt: no new run, no wakeup for cancelled run, timer unchanged.
+    const firstReceiptId = ctx.sql.one<{ id: string }>(
+      "SELECT id FROM receipts WHERE delivery_id = 'd-rep-1'",
+    )!.id;
+    await processReceipt(ctx, firstReceiptId);
+    expect(runs(ctx).find((run) => run.id === first.id)).toMatchObject({
+      status: "cancelled",
+      error: "superseded_by_newer_push",
+    });
+    expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = ?", first.id)).toBeUndefined();
+    expect(runs(ctx).find((run) => run.id === second.id)?.debounce_until).toBe(
+      second.debounce_until,
+    );
+    // Replay the winning receipt: wakeup/timer unchanged.
+    const secondReceiptId = ctx.sql.one<{ id: string }>(
+      "SELECT id FROM receipts WHERE delivery_id = 'd-rep-2'",
+    )!.id;
+    ctx.clock.advance(3_000);
+    await processReceipt(ctx, secondReceiptId);
+    expect(runs(ctx).find((run) => run.id === second.id)?.debounce_until).toBe(
+      second.debounce_until,
+    );
+    expect(
+      ctx.sql.one<{ available_at: number }>(
+        "SELECT available_at FROM wakeups WHERE run_id = ?",
+        second.id,
+      )?.available_at,
+    ).toBe(second.debounce_until);
+    expect(firstReceipt.status).toBe("processed");
+  });
+
+  it("concurrent processing of one receipt without usable SHAs never supersedes its own run", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedDebounce(ctx);
+    const payload = { ...pushPayload(shaA, shaB, base), before: "bad", after: "bad" };
+    ingest(ctx, {
+      deliveryId: "d-race",
+      eventName: "pull_request",
+      signatureHash: "sig-d-race",
+      payload,
+    });
+    const receiptId = receiptByDelivery(ctx, "d-race").id;
+    await Promise.all([processReceipt(ctx, receiptId), processReceipt(ctx, receiptId)]);
+    expect(runs(ctx)).toHaveLength(1);
+    expect(runs(ctx)[0]).toMatchObject({ status: "accepted", error: null });
+    expect(count(ctx, "wakeups")).toBe(1);
+    expect(freshReceipt(ctx, "d-race").status).toBe("processed");
+  });
+
+  it("different PRs and triggers keep independent debounce chains", async () => {
+    const ctx = makeTestContext({ startTime: base });
+    seedConfig(
+      ctx,
+      stringify({
+        repo: "owner/repo",
+        environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+        triggers: [
+          {
+            name: "t1",
+            on: "github.pull_request_synchronized",
+            max_runtime: "1h",
+            filters: { from_users: ["me"] },
+            debounce: "30s",
+            steps: [
+              {
+                id: "s",
+                environment: "linux",
+                max_runtime: "1h",
+                idle_timeout: "10m",
+                agent: { provider: "claude" },
+                prompt: [{ text: "t1 ${{ event.head_sha }}" }],
+              },
+            ],
+          },
+          {
+            name: "t2",
+            on: "github.pull_request_synchronized",
+            max_runtime: "1h",
+            filters: { from_users: ["me"] },
+            debounce: "20s",
+            steps: [
+              {
+                id: "s",
+                environment: "linux",
+                max_runtime: "1h",
+                idle_timeout: "10m",
+                agent: { provider: "claude" },
+                prompt: [{ text: "t2 ${{ event.head_sha }}" }],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    await ingestAndProcess(ctx, "d-m1", "pull_request", pushPayload(shaB, shaA, base, 5));
+    ctx.clock.advance(4_000);
+    await ingestAndProcess(ctx, "d-m2", "pull_request", pushPayload(shaB, shaA, base + 4_000, 6));
+    ctx.clock.advance(4_000);
+    await ingestAndProcess(ctx, "d-m3", "pull_request", pushPayload(shaC, shaB, base + 8_000, 5));
+
+    const rows = ctx.sql.all<{
+      trigger_name: string;
+      item_number: number;
+      status: string;
+      push_head_sha: string;
+      debounce_until: number;
+    }>(
+      "SELECT trigger_name, item_number, status, push_head_sha, debounce_until FROM trigger_runs ORDER BY trigger_name, item_number, rowid",
+    );
+    // PR 5 has t1 cancelled old + t1 new and t2 old cancelled + t2 new; PR 6 untouched.
+    expect(rows.filter((r) => r.item_number === 5 && r.trigger_name === "t1")).toHaveLength(2);
+    expect(rows.filter((r) => r.item_number === 5 && r.trigger_name === "t2")).toHaveLength(2);
+    expect(rows.filter((r) => r.item_number === 6 && r.trigger_name === "t1")).toHaveLength(1);
+    expect(rows.filter((r) => r.item_number === 6 && r.trigger_name === "t2")).toHaveLength(1);
+    expect(rows.filter((r) => r.status === "accepted")).toHaveLength(4);
+    const t2pr5 = rows.find(
+      (r) => r.trigger_name === "t2" && r.item_number === 5 && r.status === "accepted",
+    )!;
+    expect(t2pr5.debounce_until).toBe(base + 8_000 + 20_000);
+    const pr6 = rows.find((r) => r.item_number === 6 && r.trigger_name === "t1")!;
+    expect(pr6.debounce_until).toBe(base + 4_000 + 30_000);
   });
 });

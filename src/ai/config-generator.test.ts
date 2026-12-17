@@ -111,6 +111,9 @@ describe("config generator prompt", () => {
   });
 
   it("the shared schema reference documents prompt include partials as global hub storage", () => {
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("- debounce:");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("10s");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("15m");
     expect(CONFIG_SCHEMA_REFERENCE).toContain('{ include: "partials/x.md" }');
     expect(CONFIG_SCHEMA_REFERENCE).toContain(
       "stored in the hub (a global library shared by all projects)",

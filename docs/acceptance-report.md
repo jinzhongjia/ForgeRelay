@@ -101,5 +101,6 @@ paseo daemon stop --home $H    # 跑完停掉
 - 配置只有 YAML 视图，没有做表单视图（设计 §8.1 的"两种视图"只完成了一种）。
 - 改派只在新任务换到**另一台设备**时才取消尚未开始执行的旧任务。连续多条指向同一设备的评论被视为独立任务，按 `max_concurrent` 排队。
 - `review_dedup` 只能用在 `pull_request_created`、`pull_request_ready_for_review`、`pull_request_synchronized` 三种事件上，因为只有它们的 payload 里带 head SHA。
+- PR 推送防抖 `debounce`（10s–15m）只能用在 `github.pull_request_synchronized`；连续推送合并为最后一次推送后启动，最长等待 15 分钟，重复推送不重置计时器，旧推送记 `stale_push`。
 - agent 变为空闲不算完成，必须调用 `finish_execution`；空闲超过 `idle_timeout` 仍未报告则判为失败（与上游一致）。
 - 配置里不支持上游的 `values`、`if`、`output`、`tools`、`include` 以及 fly 和 docker 环境，编译时会明确报错。

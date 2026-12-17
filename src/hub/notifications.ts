@@ -372,6 +372,53 @@ function reactionTargetForRun(run: RunNotificationTargetRow): ReactionTarget | n
   return { kind: "issue", number: run.item_number };
 }
 
+export interface ReactionSharingRow {
+  installation_id: number;
+  repo_full_name: string;
+  item_number: number | null;
+  comment_id: number | null;
+  comment_kind: string | null;
+}
+
+/**
+ * Issue #32: PR runs react on the PR itself, so multiple non-terminal runs
+ * of the same target can share the one 👀 reaction. True when another live
+ * run (accepted/queued/running) on the same GitHub reaction target still has
+ * 👀 recorded. Callers must not delete that shared reaction while true.
+ */
+export function anotherLiveRunNeedsEyes(
+  ctx: HubContext,
+  runId: string,
+  run: ReactionSharingRow,
+  reactionId: number | null = null,
+): boolean {
+  // Only PR/issue item reactions are shared (comment reactions stay
+  // per-comment/per-run, preserving existing behavior).
+  if (run.comment_id !== null || run.item_number === null) return false;
+  const row =
+    reactionId === null
+      ? ctx.sql.one<{ id: string }>(
+          "SELECT id FROM trigger_runs WHERE id != ? AND status IN ('accepted', 'queued', 'running') " +
+            "AND installation_id = ? AND repo_full_name = ? AND comment_id IS NULL AND item_number = ? " +
+            "AND reaction_content = 'eyes' LIMIT 1",
+          runId,
+          run.installation_id,
+          run.repo_full_name,
+          run.item_number,
+        )
+      : ctx.sql.one<{ id: string }>(
+          "SELECT id FROM trigger_runs WHERE id != ? AND status IN ('accepted', 'queued', 'running') " +
+            "AND installation_id = ? AND repo_full_name = ? AND comment_id IS NULL AND item_number = ? " +
+            "AND reaction_content = 'eyes' AND reaction_id = ? LIMIT 1",
+          runId,
+          run.installation_id,
+          run.repo_full_name,
+          run.item_number,
+          reactionId,
+        );
+  return row !== undefined;
+}
+
 type DeliveryMutation = () => void;
 
 const NO_MUTATION: DeliveryMutation = () => {};
@@ -500,13 +547,15 @@ async function deliverTerminalReaction(
   const previousReactionId = reactionIdOrNull(run.reaction_id);
   if (
     previousReactionId !== null &&
-    (run.reaction_content === "eyes" || previousReactionId !== newReactionId)
+    (run.reaction_content === "eyes" || previousReactionId !== newReactionId) &&
+    !anotherLiveRunNeedsEyes(ctx, row.run_id, run, previousReactionId)
   ) {
     // In the normal path this is the accepted-run 👀. In a legacy claim-first
     // row the content can already say +1/-1 while the id still belongs to 👀;
     // the id mismatch is the only local evidence, so delete it rather than
     // trusting the legacy content marker. When the ids match, the stored id
-    // is the terminal reaction itself and must not be deleted.
+    // is the terminal reaction itself and must not be deleted. Issue #32:
+    // another live run on the same shared PR target may still need 👀.
     refreshNotificationLease(ctx, row, lease);
     await ctx.github.deleteReaction(
       run.installation_id,

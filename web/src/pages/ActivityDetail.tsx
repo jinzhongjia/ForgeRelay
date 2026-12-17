@@ -408,8 +408,26 @@ export function ActivityDetailPage() {
                       { label: "运行 ID", value: <IdText value={detail().run.id} /> },
                       {
                         label: "状态",
-                        value: <StatusPill value={detail().run.status} />,
+                        value:
+                          detail().run.debounceUntil != null ? (
+                            <span>等待推送稳定</span>
+                          ) : (
+                            <StatusPill value={detail().run.status} />
+                          ),
                       },
+                      ...(detail().run.debounceUntil != null
+                        ? [
+                            {
+                              label: "预计开始",
+                              value: (
+                                <span>
+                                  <RelativeTime time={detail().run.debounceUntil} />（
+                                  {formatDateTime(detail().run.debounceUntil)}）
+                                </span>
+                              ),
+                            },
+                          ]
+                        : []),
                       { label: "触发器", value: detail().run.triggerName },
                       {
                         label: "仓库 #编号",

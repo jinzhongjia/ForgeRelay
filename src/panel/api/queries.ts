@@ -50,6 +50,8 @@ export interface DeviceRunRow {
   daemon_slug: string | null;
   daemon_id: string | null;
   via: string;
+  debounce_until: number | null;
+  has_execution: number;
 }
 
 const DAEMON_COLUMNS =
@@ -82,15 +84,17 @@ export function runsForDaemon(sql: Sql, daemon: DaemonRow): DeviceRunRow[] {
   const byId = new Map<string, DeviceRunRow>();
   const rows = sql.all<DeviceRunRow>(
     "SELECT r.id AS run_id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "d.daemon_slug AS daemon_slug, NULL AS daemon_id, 'routing' AS via " +
+      "d.daemon_slug AS daemon_slug, NULL AS daemon_id, 'routing' AS via, r.debounce_until AS debounce_until, " +
+      "EXISTS(SELECT 1 FROM executions e WHERE e.run_id = r.id) AS has_execution " +
       "FROM trigger_runs r JOIN routing_decisions d ON d.run_id = r.id WHERE d.daemon_slug = ? " +
       "UNION ALL " +
       "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "NULL, e.daemon_id, 'execution' " +
+      "NULL, e.daemon_id, 'execution', r.debounce_until, 1 " +
       "FROM trigger_runs r JOIN executions e ON e.run_id = r.id WHERE e.daemon_id = ? " +
       "UNION ALL " +
       "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-      "NULL, w.waiting_for_daemon_id, 'wakeup' " +
+      "NULL, w.waiting_for_daemon_id, 'wakeup', r.debounce_until, " +
+      "EXISTS(SELECT 1 FROM executions e WHERE e.run_id = r.id) " +
       "FROM trigger_runs r JOIN wakeups w ON w.run_id = r.id WHERE w.waiting_for_daemon_id = ?",
     daemon.slug,
     daemon.id,
@@ -127,7 +131,24 @@ export function toDeviceSummary(
   };
 }
 
-export function deviceRunToRunSummary(row: DeviceRunRow, fallbackSlug: string): RunSummary {
+/** Visible only while the run is undispatched (no execution) and the time is still in the future. */
+export function visibleDebounceUntil(
+  status: string,
+  debounceUntil: number | null,
+  hasExecution: boolean,
+  now: number,
+): number | null {
+  if (hasExecution) return null;
+  if (status !== "accepted" && status !== "queued") return null;
+  if (debounceUntil === null || debounceUntil <= now) return null;
+  return debounceUntil;
+}
+
+export function deviceRunToRunSummary(
+  row: DeviceRunRow,
+  fallbackSlug: string,
+  now: number,
+): RunSummary {
   return {
     id: row.run_id,
     status: row.status,
@@ -138,6 +159,12 @@ export function deviceRunToRunSummary(row: DeviceRunRow, fallbackSlug: string): 
     daemonSlug: row.daemon_slug ?? fallbackSlug,
     environment: null,
     routingSource: null,
+    debounceUntil: visibleDebounceUntil(
+      row.status,
+      row.debounce_until,
+      row.has_execution !== 0,
+      now,
+    ),
   };
 }
 
@@ -175,9 +202,11 @@ export interface RunRow {
   daemon_slug: string | null;
   environment: string | null;
   routing_source: string | null;
+  debounce_until: number | null;
+  has_execution: number;
 }
 
-export function toRunSummary(row: RunRow): RunSummary {
+export function toRunSummary(row: RunRow, now: number): RunSummary {
   return {
     id: row.id,
     status: row.status,
@@ -188,12 +217,20 @@ export function toRunSummary(row: RunRow): RunSummary {
     daemonSlug: row.daemon_slug,
     environment: row.environment,
     routingSource: row.routing_source,
+    debounceUntil: visibleDebounceUntil(
+      row.status,
+      row.debounce_until,
+      row.has_execution !== 0,
+      now,
+    ),
   };
 }
 
 const RUN_SUMMARY_SELECT =
   "SELECT r.id, r.status, r.trigger_name, r.repo_full_name, r.item_number, r.created_at, " +
-  "d.daemon_slug AS daemon_slug, d.environment AS environment, d.source AS routing_source " +
+  "d.daemon_slug AS daemon_slug, d.environment AS environment, d.source AS routing_source, " +
+  "r.debounce_until AS debounce_until, " +
+  "EXISTS(SELECT 1 FROM executions e WHERE e.run_id = r.id) AS has_execution " +
   "FROM trigger_runs r LEFT JOIN routing_decisions d ON d.run_id = r.id ";
 
 // --- Home / overview ----------------------------------------------------------------
@@ -310,6 +347,7 @@ export interface RunDetailRow {
   context: string;
   error: string | null;
   queued_notice_sent: number;
+  debounce_until: number | null;
   startup_deadline_at: number | null;
   deadline_at: number;
   created_at: number;
@@ -357,7 +395,7 @@ export function getRunDetailRow(sql: Sql, runId: string): RunDetailRow | undefin
   return sql.one<RunDetailRow>(
     "SELECT id, receipt_id, project_id, config_version, trigger_name, status, " +
       "repo_full_name, installation_id, item_number, comment_id, inputs, prompt, context, error, " +
-      "queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at " +
+      "queued_notice_sent, debounce_until, startup_deadline_at, deadline_at, created_at, updated_at " +
       "FROM trigger_runs WHERE id = ?",
     runId,
   );

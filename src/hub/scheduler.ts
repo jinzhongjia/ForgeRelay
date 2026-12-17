@@ -194,6 +194,7 @@ async function processWakeups(ctx: HubContext): Promise<void> {
       );
     }
     // "dispatched": T5 has taken the wakeup and moved the run on.
+    // "debouncing": no side effects, timer unchanged (issue #32).
     // "failed": T5 finalized the run; nothing to do here.
   }
 }
@@ -254,7 +255,16 @@ export function nextAlarmAt(ctx: HubContext): number | null {
   );
   if (pending?.at !== null && pending?.at !== undefined) candidates.push(pending.at);
 
-  const wakeup = ctx.sql.one<{ at: number | null }>("SELECT MIN(available_at) AS at FROM wakeups");
+  // Issue #32: a debounce run has no execution yet and debounce_until in the
+  // future; its effective wakeup time is debounce_until even if an older
+  // wakeup row has an earlier available_at (prevents alarm spin).
+  const wakeup = ctx.sql.one<{ at: number | null }>(
+    "SELECT MIN(CASE WHEN tr.debounce_until IS NOT NULL " +
+      "AND tr.status IN ('accepted', 'queued') " +
+      "AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.run_id = tr.id) " +
+      "AND tr.debounce_until > w.available_at THEN tr.debounce_until ELSE w.available_at END) AS at " +
+      "FROM wakeups w LEFT JOIN trigger_runs tr ON tr.id = w.run_id",
+  );
   if (wakeup?.at !== null && wakeup?.at !== undefined) candidates.push(wakeup.at);
 
   const startup = ctx.sql.one<{ at: number | null }>(

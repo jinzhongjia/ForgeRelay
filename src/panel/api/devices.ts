@@ -271,9 +271,10 @@ export async function handleRevokeDevice(
 
 export function handleDeviceQueue(ac: PanelApiContext, daemonId: string): Response {
   const daemon = requireDaemon(ac, daemonId);
+  const now = ac.ctx.now();
   const queuedRuns = runsForDaemon(ac.ctx.sql, daemon)
     .filter((run) => run.status === "queued" || run.status === "accepted")
-    .map((run) => deviceRunToRunSummary(run, daemon.slug));
+    .map((run) => deviceRunToRunSummary(run, daemon.slug, now));
   const body: DeviceQueueResponse = { deviceId: daemon.id, slug: daemon.slug, queuedRuns };
   return jsonResponse(body);
 }

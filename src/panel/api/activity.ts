@@ -13,6 +13,7 @@ import {
   listStepRuns,
   parseAgentSelection,
   toRunSummary,
+  visibleDebounceUntil,
   type RunDetailRow,
   type RunReceiptInfoRow,
 } from "./queries";
@@ -52,7 +53,11 @@ export function handleListRuns(ac: PanelApiContext): Response {
     rows.length > limit && last !== undefined
       ? encodeCursor({ at: last.created_at, id: last.id })
       : null;
-  const body: RunsResponse = { runs: page.map(toRunSummary), nextCursor };
+  const now = ac.ctx.now();
+  const body: RunsResponse = {
+    runs: page.map((row) => toRunSummary(row, now)),
+    nextCursor,
+  };
   return jsonResponse(body);
 }
 
@@ -212,6 +217,12 @@ export function handleGetRun(ac: PanelApiContext, runId: string): Response {
       context: run.context,
       error: run.error,
       queuedNoticeSent: run.queued_notice_sent === 1,
+      debounceUntil: visibleDebounceUntil(
+        run.status,
+        run.debounce_until,
+        executionRows.length > 0,
+        ac.ctx.now(),
+      ),
       startupDeadlineAt: run.startup_deadline_at,
       deadlineAt: run.deadline_at,
       dispatchedAt: anchors.dispatchedAt,

@@ -372,6 +372,9 @@ function TriggerCard(props: {
                     pruneEmptyRecord(target, "filters");
                   }
                 }
+                if (value !== "github.pull_request_synchronized") {
+                  delete target.debounce;
+                }
               });
             }}
           >
@@ -404,6 +407,24 @@ function TriggerCard(props: {
             mutateTrigger((target) => setOptionalBoolean(target, "review_dedup", checked))
           }
         />
+      </Show>
+
+      <Show when={readString(trigger(), "on") === "github.pull_request_synchronized"}>
+        <Field
+          label="推送防抖（debounce）"
+          id={`gui-trigger-${props.triggerIndex}-debounce`}
+          help="仅 PR 同步推送事件可用，10s–15m；连续推送合并为最后一次推送后启动"
+        >
+          <Input
+            id={`gui-trigger-${props.triggerIndex}-debounce`}
+            value={readString(trigger(), "debounce")}
+            placeholder="30s"
+            onInput={(event) => {
+              const value = event.currentTarget.value;
+              mutateTrigger((target) => setOptionalString(target, "debounce", value));
+            }}
+          />
+        </Field>
       </Show>
 
       <fieldset class="config-fieldset">

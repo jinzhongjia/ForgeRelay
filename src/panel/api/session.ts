@@ -8,7 +8,8 @@ import type { OverviewResponse } from "./types";
 // auth.ts since the Access removal.
 
 export function handleOverview(ac: PanelApiContext): Response {
-  const overview = getOverviewData(ac.ctx.sql, ac.services, ac.ctx.now());
+  const now = ac.ctx.now();
+  const overview = getOverviewData(ac.ctx.sql, ac.services, now);
   const body: OverviewResponse = {
     devicesOnline: overview.devicesOnline,
     devicesTotal: overview.devicesTotal,
@@ -16,7 +17,7 @@ export function handleOverview(ac: PanelApiContext): Response {
     queuedToday: overview.queuedToday,
     todayRuns: overview.todayRuns,
     unmatched7d: overview.unmatched7d,
-    recentRuns: overview.recentRuns.map(toRunSummary),
+    recentRuns: overview.recentRuns.map((row) => toRunSummary(row, now)),
   };
   return jsonResponse(body);
 }

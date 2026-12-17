@@ -97,6 +97,8 @@ export interface CompiledTrigger {
   inputs: Record<string, CompiledInput>;
   routing?: CompiledRouting;
   reviewDedup: boolean;
+  /** Issue #32: push debounce delay; null when omitted (absent in older compiled configs = null). */
+  debounceMs: number | null;
   steps: CompiledStep[];
 }
 
@@ -159,6 +161,9 @@ const REVIEW_DEDUP_EVENTS: readonly string[] = [
   "github.pull_request_ready_for_review",
   "github.pull_request_synchronized",
 ];
+
+export const DEBOUNCE_MIN_MS = 10_000;
+export const DEBOUNCE_MAX_MS = 15 * 60_000;
 
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/u;
 export const ROUTING_ENVIRONMENT_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
@@ -518,6 +523,35 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           `${REVIEW_DEDUP_EVENTS.join(", ")} because review dedup keys on the PR head SHA, ` +
           `which only those events carry in the payload; on "${trigger.on}" there is no head SHA to dedup on`,
       });
+    }
+
+    if (trigger.debounce !== undefined) {
+      const debouncePath: (string | number)[] = [...triggerPath, "debounce"];
+      if (trigger.on !== "github.pull_request_synchronized") {
+        errors.push({
+          path: debouncePath,
+          message: `trigger ${trigger.name} debounce requires on to be github.pull_request_synchronized`,
+        });
+      }
+      const debounceMs = parseDurationOrError(
+        trigger.debounce,
+        `trigger ${trigger.name} debounce`,
+        debouncePath,
+        errors,
+      );
+      if (debounceMs !== undefined) {
+        if (debounceMs < DEBOUNCE_MIN_MS) {
+          errors.push({
+            path: debouncePath,
+            message: `trigger ${trigger.name} debounce must be at least 10s`,
+          });
+        } else if (debounceMs > DEBOUNCE_MAX_MS) {
+          errors.push({
+            path: debouncePath,
+            message: `trigger ${trigger.name} debounce must not exceed 15m`,
+          });
+        }
+      }
     }
 
     parseDurationOrError(
@@ -979,6 +1013,10 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           }
         : {}),
       reviewDedup: trigger.review_dedup ?? false,
+      debounceMs:
+        trigger.debounce !== undefined
+          ? parseDurationMs(trigger.debounce, `trigger ${trigger.name} debounce`)
+          : null,
       steps: trigger.steps.map((step) => ({
         id: step.id,
         environment: step.environment,

@@ -156,7 +156,18 @@ export function HomePage() {
                             <RunIdCell run={run} />
                           </td>
                           <td>
-                            <StatusPill value={run.status} />
+                            <Show
+                              when={run.debounceUntil != null}
+                              fallback={<StatusPill value={run.status} />}
+                            >
+                              <span class="cell-stack">
+                                <span>等待推送稳定</span>
+                                <span class="cell-sub">
+                                  预计开始：
+                                  <RelativeTime time={run.debounceUntil!} />
+                                </span>
+                              </span>
+                            </Show>
                           </td>
                           <td>{run.triggerName}</td>
                           <td>{repoRef(run.repoFullName, run.itemNumber)}</td>

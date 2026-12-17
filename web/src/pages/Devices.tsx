@@ -629,7 +629,18 @@ export function DevicesPage() {
                       <A href={`/activity/${seg(run.id)}`} title={run.id} class="mono">
                         {shortId(run.id)}
                       </A>
-                      <StatusPill value={run.status} />
+                      <Show
+                        when={run.debounceUntil != null}
+                        fallback={<StatusPill value={run.status} />}
+                      >
+                        <span class="cell-stack">
+                          <span>等待推送稳定</span>
+                          <span class="cell-sub">
+                            预计开始：
+                            <RelativeTime time={run.debounceUntil!} />
+                          </span>
+                        </span>
+                      </Show>
                       <span>{run.triggerName}</span>
                       <span>
                         {run.itemNumber !== null

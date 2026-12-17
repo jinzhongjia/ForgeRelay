@@ -456,6 +456,32 @@ describe("ConfigGuiForm", () => {
     expect(prompt[2]).toEqual({ include: "partials/other.md" });
     expect(screen.getByTestId("preview").textContent ?? "").toContain("include: partials/other.md");
   });
+  it("shows the debounce field only for pull_request_synchronized and removes it on event change", () => {
+    const parsed = parseGuiConfig(YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+    const trigger = () => (doc()["triggers"] as Array<Record<string, unknown>>)[0]!;
+    expect(document.getElementById("gui-trigger-0-debounce")).toBeNull();
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "github.pull_request_synchronized" },
+    });
+    const input = document.getElementById("gui-trigger-0-debounce") as HTMLInputElement;
+    expect(input).not.toBeNull();
+    fireEvent.input(input, { target: { value: "30s" } });
+    expect(trigger()["debounce"]).toBe("30s");
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "github.pull_request_created" },
+    });
+    expect(document.getElementById("gui-trigger-0-debounce")).toBeNull();
+    expect(trigger()["debounce"]).toBeUndefined();
+  });
 });
 
 function readTriggerUsers(doc: JsonRecord): unknown {

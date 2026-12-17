@@ -1114,3 +1114,51 @@ describe("compileConfig: bot-loop warning", () => {
     expect(result.warnings).toEqual([]);
   });
 });
+
+describe("compileConfig: trigger debounce (issue #32)", () => {
+  it("compiles debounce on github.pull_request_synchronized and defaults to null", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_synchronized";
+    triggersOf(doc)[0]!["debounce"] = "30s";
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.debounceMs).toBe(30_000);
+
+    const without = validDoc();
+    const plain = expectOk(compileDoc(without));
+    expect(plain.config.triggers[0]!.debounceMs).toBeNull();
+  });
+
+  it("rejects debounce on events other than pull_request_synchronized with the debounce path", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["debounce"] = "30s";
+    const errors = expectErrors(compileDoc(doc));
+    expectIssue(errors, ["triggers", 0, "debounce"], /github\.pull_request_synchronized/);
+  });
+
+  it("enforces the 10s minimum and 15m maximum", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_synchronized";
+    triggersOf(doc)[0]!["debounce"] = "5s";
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "debounce"], /at least 10s/);
+
+    const tooLong = validDoc();
+    triggersOf(tooLong)[0]!["on"] = "github.pull_request_synchronized";
+    triggersOf(tooLong)[0]!["debounce"] = "16m";
+    expectIssue(expectErrors(compileDoc(tooLong)), ["triggers", 0, "debounce"], /exceed 15m/);
+
+    for (const ok of ["10s", "15m"]) {
+      const good = validDoc();
+      triggersOf(good)[0]!["on"] = "github.pull_request_synchronized";
+      triggersOf(good)[0]!["debounce"] = ok;
+      const result = expectOk(compileDoc(good));
+      expect(result.config.triggers[0]!.debounceMs).toBe(ok === "10s" ? 10_000 : 15 * 60_000);
+    }
+  });
+
+  it("reports invalid duration syntax at the debounce path", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_synchronized";
+    triggersOf(doc)[0]!["debounce"] = "soon";
+    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "debounce"], /duration/);
+  });
+});

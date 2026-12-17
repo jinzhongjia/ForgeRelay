@@ -2931,3 +2931,84 @@ describe("panel prompt partials API", () => {
     expect((await jsonBody(await api(get(base), deps))).content).toBe("panel beta");
   });
 });
+
+describe("panel API: debounce waiting state (issue #32)", () => {
+  function seedDebounceRun(
+    ctx: TestContext,
+    overrides: { id: string; status?: string; debounceUntil: number | null },
+  ): string {
+    const receiptId = `receipt-${overrides.id}`;
+    seedReceipt(ctx, { id: receiptId, status: "processed" });
+    const runId = seedRun(ctx, {
+      id: overrides.id,
+      receipt_id: receiptId,
+      status: overrides.status ?? "accepted",
+      item_number: 5,
+      comment_id: null,
+    });
+    ctx.sql.run(
+      "UPDATE trigger_runs SET debounce_until = ?, debounce_started_at = ? WHERE id = ?",
+      overrides.debounceUntil,
+      ctx.now(),
+      runId,
+    );
+    return runId;
+  }
+
+  it("exposes debounceUntil only while undispatched and in the future in list, detail and device queue", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const deps = makeDeps(ctx, services);
+    const daemonId = seedDaemon(ctx);
+    services.connectedIds.add(daemonId);
+    const future = ctx.now() + 30_000;
+    const waitingId = seedDebounceRun(ctx, { id: "run-deb-wait", debounceUntil: future });
+    const pastId = seedDebounceRun(ctx, { id: "run-deb-past", debounceUntil: ctx.now() - 1 });
+    const dispatchedId = seedDebounceRun(ctx, {
+      id: "run-deb-dispatched",
+      debounceUntil: future,
+    });
+    ctx.sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) VALUES ('step-deb', ?, 0, 'review', 'exec-deb', 'spawning', ?, ?)",
+      dispatchedId,
+      ctx.now(),
+      ctx.now(),
+    );
+    ctx.sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('exec-deb', ?, 'step-deb', ?, 'spawning', '{}', 'hash', ?, ?, ?)",
+      dispatchedId,
+      daemonId,
+      ctx.now() + 3_600_000,
+      ctx.now(),
+      ctx.now(),
+    );
+    for (const id of [waitingId, pastId]) {
+      seedRouting(ctx, id);
+      ctx.sql.run(
+        "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES (?, ?, ?)",
+        id,
+        ctx.now(),
+        daemonId,
+      );
+    }
+
+    const list = await jsonBody(await api(get("/panel/api/runs"), deps));
+    const byId = new Map<string, any>(list.runs.map((run: any) => [run.id, run]));
+    expect(byId.get(waitingId).debounceUntil).toBe(future);
+    expect(byId.get(pastId).debounceUntil).toBeNull();
+    expect(byId.get(dispatchedId).debounceUntil).toBeNull();
+
+    const detail = await jsonBody(await api(get(`/panel/api/runs/${waitingId}`), deps));
+    expect(detail.run.debounceUntil).toBe(future);
+    const dispatchedDetail = await jsonBody(
+      await api(get(`/panel/api/runs/${dispatchedId}`), deps),
+    );
+    expect(dispatchedDetail.run.debounceUntil).toBeNull();
+
+    const queue = await jsonBody(await api(get(`/panel/api/devices/${daemonId}/queue`), deps));
+    const queuedById = new Map<string, any>(queue.queuedRuns.map((run: any) => [run.id, run]));
+    expect(queuedById.get(waitingId)?.debounceUntil).toBe(future);
+    expect(queuedById.get(pastId)?.debounceUntil).toBeNull();
+  });
+});
