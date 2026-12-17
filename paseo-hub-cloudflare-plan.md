@@ -75,7 +75,9 @@ Cron（每 10 分钟）─▶ hub.reconcile()  兜底唤醒 ──────�
 | `GET /api/daemons/socket`（WS 升级） | daemon 长连接，转发进 HubDO | Bearer credential + `x-paseo-daemon-id`，HubDO 内比对验证器 |
 | `PATCH/DELETE /api/daemons/{id}` | daemon 自行改权限 / 注销 | daemon credential |
 | 面板静态资源 + `/api/*` | 管理面板 | Cloudflare Access JWT + CSRF |
-| `/agent-executions/{id}/mcp` | agent 完成回调 | 按执行派生的 HMAC token（沿用 `completion-token.ts`） |
+| `/agent-executions/{id}/mcp`、`/agent-sessions/{id}/mcp` | agent 完成回调 / 会话工具 | 按执行/会话派生的 HMAC token（沿用 `completion-token.ts`） |
+
+两个 MCP 端点（issue #4）在 Bearer 鉴权和 JSON 解析之后、按请求选择协议纪元，不持久化任何客户端纪元状态：`initialize` 永远按旧版处理（支持 `2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`，最新优先，未知或缺失版本回退 `2025-11-25`，结果永不声明 `2026-07-28`）；其他请求若 `params._meta["io.modelcontextprotocol/protocolVersion"]` 存在或 `MCP-Protocol-Version` 头为 `2026-07-28`，则按无状态的 `2026-07-28` 校验收敛（Origin 必须属于 `PUBLIC_URL`；`Mcp-Method`、`Mcp-Name` 必填且与请求元数据镜像一致，`Mcp-Name` 支持 `=?base64?…?=` UTF-8；版本不匹配 `-32022`，`clientCapabilities` 必须为对象；仅支持 `server/discover`、`tools/list`、`tools/call`，通知返回 202；结果带 `resultType: "complete"` 与 `serverInfo`，`server/discover`/`tools/list` 带 `ttlMs`/`cacheScope`，现代纪元未知工具返回 `-32602`）。没有这些信号的请求完全保持旧版行为（`server/discover` 为方法不存在）。已鉴权的 GET/DELETE 返回 405 + `Allow: POST` 且不记录活动。两纪元共享同一套工具语义（reply 限额、live/归属检查、活动记录）；会话端点的未知工具检查不得绕过 executionId/会话归属检查，也不泄露外部执行是否存在。
 
 ### 2.3 关键流程（以"评论派发修复并开 PR"为例）
 

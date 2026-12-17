@@ -15,6 +15,22 @@ import {
   isTerminalExecutionStatus,
   recordExecutionActivity,
 } from "./lifecycle";
+import {
+  MCP_LEGACY_PROTOCOL_VERSIONS,
+  MCP_MODERN_CACHE_SCOPE,
+  MCP_MODERN_CACHE_TTL_MS,
+  MCP_MODERN_PROTOCOL_VERSION,
+  MCP_PROTOCOL_VERSION_FALLBACK as LEGACY_FALLBACK,
+  MCP_SERVER_INFO,
+  decorateModernResult,
+  isRecord,
+  negotiateLegacyProtocolVersion,
+  selectProtocolEra,
+  validateModernRequest,
+  type ModernRequest,
+} from "./mcp-protocol";
+
+export { MCP_SERVER_INFO };
 
 // Execution completion MCP endpoint (plan §5): JSON-RPC 2.0 over HTTP POST
 // at /agent-executions/{executionId}/mcp, Bearer = completion token.
@@ -23,13 +39,15 @@ import {
 // `.reference/hub/src/execution-capabilities/server.ts` (which serves the
 // same tools through the MCP SDK; ForgeRelay implements the stateless
 // JSON-RPC subset directly, per plan §5).
+//
+// Issue #4: the same routes also serve MCP protocol 2026-07-28 beside the
+// legacy versions. Authentication always runs first; era selection and
+// validation live in mcp-protocol.ts; both eras share callTool.
 
-/** Supported MCP protocol versions, newest first (F6). */
-export const MCP_PROTOCOL_VERSIONS: readonly string[] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+/** Supported legacy MCP protocol versions, newest first (F6). */
+export const MCP_PROTOCOL_VERSIONS: readonly string[] = MCP_LEGACY_PROTOCOL_VERSIONS;
 
-export const MCP_PROTOCOL_VERSION_FALLBACK = MCP_PROTOCOL_VERSIONS[0] as string;
-
-export const MCP_SERVER_INFO = { name: "forge-relay", version: "1.0.0" } as const;
+export const MCP_PROTOCOL_VERSION_FALLBACK = LEGACY_FALLBACK;
 
 /** F22: at most 5 reply calls per execution, 20,000 chars per reply body. */
 export const MCP_MAX_REPLIES_PER_EXECUTION = 5;
@@ -78,13 +96,6 @@ export const SESSION_EXECUTION_TOOLS = EXECUTION_TOOLS.map((tool) => ({
   },
 }));
 
-interface JsonRpcRequest {
-  jsonrpc?: unknown;
-  id?: unknown;
-  method?: unknown;
-  params?: unknown;
-}
-
 function bearerToken(request: Request): string | undefined {
   const header = request.headers.get("authorization") ?? undefined;
   if (header === undefined) return undefined;
@@ -97,10 +108,93 @@ function jsonRpcResult(id: unknown, result: unknown): Response {
 }
 
 function jsonRpcError(id: unknown, code: number, message: string): Response {
+  return jsonRpcErrorResponse(200, id, code, message);
+}
+
+function jsonRpcErrorResponse(
+  status: number,
+  id: unknown,
+  code: number,
+  message: string,
+  extra: { data?: Record<string, unknown>; headers?: Record<string, string> } = {},
+): Response {
+  const error: Record<string, unknown> = { code, message };
+  if (extra.data !== undefined) error.data = extra.data;
   return Response.json(
-    { jsonrpc: "2.0", id: id ?? null, error: { code, message } },
-    { status: 200 },
+    { jsonrpc: "2.0", id: id ?? null, error },
+    { status, ...(extra.headers === undefined ? {} : { headers: extra.headers }) },
   );
+}
+
+function modernResult(id: string | number, result: Record<string, unknown>): Response {
+  return jsonRpcResult(id, decorateModernResult(result));
+}
+
+function methodNotAllowedResponse(): Response {
+  return jsonRpcErrorResponse(405, null, -32600, "Method not allowed", {
+    headers: { Allow: "POST" },
+  });
+}
+
+function legacyEnvelope(body: unknown): {
+  method: string;
+  id: unknown;
+  params: Record<string, unknown>;
+} {
+  if (!isRecord(body)) return { method: "", id: null, params: {} };
+  const method = typeof body.method === "string" ? body.method : "";
+  const id = body.id ?? null;
+  const params = isRecord(body.params) ? body.params : {};
+  return { method, id, params };
+}
+
+function validateModernForRequest(
+  ctx: HubContext,
+  request: Request,
+  body: unknown,
+): ReturnType<typeof validateModernRequest> {
+  return validateModernRequest({
+    publicUrl: ctx.publicUrl,
+    originHeader: request.headers.get("origin"),
+    protocolVersionHeader: request.headers.get("mcp-protocol-version"),
+    methodHeader: request.headers.get("mcp-method"),
+    nameHeader: request.headers.get("mcp-name"),
+    body,
+  });
+}
+
+function modernValidationError(
+  error: Extract<ReturnType<typeof validateModernRequest>, { kind: "error" }>,
+): Response {
+  return jsonRpcErrorResponse(error.status, error.id, error.code, error.message, {
+    ...(error.data === undefined ? {} : { data: error.data }),
+  });
+}
+
+function modernDiscoverResult(): Record<string, unknown> {
+  return {
+    supportedVersions: [MCP_MODERN_PROTOCOL_VERSION],
+    capabilities: { tools: {} },
+    ttlMs: MCP_MODERN_CACHE_TTL_MS,
+    cacheScope: MCP_MODERN_CACHE_SCOPE,
+  };
+}
+
+function modernToolsListResult(tools: unknown): Record<string, unknown> {
+  return {
+    tools,
+    ttlMs: MCP_MODERN_CACHE_TTL_MS,
+    cacheScope: MCP_MODERN_CACHE_SCOPE,
+  };
+}
+
+function legacyInitializeResult(params: Record<string, unknown>): Record<string, unknown> {
+  const protocolVersion = negotiateLegacyProtocolVersion(params["protocolVersion"]);
+  return {
+    protocolVersion,
+    serverInfo: { name: MCP_SERVER_INFO.name, version: MCP_SERVER_INFO.version },
+    capabilities: { tools: {} },
+  };
 }
 
 function toolSuccess(text: string): Record<string, unknown> {
@@ -151,15 +245,75 @@ function replyFailureMessage(kind: FailureKind, reference: string): string {
   return shouldCorrelateFailure(kind) ? withReference(message, reference) : message;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 interface RunTargetRow {
   id: string;
   repo_full_name: string;
   installation_id: number;
   item_number: number | null;
+}
+
+interface ToolOutcome {
+  result: Record<string, unknown>;
+  /** Name of an unknown tool in the modern era, null for normal tool results. */
+  unknownTool: string | null;
+}
+
+function toolOutcome(result: Record<string, unknown>): ToolOutcome {
+  return { result, unknownTool: null };
+}
+
+async function handleModernExecution(
+  ctx: HubContext,
+  executionId: string,
+  request: ModernRequest,
+): Promise<Response> {
+  switch (request.method) {
+    case "server/discover":
+      return modernResult(request.id, modernDiscoverResult());
+    case "tools/list":
+      return modernResult(request.id, modernToolsListResult(EXECUTION_TOOLS));
+    case "tools/call": {
+      const outcome = await callTool(ctx, executionId, request.params);
+      if (outcome.unknownTool !== null) {
+        return jsonRpcErrorResponse(
+          200,
+          request.id,
+          -32602,
+          `Tool ${outcome.unknownTool} not found`,
+        );
+      }
+      return modernResult(request.id, outcome.result);
+    }
+    default:
+      return jsonRpcErrorResponse(404, request.id, -32601, `Method not found: ${request.method}`);
+  }
+}
+
+async function handleModernSession(
+  ctx: HubContext,
+  sessionId: string,
+  request: ModernRequest,
+): Promise<Response> {
+  switch (request.method) {
+    case "server/discover":
+      return modernResult(request.id, modernDiscoverResult());
+    case "tools/list":
+      return modernResult(request.id, modernToolsListResult(SESSION_EXECUTION_TOOLS));
+    case "tools/call": {
+      const outcome = await invokeSessionTool(ctx, sessionId, request.params);
+      if (outcome.unknownTool !== null) {
+        return jsonRpcErrorResponse(
+          200,
+          request.id,
+          -32602,
+          `Tool ${outcome.unknownTool} not found`,
+        );
+      }
+      return modernResult(request.id, outcome.result);
+    }
+    default:
+      return jsonRpcErrorResponse(404, request.id, -32601, `Method not found: ${request.method}`);
+  }
 }
 
 export async function handleMcp(
@@ -176,13 +330,15 @@ export async function handleMcp(
   ) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  if (request.method !== "POST") return methodNotAllowedResponse();
   // Issue #29: an authenticated Hub MCP call is activity (throttled;
-  // a no-op once the execution is terminal).
+  // a no-op once the execution is terminal). 405 responses above are not
+  // activity.
   recordExecutionActivity(ctx, executionId);
 
-  let body: JsonRpcRequest;
+  let body: unknown;
   try {
-    body = (await request.json()) as JsonRpcRequest;
+    body = await request.json();
   } catch {
     return Response.json(
       {
@@ -194,32 +350,33 @@ export async function handleMcp(
     );
   }
 
-  const method = typeof body.method === "string" ? body.method : "";
-  const id = body.id ?? null;
-  const params = isRecord(body.params) ? body.params : {};
+  const protocolHeader = request.headers.get("mcp-protocol-version");
+  if (selectProtocolEra(protocolHeader, body) === "modern") {
+    const validated = validateModernForRequest(ctx, request, body);
+    if (validated.kind === "error") return modernValidationError(validated);
+    if (validated.kind === "notification") return new Response(null, { status: 202 });
+    return handleModernExecution(ctx, executionId, validated);
+  }
+
+  const envelope = legacyEnvelope(body);
+  const method = envelope.method;
+  const id = envelope.id;
+  const params = envelope.params;
 
   if (method.startsWith("notifications/")) {
     return new Response(null, { status: 202 });
   }
 
   switch (method) {
-    case "initialize": {
+    case "initialize":
       // F6: echo the client's version when supported, else the newest.
-      const requested = params["protocolVersion"];
-      const protocolVersion =
-        typeof requested === "string" && MCP_PROTOCOL_VERSIONS.includes(requested)
-          ? requested
-          : MCP_PROTOCOL_VERSION_FALLBACK;
-      return jsonRpcResult(id, {
-        protocolVersion,
-        serverInfo: { name: MCP_SERVER_INFO.name, version: MCP_SERVER_INFO.version },
-        capabilities: { tools: {} },
-      });
-    }
+      return jsonRpcResult(id, legacyInitializeResult(params));
     case "tools/list":
       return jsonRpcResult(id, { tools: EXECUTION_TOOLS });
-    case "tools/call":
-      return jsonRpcResult(id, await callTool(ctx, executionId, params));
+    case "tools/call": {
+      const outcome = await callTool(ctx, executionId, params);
+      return jsonRpcResult(id, outcome.result);
+    }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
   }
@@ -239,17 +396,19 @@ export async function handleSessionMcp(
   ) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  if (request.method !== "POST") return methodNotAllowedResponse();
 
-  let body: JsonRpcRequest;
+  let body: unknown;
   try {
-    body = (await request.json()) as JsonRpcRequest;
+    body = await request.json();
   } catch {
     return jsonRpcError(null, -32700, "Parse error");
   }
 
-  const method = typeof body.method === "string" ? body.method : "";
-  const id = body.id ?? null;
-  const params = isRecord(body.params) ? body.params : {};
+  const envelope = legacyEnvelope(body);
+  const method = envelope.method;
+  const id = envelope.id;
+  const params = envelope.params;
 
   // Issue #29: an authenticated session MCP call is activity. Session-
   // level calls touch every live execution in the session; tools/call
@@ -260,58 +419,65 @@ export async function handleSessionMcp(
     }
   }
 
+  const protocolHeader = request.headers.get("mcp-protocol-version");
+  if (selectProtocolEra(protocolHeader, body) === "modern") {
+    const validated = validateModernForRequest(ctx, request, body);
+    if (validated.kind === "error") return modernValidationError(validated);
+    if (validated.kind === "notification") return new Response(null, { status: 202 });
+    return handleModernSession(ctx, sessionId, validated);
+  }
+
   if (method.startsWith("notifications/")) {
     return new Response(null, { status: 202 });
   }
 
   switch (method) {
-    case "initialize": {
-      const requested = params["protocolVersion"];
-      const protocolVersion =
-        typeof requested === "string" && MCP_PROTOCOL_VERSIONS.includes(requested)
-          ? requested
-          : MCP_PROTOCOL_VERSION_FALLBACK;
-      return jsonRpcResult(id, {
-        protocolVersion,
-        serverInfo: { name: MCP_SERVER_INFO.name, version: MCP_SERVER_INFO.version },
-        capabilities: { tools: {} },
-      });
-    }
+    case "initialize":
+      return jsonRpcResult(id, legacyInitializeResult(params));
     case "tools/list":
       return jsonRpcResult(id, { tools: SESSION_EXECUTION_TOOLS });
     case "tools/call": {
-      const name = typeof params["name"] === "string" ? params["name"] : "";
-      const args = isRecord(params["arguments"]) ? params["arguments"] : {};
-      const executionId = typeof args["executionId"] === "string" ? args["executionId"] : "";
-      if (executionId === "") {
-        return jsonRpcResult(id, toolFailure("A valid executionId is required"));
-      }
-      const execution = getExecution(ctx, executionId);
-      if (
-        execution === undefined ||
-        execution.agentSessionId !== sessionId ||
-        isTerminalExecutionStatus(execution.status)
-      ) {
-        return jsonRpcResult(id, toolFailure("Execution is not live in this agent session"));
-      }
-      recordExecutionActivity(ctx, executionId);
-      const { executionId: _executionId, ...rest } = args;
-      return jsonRpcResult(id, await callTool(ctx, executionId, { name, arguments: rest }));
+      const outcome = await invokeSessionTool(ctx, sessionId, params);
+      return jsonRpcResult(id, outcome.result);
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
   }
 }
 
+async function invokeSessionTool(
+  ctx: HubContext,
+  sessionId: string,
+  params: Record<string, unknown>,
+): Promise<ToolOutcome> {
+  const name = typeof params["name"] === "string" ? params["name"] : "";
+  const args = isRecord(params["arguments"]) ? params["arguments"] : {};
+  const executionId = typeof args["executionId"] === "string" ? args["executionId"] : "";
+  if (executionId === "") {
+    return toolOutcome(toolFailure("A valid executionId is required"));
+  }
+  const execution = getExecution(ctx, executionId);
+  if (
+    execution === undefined ||
+    execution.agentSessionId !== sessionId ||
+    isTerminalExecutionStatus(execution.status)
+  ) {
+    return toolOutcome(toolFailure("Execution is not live in this agent session"));
+  }
+  recordExecutionActivity(ctx, executionId);
+  const { executionId: _executionId, ...rest } = args;
+  return callTool(ctx, executionId, { name, arguments: rest });
+}
+
 async function callTool(
   ctx: HubContext,
   executionId: string,
   params: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
+): Promise<ToolOutcome> {
   const execution = getExecution(ctx, executionId);
-  if (execution === undefined) return toolFailure("Execution not found");
+  if (execution === undefined) return toolOutcome(toolFailure("Execution not found"));
   if (isTerminalExecutionStatus(execution.status)) {
-    return toolFailure("Execution is not live");
+    return toolOutcome(toolFailure("Execution is not live"));
   }
 
   const name = typeof params["name"] === "string" ? params["name"] : "";
@@ -322,12 +488,16 @@ async function callTool(
     // `content`, accepted here as a compatible alias.
     const replyBody = typeof args["body"] === "string" ? args["body"] : args["content"];
     if (typeof replyBody !== "string" || replyBody === "") {
-      return toolFailure("Invalid arguments for tool: reply requires a non-empty body");
+      return toolOutcome(
+        toolFailure("Invalid arguments for tool: reply requires a non-empty body"),
+      );
     }
     // F22: per-execution reply limits — over the limit is a tool error.
     if (replyBody.length > MCP_MAX_REPLY_CHARS) {
-      return toolFailure(
-        `Invalid arguments for tool: reply body exceeds ${MCP_MAX_REPLY_CHARS} characters`,
+      return toolOutcome(
+        toolFailure(
+          `Invalid arguments for tool: reply body exceeds ${MCP_MAX_REPLY_CHARS} characters`,
+        ),
       );
     }
     const replyCount =
@@ -335,8 +505,10 @@ async function callTool(
         ? execution.launchIntent._replyCount
         : 0;
     if (replyCount >= MCP_MAX_REPLIES_PER_EXECUTION) {
-      return toolFailure(
-        `Reply limit reached for this execution (max ${MCP_MAX_REPLIES_PER_EXECUTION} replies)`,
+      return toolOutcome(
+        toolFailure(
+          `Reply limit reached for this execution (max ${MCP_MAX_REPLIES_PER_EXECUTION} replies)`,
+        ),
       );
     }
     const run = ctx.sql.one<RunTargetRow>(
@@ -344,7 +516,7 @@ async function callTool(
       execution.runId,
     );
     if (run === undefined || run.item_number === null) {
-      return toolFailure("Execution has no issue or pull request to reply to");
+      return toolOutcome(toolFailure("Execution has no issue or pull request to reply to"));
     }
     try {
       await ctx.github.createComment(
@@ -366,7 +538,7 @@ async function callTool(
         reference,
         fields: { executionId, runId: run.id },
       });
-      return toolFailure(replyFailureMessage(report.kind, report.reference));
+      return toolOutcome(toolFailure(replyFailureMessage(report.kind, report.reference)));
     }
     // Count only replies that were actually posted (F22).
     const merged = { ...execution.launchIntent, _replyCount: replyCount + 1 };
@@ -375,33 +547,37 @@ async function callTool(
       JSON.stringify(merged),
       executionId,
     );
-    return toolSuccess("Output sent");
+    return toolOutcome(toolSuccess("Output sent"));
   }
 
   if (name === "finish_execution") {
     const status = args["status"];
     const summary = args["summary"];
     if (status !== "succeeded" && status !== "failed") {
-      return toolFailure(
-        "Invalid arguments for tool: finish_execution requires status succeeded or failed",
+      return toolOutcome(
+        toolFailure(
+          "Invalid arguments for tool: finish_execution requires status succeeded or failed",
+        ),
       );
     }
     if (typeof summary !== "string") {
-      return toolFailure("Invalid arguments for tool: finish_execution requires a summary");
+      return toolOutcome(
+        toolFailure("Invalid arguments for tool: finish_execution requires a summary"),
+      );
     }
     try {
       await finishExecution(ctx, executionId, status, summary);
     } catch {
-      return toolFailure("Execution could not be finished.");
+      return toolOutcome(toolFailure("Execution could not be finished."));
     }
     const current = getExecution(ctx, executionId);
     if (current !== undefined && current.status === status) {
-      return toolSuccess("Execution finished");
+      return toolOutcome(toolSuccess("Execution finished"));
     }
-    return toolFailure("Execution could not be finished because its state changed.");
+    return toolOutcome(toolFailure("Execution could not be finished because its state changed."));
   }
 
-  return toolFailure(`Tool ${name} not found`);
+  return { result: toolFailure(`Tool ${name} not found`), unknownTool: name };
 }
 
 /** Alias. */
