@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 import { createContext, createSignal, For, onCleanup, useContext } from "solid-js";
 import { CircleCheck, CircleX, Info, X } from "lucide-solid";
+import { useI18n } from "../i18n";
 import { Button } from "./Button";
 
 export type ToastKind = "success" | "error" | "info";
@@ -33,6 +34,7 @@ export function useToast(): ToastApi {
 }
 
 export function ToastProvider(props: { children: JSX.Element }) {
+  const { t } = useI18n();
   const [toasts, setToasts] = createSignal<ToastItem[]>([]);
   let nextId = 1;
   const timers = new Map<number, number>();
@@ -89,7 +91,7 @@ export function ToastProvider(props: { children: JSX.Element }) {
               <Button
                 variant="ghost"
                 size="sm"
-                ariaLabel="关闭通知"
+                ariaLabel={t("common.closeToast")}
                 onClick={() => dismiss(toast.id)}
               >
                 <X size={14} />

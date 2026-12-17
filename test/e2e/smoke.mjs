@@ -270,7 +270,7 @@ async function main() {
               `attempt 1: unexpected code: ${text.slice(0, 300)}`,
             );
             assert(
-              body.error?.message === "用户名、密码或验证码错误",
+              body.error?.message === "Invalid username, password, or verification code",
               `attempt 1: expected the generic credential error, got: ${text.slice(0, 300)}`,
             );
           } else if (attempt < 6) {
@@ -799,7 +799,7 @@ async function main() {
               /\/issues\/1\/comments$/u.test(r.path) &&
               typeof r.body?.body === "string" &&
               r.body.body.includes("Fixed it in smoke test") &&
-              r.body.body.includes("🤖 ForgeRelay · ✅ 已完成") &&
+              r.body.body.includes("🤖 ForgeRelay · ✅ Completed") &&
               r.body.body.includes("<!-- forge:reply -->"),
           ),
         15_000,
@@ -825,7 +825,7 @@ async function main() {
 
     // (g2) manual stop from the panel -------------------------------------
     await step(
-      "(g2) POST /runs/:id/stop cancels the live run, sends cancel_agent and posts the Chinese stop comment with -1",
+      "(g2) POST /runs/:id/stop cancels the live run, sends cancel_agent and posts the stop comment with -1",
       async () => {
         const deliveryId2 = randomUUID();
         const rawPayload2 = JSON.stringify({
@@ -937,10 +937,10 @@ async function main() {
                 r.method === "POST" &&
                 /\/issues\/2\/comments$/u.test(r.path) &&
                 typeof r.body?.body === "string" &&
-                r.body.body.includes("运行已在面板中手动停止"),
+                r.body.body.includes("Run stopped manually in the panel."),
             ),
           15_000,
-          "Chinese stop comment on GitHub",
+          "stop comment on GitHub",
         );
         await waitFor(
           () =>

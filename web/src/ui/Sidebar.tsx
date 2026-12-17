@@ -20,27 +20,28 @@ import {
 import { api as defaultApi } from "../api/client";
 import type { ApiClient } from "../api/client";
 import { useAuth } from "../auth/context";
+import { useI18n, type TranslationKey } from "../i18n";
 import { Button } from "./Button";
 
 interface NavItem {
   href: string;
-  label: string;
+  labelKey: TranslationKey;
   icon: Component<{ class?: string; size?: number }>;
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { href: "/", label: "首页", icon: House },
-  { href: "/devices", label: "设备", icon: MonitorSmartphone },
-  { href: "/github", label: "GitHub", icon: GitBranch },
-  { href: "/webhooks", label: "Webhooks", icon: Zap },
-  { href: "/config", label: "配置", icon: SlidersHorizontal },
-  { href: "/partials", label: "提示词片段", icon: FileText },
-  { href: "/simulator", label: "模拟器", icon: FlaskConical },
-  { href: "/activity", label: "活动", icon: Activity },
-  { href: "/inbox", label: "未匹配", icon: Inbox },
-  { href: "/system", label: "系统", icon: ServerCog },
-  { href: "/account", label: "账户与安全", icon: ShieldCheck },
-  { href: "/device", label: "设备授权", icon: KeyRound },
+  { href: "/", labelKey: "nav.home", icon: House },
+  { href: "/devices", labelKey: "nav.devices", icon: MonitorSmartphone },
+  { href: "/github", labelKey: "nav.github", icon: GitBranch },
+  { href: "/webhooks", labelKey: "nav.webhooks", icon: Zap },
+  { href: "/config", labelKey: "nav.config", icon: SlidersHorizontal },
+  { href: "/partials", labelKey: "nav.partials", icon: FileText },
+  { href: "/simulator", labelKey: "nav.simulator", icon: FlaskConical },
+  { href: "/activity", labelKey: "nav.activity", icon: Activity },
+  { href: "/inbox", labelKey: "nav.inbox", icon: Inbox },
+  { href: "/system", labelKey: "nav.system", icon: ServerCog },
+  { href: "/account", labelKey: "nav.account", icon: ShieldCheck },
+  { href: "/device", labelKey: "nav.device", icon: KeyRound },
 ];
 
 /** Strip the /panel base when present so active-state checks work either way. */
@@ -59,6 +60,7 @@ export function Sidebar(props: { children: JSX.Element; client?: ApiClient }) {
   const location = useLocation();
   const navigate = useNavigate();
   const auth = useAuth();
+  const { t } = useI18n();
   const client = props.client ?? defaultApi;
   const [loggingOut, setLoggingOut] = createSignal(false);
 
@@ -89,10 +91,10 @@ export function Sidebar(props: { children: JSX.Element; client?: ApiClient }) {
           </span>
           <span class="brand-text">
             <span class="brand-name">ForgeRelay</span>
-            <span class="brand-sub">Paseo Hub 管理面板</span>
+            <span class="brand-sub">{t("nav.brandSubtitle")}</span>
           </span>
         </div>
-        <nav class="side-nav" aria-label="主导航">
+        <nav class="side-nav" aria-label={t("nav.ariaLabel")}>
           <For each={NAV_ITEMS}>
             {(item) => {
               const Icon = item.icon;
@@ -106,7 +108,7 @@ export function Sidebar(props: { children: JSX.Element; client?: ApiClient }) {
                   aria-current={active() ? "page" : undefined}
                 >
                   <Icon size={18} />
-                  <span>{item.label}</span>
+                  <span>{t(item.labelKey)}</span>
                 </A>
               );
             }}
@@ -126,7 +128,7 @@ export function Sidebar(props: { children: JSX.Element; client?: ApiClient }) {
               onClick={() => void logout()}
             >
               <LogOut size={14} />
-              退出登录
+              {t("auth.logout")}
             </Button>
           </span>
         </div>

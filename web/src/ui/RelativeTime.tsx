@@ -1,4 +1,5 @@
 import { createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { useI18n } from "../i18n";
 import { formatDateTime, relativeText } from "./time";
 
 export interface RelativeTimeProps {
@@ -6,8 +7,9 @@ export interface RelativeTimeProps {
   class?: string;
 }
 
-/** "3 分钟前" relative label; the full timestamp is on hover. Refreshes periodically. */
+/** Localized relative label; the full timestamp is on hover. Refreshes periodically. */
 export function RelativeTime(props: RelativeTimeProps) {
+  const { locale, t } = useI18n();
   const [now, setNow] = createSignal(Date.now());
   let timer: number | undefined;
 
@@ -18,8 +20,8 @@ export function RelativeTime(props: RelativeTimeProps) {
     if (timer !== undefined) window.clearInterval(timer);
   });
 
-  const text = createMemo(() => relativeText(props.time, now()));
-  const full = createMemo(() => formatDateTime(props.time ?? null));
+  const text = createMemo(() => relativeText(props.time, now(), locale(), t("time.justNow")));
+  const full = createMemo(() => formatDateTime(props.time ?? null, locale()));
 
   return (
     <time

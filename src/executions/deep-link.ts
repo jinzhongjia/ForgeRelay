@@ -1,4 +1,4 @@
-// Pure builder for "在 Paseo 中打开" deep links (issue #5).
+// Pure builder for "Open in Paseo" deep links (issue #5).
 //
 // Both values come from daemon-reported data, so treat them as untrusted:
 // only a conservative id charset/length is accepted and the output scheme

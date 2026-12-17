@@ -1,5 +1,6 @@
 import type { JSX } from "solid-js";
 import { For, Match, Show, Switch } from "solid-js";
+import { useI18n } from "../i18n";
 import { EmptyState } from "./EmptyState";
 
 export interface TableColumn {
@@ -29,6 +30,7 @@ function alignClass(column: TableColumn): string {
  * loading state, and a single empty-state row.
  */
 export function Table(props: TableProps) {
+  const { t } = useI18n();
   const colCount = () => Math.max(1, props.columns.length);
   return (
     <div class="table-wrap">
@@ -68,7 +70,7 @@ export function Table(props: TableProps) {
                 <td colspan={colCount()}>
                   <EmptyState
                     compact
-                    title={props.emptyTitle ?? "暂无数据"}
+                    title={props.emptyTitle ?? t("common.emptyData")}
                     description={props.emptyDescription}
                     action={props.emptyAction}
                   />

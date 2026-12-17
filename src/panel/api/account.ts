@@ -29,6 +29,8 @@ import { getAccountById, isAccountLocked, resetAuthFailures } from "../../auth/s
 import { base32Decode, generateTotpSecret, otpauthUrl, verifyTotpCode } from "../../auth/totp";
 import { decryptToken, encryptToken } from "../../security/crypto";
 import { audit } from "../../hub/audit";
+import { SUPPORTED_LOCALES, negotiateRequestLocale } from "../../i18n/core/locales";
+import { i18nPreferenceSnapshot, writeI18nPreferences } from "../../i18n/preferences";
 import {
   consumeAccountRecoveryCode,
   failAccountAuth,
@@ -59,6 +61,7 @@ import type {
   SessionsResponse,
   TotpResetConfirmResponse,
   TotpResetStartResponse,
+  UpdateLocaleResponse,
 } from "./types";
 
 // Account endpoints (docs/auth-plan.md §4): everything here requires a
@@ -77,6 +80,38 @@ function requireAccount(ac: PanelApiContext, accountId: string) {
   const account = getAccountById(ac.ctx.sql, accountId);
   if (account === undefined) throw notFound("account not found");
   return account;
+}
+
+// --- Locale preferences -----------------------------------------------------------
+
+const updateLocaleSchema = z.strictObject({
+  panelLocale: z.union([z.literal("system"), z.enum(SUPPORTED_LOCALES)]),
+  githubLocale: z.enum(SUPPORTED_LOCALES),
+});
+
+export function handleUpdateLocale(ac: PanelApiContext, rawBody: unknown): Response {
+  const { username } = requireSessionAccount(ac);
+  const input = parseWith(updateLocaleSchema, rawBody);
+  writeI18nPreferences(ac.ctx.sql, {
+    panelPreference: input.panelLocale,
+    githubLocale: input.githubLocale,
+  });
+  audit(ac.ctx, username, "account.locale.update", null, {
+    ip: clientIp(ac.request),
+    panelLocale: input.panelLocale,
+    githubLocale: input.githubLocale,
+  });
+  const body: UpdateLocaleResponse = {
+    ok: true,
+    i18n: i18nPreferenceSnapshot(
+      ac.ctx.sql,
+      negotiateRequestLocale(
+        ac.request.headers.get("x-forge-locale"),
+        ac.request.headers.get("accept-language"),
+      ),
+    ),
+  };
+  return jsonResponse(body);
 }
 
 // --- Sessions -------------------------------------------------------------------
@@ -165,7 +200,9 @@ export async function handleChangePassword(
   }
   const issues = validatePasswordPolicy(input.newPassword, account.username);
   if (issues.length > 0) {
-    throw new ApiError(400, "validation_failed", "密码不符合策略", { issues });
+    throw new ApiError(400, "validation_failed", "Password does not meet the password policy", {
+      issues,
+    });
   }
   const newHash = await hashPassword(input.newPassword, pepperOf(ac), {
     iterations: passwordIterationsOf(ac),

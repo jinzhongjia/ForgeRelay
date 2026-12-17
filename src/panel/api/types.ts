@@ -1,3 +1,5 @@
+import type { SupportedLocale as CoreSupportedLocale } from "../../i18n/core/locales";
+
 /**
  * Shared request/response types for the panel JSON API (`/panel/api/*`,
  * docs/panel-spa-plan.md §3). This module is type-only by design: it has no
@@ -71,11 +73,23 @@ export interface PageQuery {
 // valid and with 401 (username: null) when it is not — the status tells
 // the SPA to show the login or setup page, `setupRequired` says which.
 
+export type SupportedLocale = CoreSupportedLocale;
+export type PanelLocalePreference = "system" | SupportedLocale;
+
+export interface I18nSettings {
+  panelPreference: PanelLocalePreference;
+  resolvedPanelLocale: SupportedLocale;
+  githubLocale: SupportedLocale;
+  availableLocales: readonly SupportedLocale[];
+}
+
 export interface MeResponse {
   /** Signed-in username, or null when unauthenticated (401 responses). */
   username: string | null;
   /** True while no account exists yet (first-time setup is required). */
   setupRequired: boolean;
+  /** Locale preferences and the server-resolved panel locale. */
+  i18n: I18nSettings;
   /**
    * @deprecated Legacy Access-era fields. The server no longer returns
    * them; they stay optional here only so the not-yet-migrated SPA keeps
@@ -148,6 +162,16 @@ export interface BreakGlassResetResponse {
 }
 
 // --- Account -----------------------------------------------------------------
+
+export interface UpdateLocaleRequest {
+  panelLocale: PanelLocalePreference;
+  githubLocale: SupportedLocale;
+}
+
+export interface UpdateLocaleResponse {
+  ok: true;
+  i18n: I18nSettings;
+}
 
 export interface SessionItem {
   /** Session id_hash (safe to display/revoke by; never a credential). */

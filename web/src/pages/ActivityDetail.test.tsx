@@ -137,12 +137,12 @@ describe("buildTimeline (S2)", () => {
     const steps = buildTimeline(
       detailWith({ status: "queued", dispatchedAt: null, startedAt: null, finishedAt: null }),
     );
-    expect(steps.map((s) => [s.label, s.state])).toEqual([
-      ["已受理", "done"],
-      ["已路由", "done"],
-      ["已派发", "todo"],
-      ["运行中", "todo"],
-      ["已完成", "todo"],
+    expect(steps.map((s) => [s.labelKey, s.state])).toEqual([
+      ["activityDetail.timelineAccepted", "done"],
+      ["activityDetail.timelineRouted", "done"],
+      ["activityDetail.timelineDispatched", "todo"],
+      ["activityDetail.timelineRunning", "todo"],
+      ["activityDetail.timelineFinished", "todo"],
     ]);
     const last = steps[steps.length - 1]!;
     expect(last.at).toBeNull();
@@ -155,7 +155,7 @@ describe("buildTimeline (S2)", () => {
     );
     const last = steps[steps.length - 1]!;
     expect(last.detail).toBeUndefined();
-    expect(last.label).not.toBe("已受理");
+    expect(last.labelKey).not.toBe("activityDetail.timelineAccepted");
   });
 
   it("running run: 运行中 is current once startedAt exists", () => {

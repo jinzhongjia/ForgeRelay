@@ -66,7 +66,7 @@ export function daemonSlugWarnings(
         path: ["environments", index, "daemon"],
         message:
           `environment ${environment.name} daemon slug "${environment.daemon}" is not an enrolled active daemon; ` +
-          `pair the device first and copy its slug from the 设备 page`,
+          `pair the device first and copy its slug from the Devices page`,
       });
     }
   });

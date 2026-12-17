@@ -20,8 +20,9 @@ import {
   parseWith,
   type PanelApiContext,
 } from "./http";
+import { negotiateRequestLocale } from "../../i18n/core/locales";
 import {
-  STARTER_YAML,
+  starterYamlForLocale,
   attemptConfigSave,
   getActiveYaml,
   knownActiveDaemonSlugs,
@@ -102,8 +103,11 @@ export function handleListConfigs(ac: PanelApiContext): Response {
 }
 
 export function handleStarterConfig(ac: PanelApiContext): Response {
-  void ac;
-  return jsonResponse({ yaml: STARTER_YAML });
+  const locale = negotiateRequestLocale(
+    ac.request.headers.get("x-forge-locale"),
+    ac.request.headers.get("accept-language"),
+  );
+  return jsonResponse({ yaml: starterYamlForLocale(locale) });
 }
 
 export function handleGetConfig(ac: PanelApiContext, projectId: string): Response {

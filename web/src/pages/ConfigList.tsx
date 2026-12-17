@@ -26,6 +26,7 @@ import {
   trackResourceUpdated,
   usePageTitle,
 } from "./format";
+import { useI18n } from "../i18n";
 
 /** Extract the repo from a YAML document's top-level `repo:` line (import helper). */
 export function repoFromYaml(yaml: string): string | null {
@@ -34,7 +35,8 @@ export function repoFromYaml(yaml: string): string | null {
 }
 
 export function ConfigListPage() {
-  usePageTitle("配置");
+  const { t } = useI18n();
+  usePageTitle(() => t("config.title"));
   const toast = useToast();
   const navigate = useNavigate();
   const [configsRes, { refetch, mutate }] = createResource(() => api.configs());
@@ -69,12 +71,12 @@ export function ConfigListPage() {
       try {
         yaml = await file.text();
       } catch {
-        setImportError("读取导入文件失败");
+        setImportError(t("config.importReadFailed"));
         return;
       }
     }
     if (yaml.trim() === "") {
-      setImportError("导入内容为空：请粘贴 YAML 或选择文件");
+      setImportError(t("config.importEmpty"));
       return;
     }
     setImporting(true);
@@ -89,13 +91,13 @@ export function ConfigListPage() {
         note: importNote().trim() !== "" ? importNote() : null,
         ...(existing !== undefined ? { projectId: existing.id } : {}),
       });
-      toast.success(`导入已保存为版本 ${saved.version}`);
+      toast.success(t("config.importSaved", { version: saved.version }));
       setImportOpen(false);
       void refetch();
       navigate(`/config/${seg(saved.projectId)}`);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        setImportError("导入被拒：版本冲突，请打开对应配置项目先对比当前生效版本");
+        setImportError(t("config.importConflict"));
       } else if (
         error instanceof ApiError &&
         error.details !== null &&
@@ -110,11 +112,14 @@ export function ConfigListPage() {
         const first = errors?.[0];
         setImportError(
           first !== undefined
-            ? `导入校验失败（${first.path.join(".")}: ${first.message}）`
-            : "导入校验失败",
+            ? t("config.importValidationFailedAt", {
+                path: first.path.join("."),
+                message: first.message,
+              })
+            : t("config.importValidationFailed"),
         );
       } else {
-        setImportError(errorMessage(error, "导入失败"));
+        setImportError(errorMessage(error, t("config.importFailed"), t));
       }
     } finally {
       setImporting(false);
@@ -124,8 +129,8 @@ export function ConfigListPage() {
   return (
     <>
       <PageHeader
-        title="配置"
-        description="每个仓库一份配置，保存生成新版本，历史版本可回滚生效。"
+        title={t("config.title")}
+        description={t("config.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
         actions={
@@ -138,11 +143,11 @@ export function ConfigListPage() {
               }}
             >
               <Upload size={16} />
-              导入 YAML
+              {t("config.import")}
             </Button>
             <A href="/config/new" class={buttonClass({ variant: "primary" })}>
               <Plus size={16} />
-              新建配置
+              {t("config.new")}
             </A>
           </>
         }
@@ -151,18 +156,18 @@ export function ConfigListPage() {
         <Match when={configsRes.loading && configsRes.latest === undefined}>
           <Table
             loading
-            caption="配置项目"
+            caption={t("config.list")}
             columns={[
-              { label: "仓库" },
-              { label: "生效版本" },
-              { label: "更新时间" },
-              { label: "操作" },
+              { label: t("table.repository") },
+              { label: t("config.activeVersion") },
+              { label: t("common.updatedAtLabel") },
+              { label: t("table.actions") },
             ]}
           />
         </Match>
         <Match when={configsRes.error !== undefined}>
           <ErrorState
-            message={errorMessage(configsRes.error, "配置列表加载失败")}
+            message={errorMessage(configsRes.error, t("config.loadFailed"), t)}
             onRetry={() => void refetch()}
           />
         </Match>
@@ -170,15 +175,15 @@ export function ConfigListPage() {
           <Show when={configsRes()}>
             {(data) => (
               <Table
-                caption="配置项目"
+                caption={t("config.list")}
                 empty={data().projects.length === 0}
-                emptyTitle="暂无配置项目"
-                emptyDescription="点击「新建配置」从模板开始，或导入一份 YAML 作为新项目。"
+                emptyTitle={t("config.noProjects")}
+                emptyDescription={t("config.noProjectsDescription")}
                 columns={[
-                  { label: "仓库" },
-                  { label: "生效版本" },
-                  { label: "更新时间" },
-                  { label: "操作" },
+                  { label: t("table.repository") },
+                  { label: t("config.activeVersion") },
+                  { label: t("common.updatedAtLabel") },
+                  { label: t("table.actions") },
                 ]}
               >
                 <For each={data().projects}>
@@ -188,7 +193,9 @@ export function ConfigListPage() {
                         <A href={`/config/${seg(project.id)}`}>{project.repo}</A>
                       </td>
                       <td>
-                        {project.activeVersion === null ? "（无）" : `v${project.activeVersion}`}
+                        {project.activeVersion === null
+                          ? t("config.none")
+                          : `v${project.activeVersion}`}
                       </td>
                       <td>
                         <RelativeTime time={project.updatedAt} />
@@ -200,14 +207,14 @@ export function ConfigListPage() {
                             class={buttonClass({ variant: "ghost", size: "sm" })}
                           >
                             <Pencil size={14} />
-                            编辑
+                            {t("config.edit")}
                           </A>
                           <a
                             href={configExportUrl(project.id)}
                             class={buttonClass({ variant: "ghost", size: "sm" })}
                           >
                             <Download size={14} />
-                            导出
+                            {t("config.export")}
                           </a>
                         </span>
                       </td>
@@ -222,18 +229,18 @@ export function ConfigListPage() {
 
       <Dialog
         open={importOpen()}
-        title="导入 YAML"
-        description="粘贴或上传 YAML 导入；仓库已存在时基于当前生效版本保存为新版本，校验通过才保存。"
+        title={t("config.import")}
+        description={t("config.importDescription")}
         wide
         onClose={() => setImportOpen(false)}
         footer={
           <>
             <Button variant="ghost" onClick={() => setImportOpen(false)}>
-              取消
+              {t("action.cancel")}
             </Button>
             <Button loading={importing()} disabled={importing()} onClick={() => void doImport()}>
               <Upload size={16} />
-              导入并保存
+              {t("config.importAndSave")}
             </Button>
           </>
         }
@@ -243,22 +250,22 @@ export function ConfigListPage() {
             {importError()}
           </p>
         </Show>
-        <Field label="粘贴 YAML" id="list-import-yaml">
+        <Field label={t("config.pasteYaml")} id="list-import-yaml">
           <Textarea
             id="list-import-yaml"
             rows={8}
             class="mono-area"
             value={importText()}
-            placeholder="repo: owner/repo …"
+            placeholder={t("config.yamlPlaceholder")}
             onInput={(event) => setImportText(event.currentTarget.value)}
           />
         </Field>
         <Show when={importPreview().trim() !== ""}>
-          <Field label="预览（只读）">
-            <CodeBlock code={importPreview()} title="导入 YAML 预览" lang="yaml" wrap />
+          <Field label={t("config.preview")}>
+            <CodeBlock code={importPreview()} title={t("config.previewTitle")} lang="yaml" wrap />
           </Field>
         </Show>
-        <Field label="或上传文件" id="list-import-file">
+        <Field label={t("config.uploadFile")} id="list-import-file">
           <input
             id="list-import-file"
             type="file"
@@ -278,11 +285,11 @@ export function ConfigListPage() {
             }}
           />
         </Field>
-        <Field label="备注（可选）" id="list-import-note">
+        <Field label={t("config.importNote")} id="list-import-note">
           <Input
             id="list-import-note"
             value={importNote()}
-            placeholder="本次导入说明"
+            placeholder={t("config.importNotePlaceholder")}
             onInput={(event) => setImportNote(event.currentTarget.value)}
           />
         </Field>

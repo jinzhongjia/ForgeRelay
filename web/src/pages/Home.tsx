@@ -25,20 +25,24 @@ import {
   usePageTitle,
 } from "./format";
 import { CopyButton } from "../ui/CopyButton";
+import { useI18n } from "../i18n";
+import { closeParenFor, openParenFor } from "../i18n/format";
 
 function RunIdCell(props: { run: RunSummary }) {
+  const { t } = useI18n();
   return (
     <span class="id-cell">
       <A href={`/activity/${seg(props.run.id)}`} title={props.run.id} class="mono">
         {shortId(props.run.id)}
       </A>
-      <CopyButton text={props.run.id} iconOnly ariaLabel="复制完整 ID" />
+      <CopyButton text={props.run.id} iconOnly ariaLabel={t("common.copyFullId")} />
     </span>
   );
 }
 
 export function HomePage() {
-  usePageTitle("首页");
+  const { t, locale } = useI18n();
+  usePageTitle(() => t("home.title"));
   const [overview, { refetch, mutate: mutateOverview }] = createResource(() => api.overview());
   const [inboxRes, { refetch: refetchInbox, mutate: mutateInbox }] = createResource(() =>
     api.inbox({ limit: 5 }),
@@ -63,19 +67,19 @@ export function HomePage() {
   return (
     <>
       <PageHeader
-        title="首页"
-        description="设备与最近运行概览。"
+        title={t("home.title")}
+        description={t("home.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
         actions={
           <>
             <A href="/devices?pair=1" class={buttonClass({ variant: "primary" })}>
               <MonitorSmartphone size={16} />
-              配对新设备
+              {t("home.pairDevice")}
             </A>
             <A href="/config/new" class={buttonClass({ variant: "secondary" })}>
               <SlidersHorizontal size={16} />
-              新建配置
+              {t("home.newConfig")}
             </A>
           </>
         }
@@ -94,7 +98,7 @@ export function HomePage() {
         </Match>
         <Match when={overview.error !== undefined}>
           <ErrorState
-            message={errorMessage(overview.error, "概览加载失败")}
+            message={errorMessage(overview.error, t("home.overviewLoadFailed"), t)}
             onRetry={() => void refetch()}
           />
         </Match>
@@ -108,45 +112,48 @@ export function HomePage() {
                       {data().devicesOnline}
                       <span class="muted"> / {data().devicesTotal}</span>
                     </div>
-                    <div class="stat-label">设备在线 / 总数</div>
+                    <div class="stat-label">{t("home.devicesOnline")}</div>
                   </div>
                   <div class="stat-card">
                     <div class="stat-value">{data().runningToday}</div>
-                    <div class="stat-label">今日运行中</div>
+                    <div class="stat-label">{t("home.runningToday")}</div>
                   </div>
                   <div class="stat-card">
                     <div class="stat-value">{data().queuedToday}</div>
-                    <div class="stat-label">今日排队中</div>
+                    <div class="stat-label">{t("home.queuedToday")}</div>
                   </div>
                   <div class="stat-card">
                     <div class="stat-value">{data().todayRuns}</div>
-                    <div class="stat-label">今日运行总数</div>
+                    <div class="stat-label">{t("home.todayRuns")}</div>
                   </div>
                   <div class="stat-card">
                     <div class="stat-value">{data().unmatched7d}</div>
                     <div class="stat-label">
-                      近 7 天未匹配回执（<A href="/inbox">查看</A>）
+                      {t("home.unmatched7dPrefix")}
+                      {openParenFor(locale())}
+                      <A href="/inbox">{t("home.view")}</A>
+                      {closeParenFor(locale())}
                     </div>
                   </div>
                 </div>
                 <section class="stack">
                   <div class="section-head">
-                    <h2 class="section-title">最近运行</h2>
-                    <A href="/activity">查看全部活动</A>
+                    <h2 class="section-title">{t("home.recentRuns")}</h2>
+                    <A href="/activity">{t("home.viewAllActivity")}</A>
                   </div>
                   <Table
-                    caption="最近运行"
+                    caption={t("home.recentRuns")}
                     empty={data().recentRuns.length === 0}
-                    emptyTitle="暂无运行记录"
-                    emptyDescription="产生第一条触发运行后会显示在这里。"
+                    emptyTitle={t("home.noRuns")}
+                    emptyDescription={t("home.noRunsDescription")}
                     columns={[
-                      { label: "运行 ID" },
-                      { label: "状态" },
-                      { label: "触发器" },
-                      { label: "仓库 #编号" },
-                      { label: "设备" },
-                      { label: "路由来源" },
-                      { label: "创建时间" },
+                      { label: t("table.runId") },
+                      { label: t("table.status") },
+                      { label: t("table.trigger") },
+                      { label: t("table.repoItem") },
+                      { label: t("table.device") },
+                      { label: t("table.routingSource") },
+                      { label: t("table.createdAt") },
                     ]}
                   >
                     <For each={data().recentRuns}>
@@ -156,18 +163,7 @@ export function HomePage() {
                             <RunIdCell run={run} />
                           </td>
                           <td>
-                            <Show
-                              when={run.debounceUntil != null}
-                              fallback={<StatusPill value={run.status} />}
-                            >
-                              <span class="cell-stack">
-                                <span>等待推送稳定</span>
-                                <span class="cell-sub">
-                                  预计开始：
-                                  <RelativeTime time={run.debounceUntil!} />
-                                </span>
-                              </span>
-                            </Show>
+                            <StatusPill value={run.status} />
                           </td>
                           <td>{run.triggerName}</td>
                           <td>{repoRef(run.repoFullName, run.itemNumber)}</td>
@@ -187,44 +183,44 @@ export function HomePage() {
                 </section>
                 <section class="stack">
                   <div class="section-head">
-                    <h2 class="section-title">最近未匹配</h2>
-                    <A href="/inbox">查看全部未匹配</A>
+                    <h2 class="section-title">{t("home.recentUnmatched")}</h2>
+                    <A href="/inbox">{t("home.viewAllUnmatched")}</A>
                   </div>
                   <Switch>
                     <Match when={inboxRes.loading && inboxRes.latest === undefined}>
                       <Table
                         loading
-                        caption="最近未匹配"
+                        caption={t("home.recentUnmatched")}
                         columns={[
-                          { label: "事件" },
-                          { label: "仓库" },
-                          { label: "发送者" },
-                          { label: "丢弃原因" },
-                          { label: "接收时间" },
-                          { label: "操作" },
+                          { label: t("table.event") },
+                          { label: t("table.repository") },
+                          { label: t("table.sender") },
+                          { label: t("table.dropReason") },
+                          { label: t("table.receivedAt") },
+                          { label: t("table.actions") },
                         ]}
                       />
                     </Match>
                     <Match when={inboxRes.error !== undefined}>
                       <p class="muted">
-                        未匹配列表加载失败，可前往<A href="/inbox">未匹配页</A>查看。
+                        {t("home.inboxLoadFailed")} <A href="/inbox">{t("home.inboxPage")}</A>
                       </p>
                     </Match>
                     <Match when={inboxRes() !== undefined}>
                       <Show when={inboxRes()}>
                         {(inbox) => (
                           <Table
-                            caption="最近未匹配"
+                            caption={t("home.recentUnmatched")}
                             empty={inbox().receipts.length === 0}
-                            emptyTitle="暂无未匹配回执"
-                            emptyDescription="所有收到的事件都已匹配或正在处理。"
+                            emptyTitle={t("home.noUnmatched")}
+                            emptyDescription={t("home.noUnmatchedDescription")}
                             columns={[
-                              { label: "事件" },
-                              { label: "仓库" },
-                              { label: "发送者" },
-                              { label: "丢弃原因" },
-                              { label: "接收时间" },
-                              { label: "操作" },
+                              { label: t("table.event") },
+                              { label: t("table.repository") },
+                              { label: t("table.sender") },
+                              { label: t("table.dropReason") },
+                              { label: t("table.receivedAt") },
+                              { label: t("table.actions") },
                             ]}
                           >
                             <For each={inbox().receipts}>
@@ -233,7 +229,11 @@ export function HomePage() {
                                   <td>
                                     {item.eventName}
                                     {item.action !== null ? (
-                                      <span class="muted">（{item.action}）</span>
+                                      <span class="muted">
+                                        {openParenFor(locale())}
+                                        {item.action}
+                                        {closeParenFor(locale())}
+                                      </span>
                                     ) : null}
                                   </td>
                                   <td>{item.repositoryFullName ?? "—"}</td>
@@ -251,7 +251,7 @@ export function HomePage() {
                                       href={`/simulator?receipt_id=${seg(item.id)}`}
                                       class={buttonClass({ variant: "secondary", size: "sm" })}
                                     >
-                                      在模拟器中打开
+                                      {t("home.openInSimulator")}
                                     </A>
                                   </td>
                                 </tr>

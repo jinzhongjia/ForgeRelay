@@ -47,6 +47,8 @@ import {
   trackResourceUpdated,
   usePageTitle,
 } from "./format";
+import { useI18n } from "../i18n";
+import { closeParenFor, openParenFor } from "../i18n/format";
 
 /* ------------------------------------------------------------------ */
 /* Pairing dialog: the one-time key lives only in this dialog's local  */
@@ -59,6 +61,7 @@ function meterBucket(percent: number): number {
 }
 
 export function PairingDialog(props: { open: boolean; onClose: () => void }) {
+  const { t, locale } = useI18n();
   const toast = useToast();
   const [execute, setExecute] = createSignal(true);
   const [pending, setPending] = createSignal(false);
@@ -110,7 +113,9 @@ export function PairingDialog(props: { open: boolean; onClose: () => void }) {
       stopTimer();
       timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     } catch (error) {
-      toast.error(`生成配对码失败：${errorMessage(error)}`);
+      toast.error(
+        t("devices.generateFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setPending(false);
     }
@@ -122,24 +127,24 @@ export function PairingDialog(props: { open: boolean; onClose: () => void }) {
       fallback={
         <>
           <Button variant="ghost" onClick={handleClose}>
-            取消
+            {t("action.cancel")}
           </Button>
           <Button loading={pending()} onClick={() => void generate()}>
             <Plus size={16} />
-            生成配对码
+            {t("devices.generate")}
           </Button>
         </>
       }
     >
-      <Button onClick={handleClose}>关闭</Button>
+      <Button onClick={handleClose}>{t("devices.close")}</Button>
     </Show>
   );
 
   return (
     <Dialog
       open={props.open}
-      title="配对新设备"
-      description="生成一次性配对码后，在设备上运行页面显示的 paseo hub connect 命令完成配对。"
+      title={t("devices.pairingTitle")}
+      description={t("devices.pairingDescription")}
       onClose={handleClose}
       footer={footer()}
     >
@@ -150,27 +155,30 @@ export function PairingDialog(props: { open: boolean; onClose: () => void }) {
             <Checkbox
               checked={execute()}
               onChange={setExecute}
-              label="允许执行 Hub 任务（hub.execute）"
+              label={t("devices.pairingExecute")}
               id="pairing-execute"
             />
-            <p class="muted">
-              配对码只在本次对话框显示一次，关闭后不可见，请妥善保存并勿写入日志。有效期 10 分钟。
-            </p>
+            <p class="muted">{t("devices.pairingNote")}</p>
           </div>
         }
       >
         {(created) => (
           <div class="stack">
             <p>
-              配对码（仅显示一次，有效期至 {formatDateTime(created().expiresAt)}
-              ）。请在设备上运行以下命令完成配对：
+              {t("devices.pairingCodeIntro", {
+                time: formatDateTime(created().expiresAt, locale()),
+              })}
             </p>
-            <CodeBlock code={created().command} title="配对命令" wrap />
+            <CodeBlock code={created().command} title={t("devices.commandTitle")} wrap />
             <div class="stack">
               <span class="inline-flex">
-                <span class="muted">剩余时间</span>
+                <span class="muted">{t("devices.remainingTime")}</span>
                 <strong>{countdownText(remainingMs())}</strong>
-                <span class="muted">（10:00 倒计时）</span>
+                <span class="muted">
+                  {openParenFor(locale())}
+                  {t("devices.countdown10")}
+                  {closeParenFor(locale())}
+                </span>
               </span>
               <div
                 class="meter"
@@ -178,18 +186,21 @@ export function PairingDialog(props: { open: boolean; onClose: () => void }) {
                 aria-valuenow={Math.round(percent())}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-label="配对码剩余有效期"
+                aria-label={t("devices.pairingRemainingAria")}
               >
                 <div class={`meter-fill meter-fill-${meterBucket(percent())}`} />
               </div>
             </div>
             <KeyValue
               items={[
-                { label: "过期时间", value: <RelativeTime time={created().expiresAt} /> },
-                { label: "时刻", value: formatDateTime(created().expiresAt) },
+                {
+                  label: t("devices.expiresAt"),
+                  value: <RelativeTime time={created().expiresAt} />,
+                },
+                { label: t("devices.time"), value: formatDateTime(created().expiresAt, locale()) },
               ]}
             />
-            <p class="muted">配对码只在本次对话框显示一次，关闭后不可见；页面刷新后不再出现。</p>
+            <p class="muted">{t("devices.pairingOneTimeNote")}</p>
           </div>
         )}
       </Show>
@@ -209,6 +220,7 @@ export function RenameDialog(props: {
   onClose: () => void;
   onDone: () => void;
 }) {
+  const { t } = useI18n();
   const toast = useToast();
   const [slug, setSlug] = createSignal("");
   const [pending, setPending] = createSignal(false);
@@ -236,11 +248,13 @@ export function RenameDialog(props: {
     setPending(true);
     try {
       await api.renameDevice(device.id, trimmed());
-      toast.success(`设备已重命名：${device.slug} → ${trimmed()}`);
+      toast.success(t("devices.renamed", { from: device.slug, to: trimmed() }));
       props.onDone();
       props.onClose();
     } catch (error) {
-      toast.error(`重命名失败：${errorMessage(error)}`);
+      toast.error(
+        t("devices.renameFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setPending(false);
     }
@@ -249,37 +263,37 @@ export function RenameDialog(props: {
   return (
     <Dialog
       open={props.open && props.device !== null}
-      title="重命名设备"
-      description={props.device !== null ? `当前 slug：${props.device.slug}` : undefined}
+      title={t("devices.renameTitle")}
+      description={
+        props.device !== null ? t("devices.currentSlug", { slug: props.device.slug }) : undefined
+      }
       onClose={props.onClose}
       footer={
         <>
           <Button variant="ghost" onClick={props.onClose}>
-            取消
+            {t("action.cancel")}
           </Button>
           <Button
             loading={pending()}
             disabled={!valid() || unchanged()}
             onClick={() => void submit()}
           >
-            保存新 slug
+            {t("devices.saveNewSlug")}
           </Button>
         </>
       }
     >
       <Field
-        label="新 slug"
+        label={t("devices.newSlug")}
         id="rename-slug"
-        help="小写字母、数字与连字符，长度 1–72；保存后设备原 slug 立即失效。"
-        error={
-          slug() !== "" && !valid() ? "slug 格式无效（小写字母/数字/连字符，长度 1-72）" : undefined
-        }
+        help={t("devices.slugHelp")}
+        error={slug() !== "" && !valid() ? t("devices.slugError") : undefined}
       >
         <Input
           id="rename-slug"
           value={slug()}
           autocomplete="off"
-          placeholder="如 linux-box-2"
+          placeholder={t("devices.slugPlaceholder")}
           onInput={(event) => setSlug(event.currentTarget.value)}
         />
       </Field>
@@ -298,6 +312,7 @@ export function RevokeDialog(props: {
   onClose: () => void;
   onDone: () => void;
 }) {
+  const { t } = useI18n();
   const toast = useToast();
   const [typed, setTyped] = createSignal("");
   const [pending, setPending] = createSignal(false);
@@ -320,11 +335,13 @@ export function RevokeDialog(props: {
     setPending(true);
     try {
       await api.revokeDevice(device.id, typed());
-      toast.success(`设备 ${device.slug} 已吊销`);
+      toast.success(t("devices.revoked", { slug: device.slug }));
       props.onDone();
       props.onClose();
     } catch (error) {
-      toast.error(`吊销失败：${errorMessage(error)}`);
+      toast.error(
+        t("devices.revokeFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setPending(false);
     }
@@ -333,17 +350,17 @@ export function RevokeDialog(props: {
   return (
     <Dialog
       open={props.open && props.device !== null}
-      title="吊销设备"
+      title={t("devices.revokeTitle")}
       description={
         props.device !== null
-          ? `吊销后设备 ${props.device.slug} 将无法再连接。请再次输入设备 slug「${props.device.slug}」确认。`
+          ? t("devices.revokeDescription", { slug: props.device.slug })
           : undefined
       }
       onClose={props.onClose}
       footer={
         <>
           <Button variant="ghost" onClick={props.onClose}>
-            取消
+            {t("action.cancel")}
           </Button>
           <Button
             variant="danger"
@@ -351,22 +368,22 @@ export function RevokeDialog(props: {
             disabled={!canRevoke()}
             onClick={() => void submit()}
           >
-            确认吊销
+            {t("devices.revokeConfirm")}
           </Button>
         </>
       }
     >
-      <Field label="输入设备 slug 确认吊销" id="revoke-confirm-slug">
+      <Field label={t("devices.revokeConfirmLabel")} id="revoke-confirm-slug">
         <Input
           id="revoke-confirm-slug"
           value={typed()}
           autocomplete="off"
           placeholder={slug()}
-          ariaLabel="输入设备 slug 确认吊销"
+          ariaLabel={t("devices.revokeConfirmLabel")}
           onInput={(event) => setTyped(event.currentTarget.value)}
         />
       </Field>
-      <p class="muted">删除入口已关闭：必须键入与设备 slug 完全一致的文本后才能吊销。</p>
+      <p class="muted">{t("devices.revokeNote")}</p>
     </Dialog>
   );
 }
@@ -383,6 +400,7 @@ function DeviceRow(props: {
   onRevoke: () => void;
   onChanged: () => void;
 }) {
+  const { t } = useI18n();
   const toast = useToast();
   const [executePending, setExecutePending] = createSignal(false);
   const [draftMax, setDraftMax] = createSignal(props.device.maxConcurrent);
@@ -399,10 +417,17 @@ function DeviceRow(props: {
     setExecutePending(true);
     try {
       await api.setDeviceExecute(device().id, enabled);
-      toast.success(`设备 ${device().slug} 的执行权限已${enabled ? "启用" : "禁用"}`);
+      toast.success(
+        t("devices.executeUpdated", {
+          slug: device().slug,
+          state: enabled ? t("state.enabled") : t("state.disabled"),
+        }),
+      );
       props.onChanged();
     } catch (error) {
-      toast.error(`设置执行权限失败：${errorMessage(error)}`);
+      toast.error(
+        t("devices.executeSettingFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setExecutePending(false);
     }
@@ -411,16 +436,18 @@ function DeviceRow(props: {
   const saveMax = async () => {
     const value = draftMax();
     if (!Number.isInteger(value) || value < 0 || value > 100) {
-      toast.error("最大并发数必须是 0 到 100 之间的整数");
+      toast.error(t("devices.invalidMax"));
       return;
     }
     setMaxPending(true);
     try {
       await api.setDeviceMaxConcurrent(device().id, value);
-      toast.success(`设备 ${device().slug} 的最大并发已设置为 ${value}`);
+      toast.success(t("devices.maxUpdated", { slug: device().slug, value }));
       props.onChanged();
     } catch (error) {
-      toast.error(`设置最大并发失败：${errorMessage(error)}`);
+      toast.error(
+        t("devices.saveMaxFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setMaxPending(false);
     }
@@ -447,18 +474,22 @@ function DeviceRow(props: {
         <FormSwitch
           checked={device().canExecute}
           disabled={executePending()}
-          ariaLabel={`允许设备 ${device().slug} 执行任务`}
+          ariaLabel={t("devices.executePermission", { slug: device().slug })}
           onChange={(value) => void setExecute(value)}
         />
       </td>
       <td>
         <span class="inline-flex">
           {/* biome-ignore lint/a11y/useSemanticElements: inline stepper inside a table cell, not a form fieldset */}
-          <span class="stepper" role="group" aria-label={`设备 ${device().slug} 的最大并发`}>
+          <span
+            class="stepper"
+            role="group"
+            aria-label={t("devices.maxConcurrencyFor", { slug: device().slug })}
+          >
             <button
               type="button"
               class="stepper-btn"
-              aria-label="减少最大并发"
+              aria-label={t("devices.stepperDecrease")}
               disabled={maxPending()}
               onClick={() => setDraftMax((value) => Math.max(0, value - 1))}
             >
@@ -470,7 +501,7 @@ function DeviceRow(props: {
               min={0}
               max={100}
               value={draftMax()}
-              aria-label="最大并发数"
+              aria-label={t("devices.maxConcurrency")}
               disabled={maxPending()}
               onChange={(event) => {
                 const parsed = Number(event.currentTarget.value);
@@ -480,7 +511,7 @@ function DeviceRow(props: {
             <button
               type="button"
               class="stepper-btn"
-              aria-label="增加最大并发"
+              aria-label={t("devices.stepperIncrease")}
               disabled={maxPending()}
               onClick={() => setDraftMax((value) => Math.min(100, value + 1))}
             >
@@ -493,12 +524,15 @@ function DeviceRow(props: {
             loading={maxPending()}
             onClick={() => void saveMax()}
           >
-            保存
+            {t("action.save")}
           </Button>
         </span>
       </td>
       <td>
-        运行中 {device().runningCount} / 排队 {device().queuedCount}
+        {t("devices.runningQueuedValue", {
+          running: device().runningCount,
+          queued: device().queuedCount,
+        })}
       </td>
       <td>
         <StatusPill value={device().status} />
@@ -510,13 +544,13 @@ function DeviceRow(props: {
         <span class="cell-actions">
           <Button variant="ghost" size="sm" onClick={props.onToggleQueue}>
             <ChevronDown size={14} />
-            {props.expanded ? "收起队列" : "队列"}
+            {props.expanded ? t("devices.queueCollapse") : t("devices.queue")}
           </Button>
           <Button variant="secondary" size="sm" onClick={props.onRename}>
-            重命名
+            {t("devices.rename")}
           </Button>
           <Button variant="danger" size="sm" onClick={props.onRevoke}>
-            吊销
+            {t("devices.revoke")}
           </Button>
         </span>
       </td>
@@ -525,7 +559,8 @@ function DeviceRow(props: {
 }
 
 export function DevicesPage() {
-  usePageTitle("设备");
+  const { t } = useI18n();
+  usePageTitle(() => t("devices.title"));
   const toast = useToast();
   const [devicesRes, { refetch, mutate: mutateDevices }] = createResource(() => api.devices());
   const { updatedAt, markUpdated } = createLastUpdated();
@@ -576,10 +611,12 @@ export function DevicesPage() {
     setCancelPendingId(runId);
     try {
       await api.cancelRun(runId);
-      toast.success(`运行 ${shortId(runId)} 已取消排队`);
+      toast.success(t("devices.runCancelled", { runId: shortId(runId) }));
       refreshAll();
     } catch (error) {
-      toast.error(`取消排队失败：${errorMessage(error)}`);
+      toast.error(
+        t("devices.cancelQueueFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setCancelPendingId(null);
     }
@@ -606,9 +643,11 @@ export function DevicesPage() {
             when={queueRes.error !== undefined}
             fallback={<span class="skeleton skeleton-line" aria-hidden="true" />}
           >
-            <span class="bad-text">{errorMessage(queueRes.error, "队列加载失败")}</span>
+            <span class="bad-text">
+              {errorMessage(queueRes.error, t("devices.queueLoadFailed"), t)}
+            </span>
             <Button variant="secondary" size="sm" onClick={() => void refetchQueue()}>
-              重试
+              {t("action.retry")}
             </Button>
           </Show>
         }
@@ -616,11 +655,11 @@ export function DevicesPage() {
         {(queue) => (
           <div class="stack">
             <strong>
-              设备 {queue().slug} 的排队任务（{queue().queuedRuns.length}）
+              {t("devices.queueCount", { slug: queue().slug, count: queue().queuedRuns.length })}
             </strong>
             <Show
               when={queue().queuedRuns.length > 0}
-              fallback={<p class="muted">该设备当前没有排队任务。</p>}
+              fallback={<p class="muted">{t("devices.noQueued")}</p>}
             >
               <ul>
                 <For each={queue().queuedRuns}>
@@ -634,9 +673,9 @@ export function DevicesPage() {
                         fallback={<StatusPill value={run.status} />}
                       >
                         <span class="cell-stack">
-                          <span>等待推送稳定</span>
+                          <span>{t("devices.waitingForPush")}</span>
                           <span class="cell-sub">
-                            预计开始：
+                            {t("devices.expectedStart")}
                             <RelativeTime time={run.debounceUntil!} />
                           </span>
                         </span>
@@ -654,7 +693,7 @@ export function DevicesPage() {
                         loading={cancelPendingId() === run.id}
                         onClick={() => void cancelRun(run.id)}
                       >
-                        取消排队
+                        {t("devices.cancelQueue")}
                       </Button>
                     </li>
                   )}
@@ -670,14 +709,14 @@ export function DevicesPage() {
   return (
     <>
       <PageHeader
-        title="设备"
-        description="已配对设备：在线状态、执行开关、并发上限与排队任务。"
+        title={t("devices.title")}
+        description={t("devices.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
         actions={
           <Button onClick={() => setPairingOpen(true)}>
             <Plus size={16} />
-            配对新设备
+            {t("devices.pair")}
           </Button>
         }
       />
@@ -685,46 +724,46 @@ export function DevicesPage() {
         <Match when={devicesRes.loading && devicesRes.latest === undefined}>
           <Table
             loading
-            caption="设备列表"
+            caption={t("devices.deviceList")}
             columns={[
-              { label: "设备" },
-              { label: "平台 / 版本" },
-              { label: "执行开关" },
-              { label: "最大并发" },
-              { label: "运行中 / 排队" },
-              { label: "状态" },
-              { label: "最后在线" },
-              { label: "操作" },
+              { label: t("table.device") },
+              { label: t("devices.platformVersion") },
+              { label: t("devices.executeSwitch") },
+              { label: t("devices.maxConcurrency") },
+              { label: t("devices.runningQueued") },
+              { label: t("table.status") },
+              { label: t("devices.lastSeen") },
+              { label: t("table.actions") },
             ]}
           />
         </Match>
         <Match when={devicesRes.error !== undefined}>
           <ErrorState
-            message={errorMessage(devicesRes.error, "设备列表加载失败")}
+            message={errorMessage(devicesRes.error, t("devices.loadFailed"), t)}
             onRetry={() => void refetch()}
           />
         </Match>
         <Match when={devices() !== undefined}>
           <Table
-            caption="设备列表"
+            caption={t("devices.deviceList")}
             empty={devices().length === 0}
-            emptyTitle="暂无设备"
-            emptyDescription="请先配对新设备：在设备上运行配对对话框生成的 paseo hub connect 命令。"
+            emptyTitle={t("devices.emptyTitle")}
+            emptyDescription={t("devices.emptyDescription")}
             emptyAction={
               <Button onClick={() => setPairingOpen(true)}>
                 <Plus size={16} />
-                配对新设备
+                {t("devices.pair")}
               </Button>
             }
             columns={[
-              { label: "设备" },
-              { label: "平台 / 版本" },
-              { label: "执行开关" },
-              { label: "最大并发" },
-              { label: "运行中 / 排队" },
-              { label: "状态" },
-              { label: "最后在线" },
-              { label: "操作" },
+              { label: t("table.device") },
+              { label: t("devices.platformVersion") },
+              { label: t("devices.executeSwitch") },
+              { label: t("devices.maxConcurrency") },
+              { label: t("devices.runningQueued") },
+              { label: t("table.status") },
+              { label: t("devices.lastSeen") },
+              { label: t("table.actions") },
             ]}
           >
             <For each={devices()}>

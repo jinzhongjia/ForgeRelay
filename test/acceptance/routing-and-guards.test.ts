@@ -8,6 +8,7 @@ import {
   type Harness,
 } from "./harness";
 import { HUB_REPLY_MARKER } from "../../src/hub/replies";
+import { writeI18nPreferences } from "../../src/i18n/preferences";
 
 async function deliverComment(
   h: Harness,
@@ -143,7 +144,26 @@ describe("Device assignment", () => {
     const bodies = h.commentBodies();
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toContain("fallback");
-    expect(bodies[0]).toContain("默认");
+    expect(bodies[0]).toContain("default linux");
+  });
+
+  it("uses the GitHub locale for system notices while keeping the exact loop-guard marker", async () => {
+    const h = await createHarness({
+      classifierResult: { device: "unsure", confidence: 0, reason: "no signal", model: "fake" },
+    });
+    writeI18nPreferences(h.ctx.sql, { panelPreference: "system", githubLocale: "zh-CN" });
+    await h.connectDaemon("linux");
+    await h.connectDaemon("win");
+
+    await deliverComment(h, "d-dev-zh-notice", { body: "@forge fix it" });
+    await h.tick();
+
+    const bodies = h.commentBodies();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain("未能自动判断，使用默认设备 linux");
+    expect(bodies[0]).toContain("🤖 ForgeRelay · ⚙️ 系统通知");
+    expect(bodies[0]?.trimEnd().endsWith(HUB_REPLY_MARKER)).toBe(true);
+    expect(bodies[0]?.split(HUB_REPLY_MARKER)).toHaveLength(2);
   });
 
   it("classifier timeout (throws) -> default device + notice mentions fallback", async () => {

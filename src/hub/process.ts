@@ -1013,6 +1013,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
             ...target,
             decision,
             inputName: trigger.routing?.input ?? "device",
+            mention: trigger.filters?.pattern ?? trigger.filters?.contains,
           });
         }
         if (outcome.rerouteSuperseded > 0) {
@@ -1151,6 +1152,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
           ...target,
           decision,
           inputName: trigger.routing?.input ?? "device",
+          mention: trigger.filters?.pattern ?? trigger.filters?.contains,
         });
       }
       if (supersededCount > 0) {

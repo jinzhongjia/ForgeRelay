@@ -44,6 +44,7 @@ import {
   handleRevokeSession,
   handleTotpResetConfirm,
   handleTotpResetStart,
+  handleUpdateLocale,
 } from "./account";
 import { handleDebugSnapshot, handleDebugTables } from "./debug";
 import { handleDeviceApprove, handleDeviceDeny, handleDeviceLookup } from "./device";
@@ -245,6 +246,10 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       throw notFound("api route not found");
     }
     case "account": {
+      if (a === "locale" && rest.length === 2) {
+        assertMethod(request, "POST");
+        return handleUpdateLocale(ac, await mutationBody());
+      }
       if (a === "sessions" && rest.length === 2) {
         assertMethod(request, "GET");
         return handleListSessions(ac);

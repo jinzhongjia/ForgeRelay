@@ -11,6 +11,8 @@ import {
   type ExecutionRecord,
 } from "./lifecycle";
 import { runAgentCancels, runWorkspaceArchives } from "../daemons/rpc";
+import { translateGitHubMessage } from "../i18n/github/format";
+import { githubLocaleOf } from "../i18n/preferences";
 
 // Manual panel stop for a live run (issue #25). One transaction transitions
 // the run, every live execution and all non-terminal steps to cancelled /
@@ -30,7 +32,7 @@ const RUN_TERMINAL_STATUSES = new Set([
   "cancelled",
 ]);
 
-export const STOPPED_COMMENT_BODY = "运行已在面板中手动停止。";
+export const STOPPED_COMMENT_BODY = "Run stopped manually in the panel.";
 
 interface StopTransactionResult {
   stopped: boolean;
@@ -117,7 +119,10 @@ export async function stopRun(ctx: HubContext, runId: string, actor: string): Pr
     }
 
     enqueueTerminalNotifications(ctx, runId, {
-      comment: { body: STOPPED_COMMENT_BODY, kind: "notice" },
+      comment: {
+        body: translateGitHubMessage(githubLocaleOf(ctx.sql), "github.run.stoppedByUser"),
+        kind: "notice",
+      },
       reaction: "-1",
     });
     audit(ctx, actor, "run.stop", runId, {});

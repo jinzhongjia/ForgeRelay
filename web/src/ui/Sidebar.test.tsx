@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { MemoryRouter, Route } from "@solidjs/router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isNavActive, NAV_ITEMS, Sidebar } from "./Sidebar";
+import { I18nProvider } from "../i18n";
 
 afterEach(() => {
   cleanup();
@@ -27,12 +28,33 @@ describe("isNavActive", () => {
 
   it("includes the account security entry", () => {
     expect(NAV_ITEMS.map((item) => item.href)).toContain("/account");
-    expect(NAV_ITEMS.map((item) => item.label)).toContain("账户与安全");
+    expect(NAV_ITEMS.map((item) => item.labelKey)).toContain("nav.account");
     expect(isNavActive("/account", "/account")).toBe(true);
   });
 });
 
 describe("Sidebar logout", () => {
+  it("renders navigation labels in English through the i18n provider", () => {
+    render(() => (
+      <I18nProvider>
+        <MemoryRouter>
+          <Route
+            path="/"
+            component={() => (
+              <Sidebar>
+                <p>protected</p>
+              </Sidebar>
+            )}
+          />
+        </MemoryRouter>
+      </I18nProvider>
+    ));
+
+    expect(screen.getByText("Account & security")).not.toBeNull();
+    expect(screen.getByText("Devices")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Sign out/ })).not.toBeNull();
+  });
+
   it("posts to the logout endpoint and routes to the login page", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     vi.stubGlobal(

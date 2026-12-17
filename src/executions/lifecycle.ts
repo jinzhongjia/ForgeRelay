@@ -2,6 +2,9 @@ import type { HubContext } from "../hub/context";
 import { HUB_REPLY_MARKER } from "../hub/comment-format";
 import { clearRunReaction } from "../hub/replies";
 import { enqueueTerminalNotifications, processDueNotifications } from "../hub/notifications";
+import { githubLocaleOf } from "../i18n/preferences";
+import { translateGitHubMessage } from "../i18n/github/format";
+import type { SupportedLocale } from "../i18n/core/locales";
 import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
 import { sessionActiveExecutionIds, listSessionExecutions } from "./sessions";
@@ -713,6 +716,37 @@ export interface FinalizeExecutionOptions {
   supersedeSessionSiblings?: boolean;
 }
 
+function localizedFailureReason(locale: SupportedLocale, reason: string): string {
+  switch (reason) {
+    case "run_timeout":
+      return translateGitHubMessage(locale, "github.run.reason.run_timeout");
+    case "startup_timeout":
+      return translateGitHubMessage(locale, "github.run.reason.startup_timeout");
+    case "step_hard_timeout":
+      return translateGitHubMessage(locale, "github.run.reason.step_hard_timeout");
+    case "step_idle_timeout":
+      return translateGitHubMessage(locale, "github.run.reason.step_idle_timeout");
+    default:
+      return reason;
+  }
+}
+
+function terminalFailureBody(
+  locale: SupportedLocale,
+  summary: string | null,
+  error: string | null,
+): string {
+  const hasAgentSummary = summary !== null && summary.trim() !== "";
+  const raw = hasAgentSummary
+    ? summary
+    : (error ?? translateGitHubMessage(locale, "github.run.failureUnknown"));
+  return translateGitHubMessage(locale, "github.run.failure", {
+    // Agent-authored summaries are content and stay byte-for-byte in the
+    // request language; only Hub-generated machine timeout reasons are mapped.
+    reason: hasAgentSummary ? raw : localizedFailureReason(locale, raw),
+  });
+}
+
 async function finalizeExecution(
   ctx: HubContext,
   executionId: string,
@@ -727,12 +761,13 @@ async function finalizeExecution(
   const now = ctx.now();
   const summary = fields.summary ?? null;
   const error = fields.error ?? null;
+  const locale = githubLocaleOf(ctx.sql);
   const terminalCommentBody =
     terminalStatus === "succeeded"
       ? summary !== null && summary.trim() !== ""
         ? summary
-        : "Completed."
-      : `Execution failed: ${summary !== null && summary.trim() !== "" ? summary : (error ?? "failed")}`;
+        : translateGitHubMessage(locale, "github.run.completedFallback")
+      : terminalFailureBody(locale, summary, error);
 
   const outcome = ctx.sql.transaction(
     (): {
@@ -1110,7 +1145,10 @@ export async function expireRunDeadlines(ctx: HubContext): Promise<void> {
       // Atomic with the terminal transition (issue #21): the timeout comment
       // and 👎 survive DO eviction even if the first API call below fails.
       enqueueTerminalNotifications(ctx, run.id, {
-        comment: { body: `Execution failed: ${RUN_TIMEOUT_REASON}`, kind: "failed" },
+        comment: {
+          body: terminalFailureBody(githubLocaleOf(ctx.sql), null, RUN_TIMEOUT_REASON),
+          kind: "failed",
+        },
         reaction: "-1",
       });
       return true;

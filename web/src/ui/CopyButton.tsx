@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { Check, Copy } from "lucide-solid";
+import { useI18n } from "../i18n";
 import { Button } from "./Button";
 
 export interface CopyButtonProps {
@@ -15,6 +16,7 @@ export interface CopyButtonProps {
  * failures are swallowed (the field stays selectable); nothing is stored.
  */
 export function CopyButton(props: CopyButtonProps) {
+  const { t } = useI18n();
   const [copied, setCopied] = createSignal(false);
   let timer: number | undefined;
 
@@ -35,14 +37,15 @@ export function CopyButton(props: CopyButtonProps) {
     timer = window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const label = () => (copied() ? (props.copiedLabel ?? "已复制") : (props.label ?? "复制"));
+  const label = () =>
+    copied() ? (props.copiedLabel ?? t("action.copied")) : (props.label ?? t("action.copy"));
 
   return (
     <Button
       variant="ghost"
       size="sm"
-      ariaLabel={props.ariaLabel ?? (props.iconOnly === true ? "复制" : undefined)}
-      title={props.iconOnly === true ? "复制" : undefined}
+      ariaLabel={props.ariaLabel ?? (props.iconOnly === true ? t("action.copy") : undefined)}
+      title={props.iconOnly === true ? t("action.copy") : undefined}
       onClick={() => void copy()}
     >
       <Show when={copied()} fallback={<Copy size={14} />}>

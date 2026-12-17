@@ -42,6 +42,8 @@ import {
 import { base32Decode, generateTotpSecret, otpauthUrl, verifyTotpCode } from "../../auth/totp";
 import { encryptToken, decryptToken } from "../../security/crypto";
 import { audit } from "../../hub/audit";
+import { negotiateRequestLocale } from "../../i18n/core/locales";
+import { i18nPreferenceSnapshot } from "../../i18n/preferences";
 import { ApiError, authJsonResponse, notFound, parseWith, type PanelApiContext } from "./http";
 import type {
   BreakGlassResetResponse,
@@ -59,8 +61,8 @@ import type {
 // responses never reveal whether a username exists, and no handler ever
 // logs, audits or returns a password, code, token or secret.
 
-export const GENERIC_CREDENTIAL_MESSAGE = "用户名、密码或验证码错误";
-const RATE_LIMITED_MESSAGE = "请求过于频繁，请稍后再试";
+export const GENERIC_CREDENTIAL_MESSAGE = "Invalid username, password, or verification code";
+const RATE_LIMITED_MESSAGE = "Too many requests; try again later";
 
 export function invalidCredentials(): ApiError {
   return new ApiError(401, "invalid_credentials", GENERIC_CREDENTIAL_MESSAGE);
@@ -172,13 +174,27 @@ const resetSchema = z.strictObject({
 
 // --- GET /panel/api/auth/me (+ legacy /panel/api/me) ---------------------------
 
+function localeSnapshot(ac: PanelApiContext) {
+  return i18nPreferenceSnapshot(
+    ac.ctx.sql,
+    negotiateRequestLocale(
+      ac.request.headers.get("x-forge-locale"),
+      ac.request.headers.get("accept-language"),
+    ),
+  );
+}
+
 export function handleAuthMe(ac: PanelApiContext): Response {
   const setupRequired = !accountExists(ac.ctx.sql);
   if (ac.principal.kind === "session") {
-    const body: MeResponse = { username: ac.principal.username, setupRequired: false };
+    const body: MeResponse = {
+      username: ac.principal.username,
+      setupRequired: false,
+      i18n: localeSnapshot(ac),
+    };
     return authJsonResponse(body);
   }
-  const body: MeResponse = { username: null, setupRequired };
+  const body: MeResponse = { username: null, setupRequired, i18n: localeSnapshot(ac) };
   return authJsonResponse(body, { status: 401 });
 }
 
@@ -187,6 +203,7 @@ export function handleLegacyMe(ac: PanelApiContext): Response {
   const body: MeResponse = {
     username: ac.principal.kind === "session" ? ac.principal.username : null,
     setupRequired: false,
+    i18n: localeSnapshot(ac),
   };
   return authJsonResponse(body);
 }
@@ -213,7 +230,9 @@ export async function handleSetupStart(ac: PanelApiContext, rawBody: unknown): P
   }
   const issues = validatePasswordPolicy(input.password, ACCOUNT_USERNAME);
   if (issues.length > 0) {
-    throw new ApiError(400, "validation_failed", "密码不符合策略", { issues });
+    throw new ApiError(400, "validation_failed", "Password does not meet the password policy", {
+      issues,
+    });
   }
   const passwordHash = await hashPassword(input.password, pepperOf(ac), {
     iterations: passwordIterationsOf(ac),

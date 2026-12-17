@@ -9,7 +9,9 @@ import {
   passwordHint,
   passwordPolicyProblem,
 } from "../auth/helpers";
+import { AuthLocaleSelect } from "../auth/AuthLocaleSelect";
 import { useAuth } from "../auth/context";
+import { useI18n } from "../i18n";
 import { Button } from "../ui/Button";
 import { Field, Input } from "../ui/Form";
 import { RecoveryCodes } from "../ui/RecoveryCodes";
@@ -20,14 +22,15 @@ import { usePageTitle } from "./format";
 // First-time setup (docs/auth-plan.md §4): only reachable while no account
 // exists. Step 1 collects the one-off setup token + password; step 2 binds
 // TOTP (QR + grouped secret + a live 6-digit code); step 3 shows the 10
-// recovery codes exactly once behind the “我已保存恢复码” checkbox. Every
+// recovery codes exactly once behind the "I have saved the recovery codes" checkbox. Every
 // secret signal (token, passwords, TOTP secret, codes) is cleared as soon
 // as its step completes and again on unmount.
 
 type SetupStep = "credentials" | "totp" | "recovery";
 
 export function SetupPage(props: { client?: ApiClient }) {
-  usePageTitle("初始化设置");
+  const { t, locale } = useI18n();
+  usePageTitle(() => t("setup.title"));
   const client = props.client ?? defaultApi;
   const auth = useAuth();
   const navigate = useNavigate();
@@ -57,11 +60,9 @@ export function SetupPage(props: { client?: ApiClient }) {
 
   onCleanup(clearSecrets);
 
-  const policyProblem = () => passwordPolicyProblem(password());
+  const policyProblem = () => passwordPolicyProblem(password(), "jinzhongjia", t);
   const confirmMismatch = () =>
-    confirmPassword() !== "" && confirmPassword() !== password()
-      ? "两次输入的密码不一致"
-      : undefined;
+    confirmPassword() !== "" && confirmPassword() !== password() ? t("setup.mismatch") : undefined;
 
   const submitCredentials = async () => {
     if (pending()) return;
@@ -71,7 +72,7 @@ export function SetupPage(props: { client?: ApiClient }) {
       return;
     }
     if (confirmPassword() !== password()) {
-      setError("两次输入的密码不一致");
+      setError(t("setup.mismatch"));
       return;
     }
     setError(null);
@@ -91,7 +92,7 @@ export function SetupPage(props: { client?: ApiClient }) {
       setConfirmPassword("");
       setStep("totp");
     } catch (caught) {
-      setError(authErrorMessage(caught, "初始化失败，请稍后重试"));
+      setError(authErrorMessage(caught, t("setup.initFailed"), t, locale()));
     } finally {
       setPending(false);
     }
@@ -111,7 +112,7 @@ export function SetupPage(props: { client?: ApiClient }) {
       setCode("");
       setStep("recovery");
     } catch (caught) {
-      setError(authErrorMessage(caught, "验证码不正确，请重试"));
+      setError(authErrorMessage(caught, t("setup.codeIncorrect"), t, locale()));
     } finally {
       setPending(false);
     }
@@ -139,14 +140,14 @@ export function SetupPage(props: { client?: ApiClient }) {
           </span>
           <span class="brand-text">
             <span class="brand-name">ForgeRelay</span>
-            <span class="brand-sub">首次初始化设置</span>
+            <span class="brand-sub">{t("setup.brandSubtitle")}</span>
           </span>
         </div>
 
-        <ol class="auth-steps" aria-label="初始化步骤">
-          <li class={step() === "credentials" ? "is-current" : ""}>1. 设置密码</li>
-          <li class={step() === "totp" ? "is-current" : ""}>2. 绑定验证器</li>
-          <li class={step() === "recovery" ? "is-current" : ""}>3. 保存恢复码</li>
+        <ol class="auth-steps" aria-label={t("setup.stepsAria")}>
+          <li class={step() === "credentials" ? "is-current" : ""}>{t("setup.stepCredentials")}</li>
+          <li class={step() === "totp" ? "is-current" : ""}>{t("setup.stepTotp")}</li>
+          <li class={step() === "recovery" ? "is-current" : ""}>{t("setup.stepRecovery")}</li>
         </ol>
 
         <Show when={error() !== null}>
@@ -160,13 +161,10 @@ export function SetupPage(props: { client?: ApiClient }) {
             <div class="stack">
               <h1 class="auth-title">
                 <span class="inline-flex">
-                  <ShieldCheck size={20} aria-hidden="true" /> 创建管理员账户
+                  <ShieldCheck size={20} aria-hidden="true" /> {t("setup.createTitle")}
                 </span>
               </h1>
-              <p class="page-desc">
-                这是首次初始化：输入部署时设置的 SETUP_TOKEN 与管理员密码。密码长度 12–256
-                个字符。设置完成后请删除 SETUP_TOKEN secret。
-              </p>
+              <p class="page-desc">{t("setup.credentialsDescription")}</p>
               <form
                 class="stack"
                 onSubmit={(event) => {
@@ -187,13 +185,13 @@ export function SetupPage(props: { client?: ApiClient }) {
                   />
                 </Field>
                 <Field
-                  label="密码"
+                  label={t("auth.password")}
                   id="setup-password"
                   required
                   help={
                     password() === ""
-                      ? "12–256 个字符，不要与用户名相同。"
-                      : passwordHint(password())
+                      ? t("setup.passwordHelp")
+                      : passwordHint(password(), "jinzhongjia", t)
                   }
                 >
                   <Input
@@ -208,7 +206,7 @@ export function SetupPage(props: { client?: ApiClient }) {
                   />
                 </Field>
                 <Field
-                  label="确认密码"
+                  label={t("setup.confirmPassword")}
                   id="setup-password-confirm"
                   required
                   error={confirmMismatch()}
@@ -225,7 +223,7 @@ export function SetupPage(props: { client?: ApiClient }) {
                   />
                 </Field>
                 <Button type="submit" loading={pending()} disabled={pending()}>
-                  继续绑定验证器
+                  {t("setup.continueTotp")}
                 </Button>
               </form>
             </div>
@@ -233,12 +231,14 @@ export function SetupPage(props: { client?: ApiClient }) {
 
           <Match when={step() === "totp"}>
             <div class="stack">
-              <h1 class="auth-title">绑定双因素验证器</h1>
+              <h1 class="auth-title">{t("setup.totpTitle")}</h1>
               <p class="page-desc">
-                账户 <strong>{accountUsername()}</strong> 将使用密码 + 验证器验证码登录。
+                {t("setup.totpDescription", { username: accountUsername() })}
                 <Show when={enrollmentExpiresAt() !== null}>
                   {" "}
-                  本次绑定材料有效至 {formatDateTime(enrollmentExpiresAt())}，过期后需重新开始。
+                  {t("setup.enrollmentValidUntil", {
+                    time: formatDateTime(enrollmentExpiresAt(), locale()),
+                  })}
                 </Show>
               </p>
               <TotpSecretDisplay secret={secret()} otpauthUrl={otpauthUrl()} />
@@ -250,17 +250,17 @@ export function SetupPage(props: { client?: ApiClient }) {
                 }}
               >
                 <Field
-                  label="验证器验证码"
+                  label={t("auth.verificationCode")}
                   id="setup-totp-code"
                   required
-                  help="输入验证器 App 显示的 6 位验证码确认绑定。"
+                  help={t("setup.totpCodeHelp")}
                 >
                   <Input
                     id="setup-totp-code"
                     name="code"
                     type="text"
                     value={code()}
-                    placeholder="6 位验证码"
+                    placeholder={t("login.totpPlaceholder")}
                     autocomplete="one-time-code"
                     inputMode="numeric"
                     pattern="[0-9]*"
@@ -270,7 +270,7 @@ export function SetupPage(props: { client?: ApiClient }) {
                   />
                 </Field>
                 <Button type="submit" loading={pending()} disabled={pending()}>
-                  验证并完成设置
+                  {t("setup.totpSubmit")}
                 </Button>
               </form>
             </div>
@@ -278,19 +278,18 @@ export function SetupPage(props: { client?: ApiClient }) {
 
           <Match when={step() === "recovery"}>
             <div class="stack">
-              <h1 class="auth-title">保存恢复码</h1>
-              <p class="page-desc">
-                无法使用验证器时可用恢复码登录或重置双因素认证。妥善保存后即可进入面板。
-              </p>
+              <h1 class="auth-title">{t("setup.recoveryTitle")}</h1>
+              <p class="page-desc">{t("setup.recoveryDescription")}</p>
               <RecoveryCodes
                 codes={recoveryCodes()}
-                doneLabel="进入面板"
+                doneLabel={t("setup.enterPanel")}
                 onDone={finish}
                 onClear={() => setRecoveryCodes([])}
               />
             </div>
           </Match>
         </Switch>
+        <AuthLocaleSelect id="setup-locale" />
       </div>
     </main>
   );

@@ -2,6 +2,7 @@ import { createResource, createSignal, For, Match, Show, Switch } from "solid-js
 import { Plus, RotateCw, Trash2 } from "lucide-solid";
 import { api } from "../api/client";
 import type { WebhookEndpoint, WebhookSecretResponse } from "../../../src/panel/api/types";
+import { useI18n } from "../i18n";
 import {
   Button,
   Card,
@@ -43,7 +44,8 @@ function curlExample(endpoint: WebhookEndpoint, secret: string): string {
 type Reveal = WebhookSecretResponse & { mode: "created" | "rotated" };
 
 export function WebhooksPage() {
-  usePageTitle("Webhooks");
+  const { t } = useI18n();
+  usePageTitle(() => t("nav.webhooks"));
   const toast = useToast();
   const [dataRes, { refetch, mutate }] = createResource(() => api.webhooks());
   const { updatedAt, markUpdated } = createLastUpdated();
@@ -67,10 +69,12 @@ export function WebhooksPage() {
     try {
       const result = await api.createWebhook(projectId, triggerName);
       setReveal({ ...result, mode: "created" });
-      toast.success("Webhook endpoint 已创建");
+      toast.success(t("webhooks.created"));
       await refresh();
     } catch (error) {
-      toast.error(`创建 webhook endpoint 失败：${errorMessage(error)}`);
+      toast.error(
+        t("webhooks.createFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setBusyKey(null);
     }
@@ -81,10 +85,12 @@ export function WebhooksPage() {
     try {
       const result = await api.rotateWebhook(endpoint.endpointId);
       setReveal({ ...result, mode: "rotated" });
-      toast.success("Webhook secret 已轮换，旧 secret 立即失效");
+      toast.success(t("webhooks.rotated"));
       await refresh();
     } catch (error) {
-      toast.error(`轮换 secret 失败：${errorMessage(error)}`);
+      toast.error(
+        t("webhooks.rotateFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setBusyKey(null);
     }
@@ -94,10 +100,14 @@ export function WebhooksPage() {
     setBusyKey(`enabled:${endpoint.endpointId}`);
     try {
       await api.setWebhookEnabled(endpoint.endpointId, enabled);
-      toast.success(`Webhook endpoint 已${enabled ? "启用" : "禁用"}`);
+      toast.success(
+        t("webhooks.enabled", { state: enabled ? t("state.enabled") : t("state.disabled") }),
+      );
       await refresh();
     } catch (error) {
-      toast.error(`更新启用状态失败：${errorMessage(error)}`);
+      toast.error(
+        t("webhooks.updateFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setBusyKey(null);
     }
@@ -107,10 +117,12 @@ export function WebhooksPage() {
     setBusyKey(`delete:${endpoint.endpointId}`);
     try {
       await api.deleteWebhook(endpoint.endpointId);
-      toast.success("Webhook endpoint 已删除");
+      toast.success(t("webhooks.deleted"));
       await refresh();
     } catch (error) {
-      toast.error(`删除 webhook endpoint 失败：${errorMessage(error)}`);
+      toast.error(
+        t("webhooks.deleteFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setBusyKey(null);
     }
@@ -126,8 +138,8 @@ export function WebhooksPage() {
   return (
     <>
       <PageHeader
-        title="Webhooks"
-        description="Inbound Webhook 触发器（webhook.received）：为每个触发器生成独立的 Endpoint URL 与 Bearer secret。"
+        title={t("webhooks.title")}
+        description={t("webhooks.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
       />
@@ -137,24 +149,24 @@ export function WebhooksPage() {
         </Match>
         <Match when={dataRes.error !== undefined}>
           <ErrorState
-            message={errorMessage(dataRes.error, "Webhook 配置加载失败")}
+            message={errorMessage(dataRes.error, t("webhooks.loadFailed"), t)}
             onRetry={() => void refetch()}
           />
         </Match>
         <Match when={dataRes() !== undefined}>
           <div class="stack">
-            <Card title="已配置的 Endpoint">
+            <Card title={t("webhooks.endpoints")}>
               <Table
-                caption="Webhook endpoints"
+                caption={t("webhooks.endpointsCaption")}
                 empty={endpoints().length === 0}
-                emptyTitle="暂无 webhook endpoint"
-                emptyDescription="先在配置中添加 on: webhook.received 的触发器并激活，然后在下方为它创建 endpoint。"
+                emptyTitle={t("webhooks.emptyTitle")}
+                emptyDescription={t("webhooks.emptyDescription")}
                 columns={[
-                  { label: "项目 / 触发器" },
-                  { label: "Endpoint URL" },
-                  { label: "状态" },
-                  { label: "最近使用" },
-                  { label: "操作" },
+                  { label: t("webhooks.projectTrigger") },
+                  { label: t("webhooks.endpointUrl") },
+                  { label: t("webhooks.status") },
+                  { label: t("webhooks.lastUsed") },
+                  { label: t("webhooks.actions") },
                 ]}
               >
                 <For each={endpoints()}>
@@ -165,9 +177,7 @@ export function WebhooksPage() {
                           <strong>{endpoint.triggerName}</strong>
                           <span class="muted">{endpoint.repo ?? endpoint.projectId}</span>
                           <Show when={!endpoint.triggerActive}>
-                            <span class="muted">
-                              （当前激活配置中无此 webhook.received 触发器）
-                            </span>
+                            <span class="muted">{t("webhooks.inactiveTrigger")}</span>
                           </Show>
                         </span>
                       </td>
@@ -182,8 +192,10 @@ export function WebhooksPage() {
                           <FormSwitch
                             checked={endpoint.enabled}
                             disabled={busyKey() !== null}
-                            label={endpoint.enabled ? "已启用" : "已禁用"}
-                            ariaLabel={`${endpoint.triggerName} 启用开关`}
+                            label={endpoint.enabled ? t("status.enabled") : t("status.disabled")}
+                            ariaLabel={t("webhooks.enableSwitchAria", {
+                              trigger: endpoint.triggerName,
+                            })}
                             onChange={(value) => void setEnabled(endpoint, value)}
                           />
                         </span>
@@ -191,7 +203,7 @@ export function WebhooksPage() {
                       <td>
                         <Show
                           when={endpoint.lastUsedAt !== null}
-                          fallback={<span class="muted">从未使用</span>}
+                          fallback={<span class="muted">{t("webhooks.neverUsed")}</span>}
                         >
                           <RelativeTime time={endpoint.lastUsedAt as number} />
                         </Show>
@@ -206,7 +218,7 @@ export function WebhooksPage() {
                             onClick={() => void rotateEndpoint(endpoint)}
                           >
                             <RotateCw size={14} />
-                            轮换 secret
+                            {t("webhooks.rotate")}
                           </Button>
                           <Button
                             variant="danger"
@@ -216,7 +228,7 @@ export function WebhooksPage() {
                             onClick={() => void removeEndpoint(endpoint)}
                           >
                             <Trash2 size={14} />
-                            删除
+                            {t("webhooks.delete")}
                           </Button>
                         </span>
                       </td>
@@ -226,19 +238,18 @@ export function WebhooksPage() {
               </Table>
             </Card>
 
-            <Card title="待创建 Endpoint 的触发器">
+            <Card title={t("webhooks.pendingCard")}>
               <Show
                 when={pendingTriggers().length > 0}
-                fallback={
-                  <p class="muted">
-                    没有待创建的 webhook.received 触发器。请在配置页添加 on: webhook.received
-                    的触发器并激活后刷新本页。
-                  </p>
-                }
+                fallback={<p class="muted">{t("webhooks.noPending")}</p>}
               >
                 <Table
-                  caption="待创建的 webhook 触发器"
-                  columns={[{ label: "项目" }, { label: "触发器" }, { label: "操作" }]}
+                  caption={t("webhooks.pendingCaption")}
+                  columns={[
+                    { label: t("webhooks.project") },
+                    { label: t("webhooks.trigger") },
+                    { label: t("webhooks.actions") },
+                  ]}
                 >
                   <For each={pendingTriggers()}>
                     {(trigger) => (
@@ -258,7 +269,7 @@ export function WebhooksPage() {
                             }
                           >
                             <Plus size={14} />
-                            生成 Endpoint 与 secret
+                            {t("webhooks.generate")}
                           </Button>
                         </td>
                       </tr>
@@ -274,30 +285,29 @@ export function WebhooksPage() {
       <Dialog
         open={reveal() !== null}
         wide
-        title={reveal()?.mode === "created" ? "Webhook endpoint 已创建" : "Webhook secret 已轮换"}
-        description="secret 仅在本次对话框中显示一次，关闭后无法再次查看；服务端只保存校验哈希。"
+        title={
+          reveal()?.mode === "created" ? t("webhooks.createdTitle") : t("webhooks.rotatedTitle")
+        }
+        description={t("webhooks.secretDialogDescription")}
         onClose={closeReveal}
-        footer={<Button onClick={closeReveal}>我已保存，关闭</Button>}
+        footer={<Button onClick={closeReveal}>{t("webhooks.savedClose")}</Button>}
       >
         <Show when={reveal()}>
           {(current) => (
             <div class="stack">
               <div class="stack">
-                <strong>Endpoint URL</strong>
+                <strong>{t("webhooks.endpointUrl")}</strong>
                 <CodeBlock code={current().endpoint.url} wrap />
               </div>
               <div class="stack">
-                <strong>Bearer secret（仅显示一次）</strong>
+                <strong>{t("webhooks.secretOnce")}</strong>
                 <CodeBlock code={current().secret} wrap />
               </div>
               <div class="stack">
-                <strong>可复制的 curl 示例</strong>
+                <strong>{t("webhooks.curlExample")}</strong>
                 <CodeBlock code={curlExample(current().endpoint, current().secret)} wrap />
               </div>
-              <p class="muted">
-                请求体为 JSON：<code>prompt</code>、<code>title</code>、<code>inputs</code>、
-                <code>context</code>， 大小上限 64 KiB。支持 <code>Idempotency-Key</code> 幂等键。
-              </p>
+              <p class="muted">{t("webhooks.requestBodyNote")}</p>
             </div>
           )}
         </Show>

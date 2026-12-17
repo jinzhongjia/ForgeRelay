@@ -15,6 +15,7 @@ import {
   useToast,
 } from "../ui";
 import { formatDateTime } from "../ui/time";
+import { useI18n, type TranslationKey } from "../i18n";
 import {
   createLastUpdated,
   errorMessage,
@@ -25,37 +26,41 @@ import {
   usePageTitle,
 } from "./format";
 
-const COUNT_LABELS: Readonly<Record<string, string>> = {
-  meta: "系统信息",
-  receipts: "回执",
-  pending_work: "待处理工作",
-  projects: "配置项目",
-  config_revisions: "配置版本",
-  trigger_runs: "运行记录",
-  routing_decisions: "路由决策",
-  step_runs: "步骤运行",
-  wakeups: "唤醒记录",
-  executions: "执行记录",
-  pending_rpcs: "待发请求",
-  daemons: "设备",
-  enrollments: "注册记录",
-  pairings: "配对记录",
-  github_installations: "GitHub 安装",
-  github_repositories: "GitHub 仓库",
-  leases: "令牌租约",
-  installationCache: "安装令牌缓存",
-  delivery_checks: "投递校验",
-  audit_log: "审计日志",
+const COUNT_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
+  meta: "system.count.meta",
+  receipts: "system.count.receipts",
+  pending_work: "system.count.pending_work",
+  projects: "system.count.projects",
+  config_revisions: "system.count.config_revisions",
+  trigger_runs: "system.count.trigger_runs",
+  routing_decisions: "system.count.routing_decisions",
+  step_runs: "system.count.step_runs",
+  wakeups: "system.count.wakeups",
+  executions: "system.count.executions",
+  pending_rpcs: "system.count.pending_rpcs",
+  daemons: "system.count.daemons",
+  enrollments: "system.count.enrollments",
+  pairings: "system.count.pairings",
+  github_installations: "system.count.github_installations",
+  github_repositories: "system.count.github_repositories",
+  leases: "system.count.leases",
+  installationCache: "system.count.installationCache",
+  delivery_checks: "system.count.delivery_checks",
+  audit_log: "system.count.audit_log",
 };
 
-function countLabel(alias: string): string {
-  return COUNT_LABELS[alias] ?? alias;
+function countLabel(alias: string, t: (key: TranslationKey) => string): string {
+  const key = COUNT_LABEL_KEYS[alias];
+  return key === undefined ? alias : t(key);
 }
 
 export function SystemPage() {
-  usePageTitle("系统");
+  const { t, locale } = useI18n();
+  usePageTitle(() => t("system.title"));
   const toast = useToast();
-  const [systemRes, { refetch, mutate: mutateSystem }] = createResource(() => api.system());
+  // The checklist is localized server-side; tracking locale makes a language
+  // switch refetch it with the updated x-forge-locale header without a page reload.
+  const [systemRes, { refetch, mutate: mutateSystem }] = createResource(locale, () => api.system());
   const { updatedAt, markUpdated } = createLastUpdated();
   trackResourceUpdated(systemRes, markUpdated);
 
@@ -83,7 +88,7 @@ export function SystemPage() {
       setAuditCursor(page.nextCursor);
       markUpdated();
     } catch (error) {
-      const message = errorMessage(error, "审计日志加载失败");
+      const message = errorMessage(error, t("system.auditLoadFailed"), t);
       setAuditError(message);
       if (append) toast.error(message);
     } finally {
@@ -113,8 +118,8 @@ export function SystemPage() {
   return (
     <>
       <PageHeader
-        title="系统"
-        description="安全检查清单、数据行数与审计日志。"
+        title={t("system.title")}
+        description={t("system.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
       />
@@ -124,7 +129,7 @@ export function SystemPage() {
         </Match>
         <Match when={systemRes.error !== undefined}>
           <ErrorState
-            message={errorMessage(systemRes.error, "系统状态加载失败")}
+            message={errorMessage(systemRes.error, t("system.loadFailed"), t)}
             onRetry={() => void refetch()}
           />
         </Match>
@@ -132,17 +137,28 @@ export function SystemPage() {
           <Show when={systemRes()}>
             {(data) => (
               <>
-                <Card title="安全检查清单">
-                  <Table caption="安全检查清单" columns={[{ label: "检查项" }, { label: "结果" }]}>
+                <Card title={t("system.checklist")}>
+                  <Table
+                    caption={t("system.checklist")}
+                    columns={[{ label: t("system.checkItem") }, { label: t("system.result") }]}
+                  >
                     <For each={data().checklist}>
                       {(item) => (
                         <tr>
                           <td>
                             <span class="inline-flex">
                               {item.ok ? (
-                                <CircleCheck size={16} class="ok-text" aria-label="通过" />
+                                <CircleCheck
+                                  size={16}
+                                  class="ok-text"
+                                  aria-label={t("system.passed")}
+                                />
                               ) : (
-                                <CircleX size={16} class="bad-text" aria-label="失败" />
+                                <CircleX
+                                  size={16}
+                                  class="bad-text"
+                                  aria-label={t("system.failed")}
+                                />
                               )}
                               <span class={item.ok ? "" : "bad-text"}>{item.label}</span>
                             </span>
@@ -154,16 +170,19 @@ export function SystemPage() {
                   </Table>
                 </Card>
 
-                <Card title="数据行数">
+                <Card title={t("system.rowCounts")}>
                   <Table
-                    caption="数据行数"
-                    columns={[{ label: "类型" }, { label: "行数", align: "right" }]}
+                    caption={t("system.rowCounts")}
+                    columns={[
+                      { label: t("system.type") },
+                      { label: t("system.rowCount"), align: "right" },
+                    ]}
                   >
                     <For each={Object.keys(data().counts).sort()}>
                       {(alias) => (
                         <tr>
                           <td>
-                            <code class="mono">{countLabel(alias)}</code>
+                            <code class="mono">{countLabel(alias, t)}</code>
                           </td>
                           <td class="num">{data().counts[alias]}</td>
                         </tr>
@@ -177,8 +196,8 @@ export function SystemPage() {
         </Match>
       </Switch>
 
-      <section class="stack" aria-label="审计日志">
-        <h2 class="section-title">审计日志</h2>
+      <section class="stack" aria-label={t("system.audit")}>
+        <h2 class="section-title">{t("system.audit")}</h2>
         <form
           class="filter-bar"
           onSubmit={(event) => {
@@ -187,18 +206,18 @@ export function SystemPage() {
           }}
         >
           <div class="filter-repo">
-            <Field label="按动作筛选" id="audit-action">
+            <Field label={t("system.filterAction")} id="audit-action">
               <Input
                 id="audit-action"
                 value={actionFilter()}
-                placeholder="如 config.save"
+                placeholder={t("system.auditPlaceholder")}
                 onInput={(event) => setActionFilter(event.currentTarget.value)}
               />
             </Field>
           </div>
           <div class="filter-actions">
             <Button type="submit" variant="secondary">
-              筛选
+              {t("common.filter")}
             </Button>
             <Button
               variant="ghost"
@@ -207,7 +226,7 @@ export function SystemPage() {
                 void loadAudit(null, false);
               }}
             >
-              清除
+              {t("common.clear")}
             </Button>
           </div>
         </form>
@@ -220,34 +239,34 @@ export function SystemPage() {
           <Match when={auditLoading()}>
             <Table
               loading
-              caption="审计日志"
+              caption={t("system.audit")}
               columns={[
-                { label: "时间" },
-                { label: "操作者" },
-                { label: "动作" },
-                { label: "目标" },
-                { label: "详情" },
+                { label: t("system.time") },
+                { label: t("system.actor") },
+                { label: t("system.action") },
+                { label: t("system.target") },
+                { label: t("system.detail") },
               ]}
             />
           </Match>
           <Match when={auditLoading() === false && auditError() === null}>
             <Table
-              caption="审计日志"
+              caption={t("system.audit")}
               empty={auditItems().length === 0}
-              emptyTitle="暂无审计记录"
-              emptyDescription="所有写操作（保存配置、吊销设备等）都会记录在这里。"
+              emptyTitle={t("system.auditEmpty")}
+              emptyDescription={t("system.auditEmptyDescription")}
               columns={[
-                { label: "时间" },
-                { label: "操作者" },
-                { label: "动作" },
-                { label: "目标" },
-                { label: "详情" },
+                { label: t("system.time") },
+                { label: t("system.actor") },
+                { label: t("system.action") },
+                { label: t("system.target") },
+                { label: t("system.detail") },
               ]}
             >
               <For each={auditItems()}>
                 {(row) => (
                   <tr>
-                    <td title={formatDateTime(row.at)}>
+                    <td title={formatDateTime(row.at, locale())}>
                       <RelativeTime time={row.at} />
                     </td>
                     <td>{row.actor}</td>
@@ -255,10 +274,10 @@ export function SystemPage() {
                     <td class="mono">{row.target ?? "—"}</td>
                     <td>
                       <details class="raw-json">
-                        <summary>查看详情</summary>
+                        <summary>{t("system.viewDetail")}</summary>
                         <CodeBlock
                           code={stringifyUnknown(row.detail)}
-                          title="审计详情"
+                          title={t("system.auditDetail")}
                           lang="json"
                         />
                       </details>
@@ -275,7 +294,7 @@ export function SystemPage() {
                   disabled={auditLoadingMore()}
                   onClick={() => void loadAudit(auditCursor(), true)}
                 >
-                  加载更多
+                  {t("common.loadMore")}
                 </Button>
               </p>
             </Show>

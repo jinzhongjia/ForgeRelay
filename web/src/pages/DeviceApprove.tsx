@@ -2,6 +2,9 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import { ApiError, api as defaultApi } from "../api/client";
 import type { ApiClient, DeviceLookupResponse } from "../api/client";
 import { normalizeTotpCode, retryDelayText } from "../auth/helpers";
+import type { SupportedLocale } from "../../../src/i18n/core/locales";
+import type { MessageParams } from "../../../src/i18n/core/messages";
+import { useI18n, type TranslationKey } from "../i18n";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Field, Input, Select } from "../ui/Form";
@@ -29,34 +32,40 @@ export function userCodeDigits(value: string): string {
 }
 
 /** Map a device-approval API failure to the panel's fixed user-facing text. */
-export function deviceApprovalErrorMessage(error: unknown): string {
+export function deviceApprovalErrorMessage(
+  error: unknown,
+  t: (key: TranslationKey, params?: MessageParams) => string,
+  locale: SupportedLocale,
+): string {
   if (error instanceof ApiError) {
     if (error.status === 429) {
-      return error.retryAfterSeconds !== undefined
-        ? `请求过于频繁，请在${retryDelayText(error.retryAfterSeconds)}后重试`
-        : "请求过于频繁";
+      if (error.retryAfterSeconds !== undefined) {
+        const delay = retryDelayText(error.retryAfterSeconds, locale);
+        return t("device.errorRateLimitedRetry", { delay });
+      }
+      return t("device.errorRateLimited");
     }
-    if (error.code === "not_found" || error.status === 404) return "验证码无效或已过期";
+    if (error.code === "not_found" || error.status === 404) return t("device.errorExpired");
     if (error.code === "invalid_totp" || error.code === "invalid_credentials") {
-      return "动态验证码错误";
+      return t("device.errorTotp");
     }
     if (error.code === "invalid_user_code") {
-      return "验证码格式不正确，请输入 8 位用户验证码（XXXX-XXXX）";
+      return t("device.errorFormat");
     }
     return error.message !== "" && error.message !== error.code
       ? error.message
-      : "操作失败，请稍后重试";
+      : t("error.operationFailed");
   }
   if (error instanceof Error && error.message !== "") return error.message;
-  return "操作失败，请稍后重试";
+  return t("error.operationFailed");
 }
 
 const DEVICE_TOKEN_LIFETIME_OPTIONS = [
-  { value: "3600", label: "1 小时" },
-  { value: "28800", label: "8 小时" },
-  { value: "86400", label: "1 天" },
-  { value: "604800", label: "7 天" },
-  { value: "2592000", label: "30 天" },
+  { value: "3600", labelKey: "device.tokenLifetime.hour1" },
+  { value: "28800", labelKey: "device.tokenLifetime.hours8" },
+  { value: "86400", labelKey: "device.tokenLifetime.day1" },
+  { value: "604800", labelKey: "device.tokenLifetime.days7" },
+  { value: "2592000", labelKey: "device.tokenLifetime.days30" },
 ] as const;
 const DEFAULT_DEVICE_TOKEN_LIFETIME = "604800";
 
@@ -69,7 +78,8 @@ function isNotFound(error: unknown): boolean {
 }
 
 export function DeviceApprovePage(props: { client?: ApiClient }) {
-  usePageTitle("授权设备 / AI 客户端");
+  const { t, locale } = useI18n();
+  usePageTitle(() => t("device.title"));
   const client = props.client ?? defaultApi;
 
   const [userCode, setUserCode] = createSignal("");
@@ -125,7 +135,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     if (userCodeDigits(userCode()).length !== 8) {
       setLookup(null);
       setTotpCode("");
-      setError("请输入 8 位用户验证码（XXXX-XXXX）");
+      setError(t("device.enterUserCode"));
       return;
     }
     setLookupPending(true);
@@ -136,7 +146,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     } catch (caught) {
       setLookup(null);
       setTotpCode("");
-      setError(deviceApprovalErrorMessage(caught));
+      setError(deviceApprovalErrorMessage(caught, t, locale()));
     } finally {
       setLookupPending(false);
     }
@@ -146,7 +156,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     if (lookup() === null || approvePending()) return;
     setError(null);
     if (totpCode().length !== 6) {
-      setError("请输入 6 位动态验证码");
+      setError(t("device.enterTotp"));
       return;
     }
     setApprovePending(true);
@@ -157,7 +167,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     } catch (caught) {
       setTotpCode("");
       if (isNotFound(caught)) setLookup(null);
-      setError(deviceApprovalErrorMessage(caught));
+      setError(deviceApprovalErrorMessage(caught, t, locale()));
     } finally {
       setApprovePending(false);
     }
@@ -174,7 +184,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     } catch (caught) {
       setTotpCode("");
       if (isNotFound(caught)) setLookup(null);
-      setError(deviceApprovalErrorMessage(caught));
+      setError(deviceApprovalErrorMessage(caught, t, locale()));
     } finally {
       setDenyPending(false);
     }
@@ -182,10 +192,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
 
   return (
     <>
-      <PageHeader
-        title="授权设备 / AI 客户端"
-        description="输入 AI 客户端显示的用户验证码，确认申请权限后再批准或拒绝。验证码必须在此手动输入，不能通过链接参数传入。"
-      />
+      <PageHeader title={t("device.title")} description={t("device.description")} />
 
       <Show when={error() !== null}>
         <p class="banner banner-error" role="alert">
@@ -193,7 +200,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
         </p>
       </Show>
 
-      <Card title="输入用户验证码">
+      <Card title={t("device.inputCard")}>
         <form
           class="stack"
           onSubmit={(event) => {
@@ -202,10 +209,10 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
           }}
         >
           <Field
-            label="用户验证码"
+            label={t("device.userCodeLabel")}
             id="device-user-code"
             required
-            help="AI 客户端上显示的 8 位验证码（XXXX-XXXX），可粘贴（带或不带连字符均可）；为防钓鱼，请在此手动输入。"
+            help={t("device.userCodeHelp")}
           >
             <Input
               id="device-user-code"
@@ -221,20 +228,20 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
           </Field>
           <div>
             <Button type="submit" loading={lookupPending()} disabled={lookupPending()}>
-              查询
+              {t("device.lookup")}
             </Button>
           </div>
         </form>
       </Card>
 
       <Show when={lookup() !== null && outcome() === null}>
-        <Card title="确认授权请求">
+        <Card title={t("device.confirmCard")}>
           <div class="stack">
             <KeyValue
               items={[
-                { label: "客户端名称", value: lookup()?.clientName ?? "—" },
+                { label: t("device.clientName"), value: lookup()?.clientName ?? "—" },
                 {
-                  label: "申请权限",
+                  label: t("device.requestedScopes"),
                   value: (
                     <span class="inline-flex">
                       <For each={lookup()?.scopes ?? []}>
@@ -244,21 +251,25 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
                   ),
                 },
                 {
-                  label: "客户端 IP",
+                  label: t("device.clientIp"),
                   value: <span class="mono">{lookup()?.clientIp ?? "—"}</span>,
                 },
-                { label: "创建时间", value: formatDateTime(lookup()?.createdAt) },
-                { label: "过期时间", value: formatDateTime(lookup()?.expiresAt) },
+                {
+                  label: t("device.createdAt"),
+                  value: formatDateTime(lookup()?.createdAt, locale()),
+                },
+                {
+                  label: t("device.expiresAt"),
+                  value: formatDateTime(lookup()?.expiresAt, locale()),
+                },
               ]}
             />
             <Show
               when={hasConfigWrite()}
-              fallback={<p class="muted">该客户端不请求修改项目配置的权限。</p>}
+              fallback={<p class="muted">{t("device.noConfigWrite")}</p>}
             >
               <p class="banner banner-error" role="alert">
-                {
-                  "AI 可以读取并修改所有项目配置，保存后立即生效；配置决定 agent 在你设备上的运行方式（包括 bypassPermissions 和 GitHub 权限），等同于在你的设备上执行代码的权限。只批准你自己刚刚发起的请求。"
-                }
+                {t("device.configWriteWarning")}
               </p>
             </Show>
             <form
@@ -269,10 +280,10 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
               }}
             >
               <Field
-                label="令牌有效期"
+                label={t("device.tokenLifetimeLabel")}
                 id="device-token-lifetime"
                 required
-                help="到期后自动失效，需要重新授权。"
+                help={t("device.tokenLifetimeHelp")}
               >
                 <Select
                   id="device-token-lifetime"
@@ -282,22 +293,22 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
                   onChange={(event) => setTokenLifetimeSeconds(event.currentTarget.value)}
                 >
                   <For each={DEVICE_TOKEN_LIFETIME_OPTIONS}>
-                    {(option) => <option value={option.value}>{option.label}</option>}
+                    {(option) => <option value={option.value}>{t(option.labelKey)}</option>}
                   </For>
                 </Select>
               </Field>
               <Field
-                label="动态验证码"
+                label={t("device.totpLabel")}
                 id="device-totp-code"
                 required
-                help="批准授权需要输入验证器 App 中的新鲜 6 位验证码。"
+                help={t("device.totpHelp")}
               >
                 <Input
                   id="device-totp-code"
                   name="totpCode"
                   type="text"
                   value={totpCode()}
-                  placeholder="6 位验证码"
+                  placeholder={t("login.totpPlaceholder")}
                   autocomplete="one-time-code"
                   inputMode="numeric"
                   pattern="[0-9]*"
@@ -308,7 +319,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
               </Field>
               <div class="inline-flex">
                 <Button type="submit" loading={approvePending()} disabled={pending()}>
-                  批准
+                  {t("device.approve")}
                 </Button>
                 <Button
                   variant="danger"
@@ -316,7 +327,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
                   disabled={pending()}
                   onClick={() => void submitDeny()}
                 >
-                  拒绝
+                  {t("device.deny")}
                 </Button>
               </div>
             </form>
@@ -325,23 +336,25 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
       </Show>
 
       <Show when={outcome() !== null}>
-        <Card title={outcome() === "approved" ? "已授权" : "已拒绝"}>
+        <Card
+          title={outcome() === "approved" ? t("device.approvedTitle") : t("device.deniedTitle")}
+        >
           <div class="stack">
             <Show
               when={outcome() === "approved"}
               fallback={
                 <p class="banner banner-warning" role="alert">
-                  已拒绝该授权请求，可以回到 AI 客户端
+                  {t("device.deniedBody")}
                 </p>
               }
             >
               <p class="banner banner-ok" role="status">
-                已授权，可以回到 AI 客户端
+                {t("device.approvedBody")}
               </p>
             </Show>
             <div>
               <Button variant="secondary" onClick={() => resetAll()}>
-                重新开始
+                {t("device.restart")}
               </Button>
             </div>
           </div>

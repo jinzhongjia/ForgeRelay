@@ -26,20 +26,24 @@ import {
   usePageTitle,
 } from "./format";
 import { CopyButton } from "../ui/CopyButton";
+import { useI18n } from "../i18n";
+import { closeParenFor, openParenFor } from "../i18n/format";
 
 function RunIdCell(props: { run: RunSummary }) {
+  const { t } = useI18n();
   return (
     <span class="id-cell">
       <A href={`/activity/${seg(props.run.id)}`} title={props.run.id} class="mono">
         {shortId(props.run.id)}
       </A>
-      <CopyButton text={props.run.id} iconOnly ariaLabel="复制完整 ID" />
+      <CopyButton text={props.run.id} iconOnly ariaLabel={t("common.copyFullId")} />
     </span>
   );
 }
 
 export function ActivityPage() {
-  usePageTitle("活动");
+  const { t, locale } = useI18n();
+  usePageTitle(() => t("activity.title"));
   const toast = useToast();
   const [searchParams] = useSearchParams();
 
@@ -75,7 +79,7 @@ export function ActivityPage() {
       setLoadError(null);
       markUpdated();
     } catch (error) {
-      const message = errorMessage(error, "运行列表加载失败");
+      const message = errorMessage(error, t("activity.loadFailed"), t);
       if (!isRefresh || !hasLoaded()) setLoadError(message);
       if (append) toast.error(message);
       if (isRefresh) throw error;
@@ -103,8 +107,8 @@ export function ActivityPage() {
   return (
     <>
       <PageHeader
-        title="活动"
-        description="查看全部运行记录，可按状态与仓库筛选。"
+        title={t("activity.title")}
+        description={t("activity.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
       />
@@ -116,17 +120,20 @@ export function ActivityPage() {
         }}
       >
         <div class="filter-status">
-          <Field label="状态" id="activity-status">
+          <Field label={t("table.status")} id="activity-status">
             <Select
               id="activity-status"
               value={statusFilter()}
               onChange={(event) => setStatusFilter(event.currentTarget.value)}
             >
-              <option value="">全部</option>
+              <option value="">{t("common.all")}</option>
               <For each={RUN_STATUSES}>
                 {(status) => (
                   <option value={status}>
-                    {statusLabelFor(status)}（{status}）
+                    {statusLabelFor(status, t)}
+                    {openParenFor(locale())}
+                    {status}
+                    {closeParenFor(locale())}
                   </option>
                 )}
               </For>
@@ -134,7 +141,7 @@ export function ActivityPage() {
           </Field>
         </div>
         <div class="filter-repo">
-          <Field label="仓库" id="activity-repo">
+          <Field label={t("table.repository")} id="activity-repo">
             <Input
               id="activity-repo"
               value={repoFilter()}
@@ -145,10 +152,10 @@ export function ActivityPage() {
         </div>
         <div class="filter-actions">
           <Button type="submit" variant="secondary">
-            筛选
+            {t("common.filter")}
           </Button>
           <Button variant="ghost" onClick={clearFilters}>
-            清除
+            {t("common.clear")}
           </Button>
         </div>
       </form>
@@ -161,32 +168,32 @@ export function ActivityPage() {
         <Match when={loading()}>
           <Table
             loading
-            caption="运行列表"
+            caption={t("activity.runList")}
             columns={[
-              { label: "运行 ID" },
-              { label: "状态" },
-              { label: "触发器" },
-              { label: "仓库 #编号" },
-              { label: "设备" },
-              { label: "路由来源" },
-              { label: "创建时间" },
+              { label: t("table.runId") },
+              { label: t("table.status") },
+              { label: t("table.trigger") },
+              { label: t("table.repoItem") },
+              { label: t("table.device") },
+              { label: t("table.routingSource") },
+              { label: t("table.createdAt") },
             ]}
           />
         </Match>
         <Match when={loading() === false && loadError() === null}>
           <Table
-            caption="运行列表"
+            caption={t("activity.runList")}
             empty={items().length === 0}
-            emptyTitle="暂无运行记录"
-            emptyDescription="调整筛选条件，或等待第一条触发运行产生。"
+            emptyTitle={t("home.noRuns")}
+            emptyDescription={t("activity.emptyDescription")}
             columns={[
-              { label: "运行 ID" },
-              { label: "状态" },
-              { label: "触发器" },
-              { label: "仓库 #编号" },
-              { label: "设备" },
-              { label: "路由来源" },
-              { label: "创建时间" },
+              { label: t("table.runId") },
+              { label: t("table.status") },
+              { label: t("table.trigger") },
+              { label: t("table.repoItem") },
+              { label: t("table.device") },
+              { label: t("table.routingSource") },
+              { label: t("table.createdAt") },
             ]}
           >
             <For each={items()}>
@@ -201,9 +208,9 @@ export function ActivityPage() {
                       fallback={<StatusPill value={run.status} />}
                     >
                       <span class="cell-stack">
-                        <span>等待推送稳定</span>
+                        <span>{t("devices.waitingForPush")}</span>
                         <span class="cell-sub">
-                          预计开始：
+                          {t("devices.expectedStart")}
                           <RelativeTime time={run.debounceUntil!} />
                         </span>
                       </span>
@@ -232,7 +239,7 @@ export function ActivityPage() {
                 disabled={loadingMore()}
                 onClick={() => void load(nextCursor(), true)}
               >
-                加载更多
+                {t("common.loadMore")}
               </Button>
             </p>
           </Show>

@@ -12,6 +12,8 @@ import {
   shortenUserAgent,
 } from "../auth/helpers";
 import { useAuth } from "../auth/context";
+import { useI18n, LOCALE_METADATA, SUPPORTED_LOCALES } from "../i18n";
+import type { PanelLocalePreference, SupportedLocale } from "../i18n";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Checkbox, Field, Input, Select } from "../ui/Form";
@@ -28,7 +30,7 @@ import { useToast } from "../ui/Toast";
 import { formatDateTime } from "../ui/time";
 import { createLastUpdated, errorMessage, trackResourceUpdated, usePageTitle } from "./format";
 
-// 账户与安全 (docs/auth-plan.md §4): password change, recovery-code
+// Account and security (docs/auth-plan.md §4): password change, recovery-code
 // regeneration, TOTP reset, sessions, and per-account API keys. Sensitive
 // operations require a fresh TOTP code (or recovery code) server-side;
 // one-time secrets (new recovery codes, new TOTP secret, new API key)
@@ -48,6 +50,7 @@ function ConfirmDialog(props: {
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <Dialog
       open={props.open}
@@ -56,7 +59,7 @@ function ConfirmDialog(props: {
       footer={
         <>
           <Button variant="ghost" onClick={props.onClose} disabled={props.pending === true}>
-            取消
+            {t("action.cancel")}
           </Button>
           <Button
             variant={props.danger === true ? "danger" : "primary"}
@@ -82,12 +85,12 @@ export const KEYCHAIN_COMMAND_PREFIX =
   "security add-generic-password -U -s forge-relay -a debug-api-key -w";
 
 const API_KEY_EXPIRY_OPTIONS = [
-  { value: "3600", label: "1 小时" },
-  { value: "28800", label: "8 小时" },
-  { value: "86400", label: "1 天" },
-  { value: "604800", label: "7 天" },
-  { value: "2592000", label: "30 天" },
-  { value: "7776000", label: "90 天" },
+  { value: "3600", labelKey: "account.expiry.hour1" },
+  { value: "28800", labelKey: "account.expiry.hours8" },
+  { value: "86400", labelKey: "account.expiry.day1" },
+  { value: "604800", labelKey: "account.expiry.days7" },
+  { value: "2592000", labelKey: "account.expiry.days30" },
+  { value: "7776000", labelKey: "account.expiry.days90" },
 ] as const;
 const DEFAULT_API_KEY_EXPIRY_SECONDS = "2592000";
 
@@ -102,6 +105,7 @@ export function CreateApiKeyDialog(props: {
   client?: ApiClient;
 }) {
   const client = props.client ?? defaultApi;
+  const { t, locale } = useI18n();
   const toast = useToast();
   const [name, setName] = createSignal("");
   const [expiresSeconds, setExpiresSeconds] = createSignal(DEFAULT_API_KEY_EXPIRY_SECONDS);
@@ -130,19 +134,19 @@ export function CreateApiKeyDialog(props: {
     if (pending()) return;
     const trimmedName = name().trim();
     if (trimmedName === "") {
-      setError("请输入密钥名称");
+      setError(t("account.enterKeyName"));
       return;
     }
     if (!API_KEY_EXPIRY_OPTIONS.some((option) => option.value === expiresSeconds())) {
-      setError("请选择有效期");
+      setError(t("account.invalidExpiry"));
       return;
     }
     if (!debugScope()) {
-      setError("至少需要选择 debug:read 作用域");
+      setError(t("account.debugScopeRequired"));
       return;
     }
     if (code() === "") {
-      setError("请输入验证器验证码");
+      setError(t("account.enterTotp"));
       return;
     }
     setError(null);
@@ -157,8 +161,9 @@ export function CreateApiKeyDialog(props: {
       setCode("");
       props.onCreated?.();
     } catch (caught) {
-      setError(authErrorMessage(caught, "创建密钥失败，请稍后重试"));
-      toast.error(`创建密钥失败：${authErrorMessage(caught)}`);
+      const detail = authErrorMessage(caught, t("account.createKeyFailed"), t, locale());
+      setError(detail);
+      toast.error(t("account.createKeyFailedMessage", { message: detail }));
     } finally {
       setPending(false);
     }
@@ -167,8 +172,8 @@ export function CreateApiKeyDialog(props: {
   return (
     <Dialog
       open={props.open}
-      title="创建 API 密钥"
-      description="用于本机拉取只读调试数据（pnpm data:pull），不能登录面板或修改任何数据。"
+      title={t("account.createKeyTitle")}
+      description={t("account.createKeyDescription")}
       onClose={handleClose}
       footer={
         <Show
@@ -176,16 +181,16 @@ export function CreateApiKeyDialog(props: {
           fallback={
             <>
               <Button variant="ghost" onClick={handleClose}>
-                取消
+                {t("action.cancel")}
               </Button>
               <Button loading={pending()} disabled={pending()} onClick={() => void create()}>
                 <KeyRound size={14} />
-                创建密钥
+                {t("account.create")}
               </Button>
             </>
           }
         >
-          <Button onClick={handleClose}>关闭</Button>
+          <Button onClick={handleClose}>{t("action.close")}</Button>
         </Show>
       }
     >
@@ -199,33 +204,38 @@ export function CreateApiKeyDialog(props: {
               </p>
             </Show>
             <Field
-              label="密钥名称"
+              label={t("account.keyName")}
               id="api-key-name"
               required
-              help="便于识别用途，如“本机调试导出”。"
+              help={t("account.keyNameHelp")}
             >
               <Input
                 id="api-key-name"
                 name="name"
                 type="text"
                 value={name()}
-                placeholder="如 本机调试导出"
+                placeholder={t("account.keyNamePlaceholder")}
                 maxLength={100}
                 disabled={pending()}
                 onInput={(event) => setName(event.currentTarget.value)}
               />
             </Field>
-            <Field label="作用域" id="api-key-scopes">
+            <Field label={t("account.keyScopes")} id="api-key-scopes">
               <span class="stack-tight">
                 <Checkbox
                   checked={debugScope()}
                   onChange={setDebugScope}
-                  label="debug:read（只读调试数据导出）"
+                  label={t("account.debugReadScope")}
                   id="api-key-scope-debug-read"
                 />
               </span>
             </Field>
-            <Field label="有效期" id="api-key-expiry" required help="到期后自动失效。">
+            <Field
+              label={t("account.expiryLabel")}
+              id="api-key-expiry"
+              required
+              help={t("account.expiryHelp")}
+            >
               <Select
                 id="api-key-expiry"
                 name="expiresInSeconds"
@@ -234,22 +244,22 @@ export function CreateApiKeyDialog(props: {
                 onChange={(event) => setExpiresSeconds(event.currentTarget.value)}
               >
                 <For each={API_KEY_EXPIRY_OPTIONS}>
-                  {(option) => <option value={option.value}>{option.label}</option>}
+                  {(option) => <option value={option.value}>{t(option.labelKey)}</option>}
                 </For>
               </Select>
             </Field>
             <Field
-              label="验证器验证码"
+              label={t("auth.verificationCode")}
               id="api-key-code"
               required
-              help="创建密钥需要新鲜的 6 位验证码。"
+              help={t("account.keyCodeHelp")}
             >
               <Input
                 id="api-key-code"
                 name="code"
                 type="text"
                 value={code()}
-                placeholder="6 位验证码"
+                placeholder={t("login.totpPlaceholder")}
                 autocomplete="one-time-code"
                 inputMode="numeric"
                 pattern="[0-9]*"
@@ -264,14 +274,15 @@ export function CreateApiKeyDialog(props: {
         {(created) => (
           <div class="stack">
             <p class="banner banner-warning" role="alert">
-              API
-              密钥仅显示一次，关闭对话框后无法再查看。请立即保存到本机钥匙串，不要写入日志、截图分享或提交到代码仓库。
+              {t("account.apiKeyWarning")}
             </p>
-            <CodeBlock code={created().apiKey} title="API 密钥（仅显示一次）" wrap />
-            <p class="muted">
-              在本机终端运行以下命令存入 macOS 钥匙串（之后 pnpm data:pull 会从钥匙串读取）：
-            </p>
-            <CodeBlock code={keychainCommandFor(created().apiKey)} title="存入 macOS 钥匙串" wrap />
+            <CodeBlock code={created().apiKey} title={t("account.apiKeyOneTime")} wrap />
+            <p class="muted">{t("account.keychainInstructions")}</p>
+            <CodeBlock
+              code={keychainCommandFor(created().apiKey)}
+              title={t("account.keychainCommand")}
+              wrap
+            />
           </div>
         )}
       </Show>
@@ -284,7 +295,10 @@ export function CreateApiKeyDialog(props: {
 /* ------------------------------------------------------------------ */
 
 export function AccountPage(props: { client?: ApiClient }) {
-  usePageTitle("账户与安全");
+  const i18n = useI18n();
+  const t = i18n.t;
+  const locale = i18n.locale;
+  usePageTitle(() => t("nav.account"));
   const client = props.client ?? defaultApi;
   const auth = useAuth();
   const toast = useToast();
@@ -338,6 +352,12 @@ export function AccountPage(props: { client?: ApiClient }) {
   const [revokeKeyTarget, setRevokeKeyTarget] = createSignal<ApiKeyItem | null>(null);
   const [apiKeyPending, setApiKeyPending] = createSignal(false);
 
+  // Language preferences
+  const [panelChoice, setPanelChoice] = createSignal<PanelLocalePreference>(i18n.panelPreference());
+  const [githubChoice, setGithubChoice] = createSignal<SupportedLocale>(i18n.githubLocale());
+  const [localePending, setLocalePending] = createSignal(false);
+  const [localeError, setLocaleError] = createSignal<string | null>(null);
+
   onCleanup(() => {
     setCurrentPassword("");
     setNewPassword("");
@@ -360,13 +380,13 @@ export function AccountPage(props: { client?: ApiClient }) {
   const submitPasswordChange = async () => {
     if (passwordPending()) return;
     setPasswordError(null);
-    const problem = passwordPolicyProblem(newPassword());
+    const problem = passwordPolicyProblem(newPassword(), auth.username() ?? "jinzhongjia", t);
     if (problem !== null) {
       setPasswordError(problem);
       return;
     }
     if (confirmPassword() !== newPassword()) {
-      setPasswordError("两次输入的新密码不一致");
+      setPasswordError(t("account.passwordMismatch"));
       return;
     }
     setPasswordPending(true);
@@ -380,10 +400,10 @@ export function AccountPage(props: { client?: ApiClient }) {
       setNewPassword("");
       setConfirmPassword("");
       setPasswordCode("");
-      toast.success("密码已修改；其他会话已退出登录");
+      toast.success(t("account.passwordChanged"));
       void refetchSessions();
     } catch (caught) {
-      setPasswordError(authErrorMessage(caught, "修改密码失败，请稍后重试"));
+      setPasswordError(authErrorMessage(caught, t("account.passwordChangeFailed"), t, locale()));
     } finally {
       setPasswordPending(false);
     }
@@ -398,7 +418,7 @@ export function AccountPage(props: { client?: ApiClient }) {
       setRegenCode("");
       setNewRecoveryCodes(result.recoveryCodes);
     } catch (caught) {
-      setRegenError(authErrorMessage(caught, "重新生成恢复码失败，请稍后重试"));
+      setRegenError(authErrorMessage(caught, t("account.regenerateFailed"), t, locale()));
     } finally {
       setRegenPending(false);
     }
@@ -428,7 +448,7 @@ export function AccountPage(props: { client?: ApiClient }) {
         expiresAt: result.expiresAt,
       });
     } catch (caught) {
-      setResetError(authErrorMessage(caught, "开始重置验证器失败，请稍后重试"));
+      setResetError(authErrorMessage(caught, t("account.startResetFailed"), t, locale()));
     } finally {
       setResetPending(false);
     }
@@ -445,10 +465,10 @@ export function AccountPage(props: { client?: ApiClient }) {
       setResetPendingSecret(null);
       setResetConfirmCode("");
       setResetDone(true);
-      toast.success("验证器已重置；旧验证器失效，其他会话已退出登录");
+      toast.success(t("account.totpResetDone"));
       void refetchSessions();
     } catch (caught) {
-      setResetError(authErrorMessage(caught, "确认重置失败，请稍后重试"));
+      setResetError(authErrorMessage(caught, t("account.confirmResetFailed"), t, locale()));
     } finally {
       setResetPending(false);
     }
@@ -475,11 +495,13 @@ export function AccountPage(props: { client?: ApiClient }) {
     setSessionPending(true);
     try {
       await client.revokeSession(target.id);
-      toast.success("会话已退出");
+      toast.success(t("account.sessionRevoked"));
       setRevokeSessionTarget(null);
       void refetchSessions();
     } catch (caught) {
-      toast.error(`退出会话失败：${errorMessage(caught)}`);
+      toast.error(
+        t("account.sessionRevokeFailed", { message: errorMessage(caught, t("error.unknown"), t) }),
+      );
     } finally {
       setSessionPending(false);
     }
@@ -490,11 +512,13 @@ export function AccountPage(props: { client?: ApiClient }) {
     setSessionPending(true);
     try {
       const result = await client.revokeOtherSessions();
-      toast.success(`已退出其他 ${result.revoked} 个会话`);
+      toast.success(t("account.otherSessionsRevoked", { count: result.revoked }));
       setRevokeOthersOpen(false);
       void refetchSessions();
     } catch (caught) {
-      toast.error(`退出其他会话失败：${errorMessage(caught)}`);
+      toast.error(
+        t("account.otherSessionsFailed", { message: errorMessage(caught, t("error.unknown"), t) }),
+      );
     } finally {
       setSessionPending(false);
     }
@@ -506,13 +530,38 @@ export function AccountPage(props: { client?: ApiClient }) {
     setApiKeyPending(true);
     try {
       await client.revokeApiKey(target.id);
-      toast.success(`API 密钥“${target.name}”已吊销`);
+      toast.success(t("account.apiKeyRevoked", { name: target.name }));
       setRevokeKeyTarget(null);
       void refetchApiKeys();
     } catch (caught) {
-      toast.error(`吊销密钥失败：${errorMessage(caught)}`);
+      toast.error(
+        t("account.apiKeyRevokeFailed", { message: errorMessage(caught, t("error.unknown"), t) }),
+      );
     } finally {
       setApiKeyPending(false);
+    }
+  };
+
+  const submitLocale = async () => {
+    if (localePending()) return;
+    setLocaleError(null);
+    setLocalePending(true);
+    try {
+      const response = await client.updateLocale({
+        panelLocale: panelChoice(),
+        githubLocale: githubChoice(),
+      });
+      i18n.applyServerI18n(response.i18n);
+      // Saving is an explicit panel-language choice: clear any pre-login
+      // in-memory override so the visible UI switches to the saved preference.
+      i18n.setPanelPreference(response.i18n.panelPreference);
+      setPanelChoice(response.i18n.panelPreference);
+      setGithubChoice(response.i18n.githubLocale);
+      toast.success(t("account.locale.saved"));
+    } catch (caught) {
+      setLocaleError(errorMessage(caught, t("error.operationFailed"), t));
+    } finally {
+      setLocalePending(false);
     }
   };
 
@@ -522,19 +571,79 @@ export function AccountPage(props: { client?: ApiClient }) {
   return (
     <>
       <PageHeader
-        title="账户与安全"
-        description="密码、双因素验证、恢复码、登录会话与 API 密钥。"
+        title={t("nav.account")}
+        description={t("account.description")}
         onRefresh={refreshAll}
         updatedAt={updatedAt()}
       />
 
       <Show when={auth.username() !== null}>
         <p class="muted">
-          当前账户：<strong>{auth.username()}</strong>
+          {t("account.currentAccount")} <strong>{auth.username()}</strong>
         </p>
       </Show>
 
-      <Card title="修改密码">
+      <Card title={t("account.locale.title")}>
+        <Show when={localeError() !== null}>
+          <p class="banner banner-error" role="alert">
+            {localeError()}
+          </p>
+        </Show>
+        <form
+          class="stack"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitLocale();
+          }}
+        >
+          <Field
+            label={t("account.locale.panelLabel")}
+            id="account-panel-locale"
+            help={t("account.locale.panelHelp")}
+          >
+            <Select
+              id="account-panel-locale"
+              value={panelChoice()}
+              disabled={localePending()}
+              onChange={(event) =>
+                setPanelChoice(event.currentTarget.value as PanelLocalePreference)
+              }
+            >
+              <option value="system">{t("account.locale.system")}</option>
+              <For each={SUPPORTED_LOCALES}>
+                {(localeOption) => (
+                  <option value={localeOption}>{LOCALE_METADATA[localeOption].nativeLabel}</option>
+                )}
+              </For>
+            </Select>
+          </Field>
+          <Field
+            label={t("account.locale.githubLabel")}
+            id="account-github-locale"
+            help={t("account.locale.githubHelp")}
+          >
+            <Select
+              id="account-github-locale"
+              value={githubChoice()}
+              disabled={localePending()}
+              onChange={(event) => setGithubChoice(event.currentTarget.value as SupportedLocale)}
+            >
+              <For each={SUPPORTED_LOCALES}>
+                {(localeOption) => (
+                  <option value={localeOption}>{LOCALE_METADATA[localeOption].nativeLabel}</option>
+                )}
+              </For>
+            </Select>
+          </Field>
+          <div>
+            <Button type="submit" loading={localePending()} disabled={localePending()}>
+              {t("account.locale.save")}
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      <Card title={t("account.changePassword")}>
         <Show when={passwordError() !== null}>
           <p class="banner banner-error" role="alert">
             {passwordError()}
@@ -547,7 +656,7 @@ export function AccountPage(props: { client?: ApiClient }) {
             void submitPasswordChange();
           }}
         >
-          <Field label="当前密码" id="account-current-password" required>
+          <Field label={t("account.currentPassword")} id="account-current-password" required>
             <Input
               id="account-current-password"
               name="currentPassword"
@@ -560,13 +669,13 @@ export function AccountPage(props: { client?: ApiClient }) {
             />
           </Field>
           <Field
-            label="新密码"
+            label={t("account.newPassword")}
             id="account-new-password"
             required
             help={
               newPassword() === ""
-                ? "12–256 个字符，不要与用户名相同。"
-                : passwordHint(newPassword())
+                ? t("setup.passwordHelp")
+                : passwordHint(newPassword(), auth.username() ?? "jinzhongjia", t)
             }
           >
             <Input
@@ -580,7 +689,7 @@ export function AccountPage(props: { client?: ApiClient }) {
               onInput={(event) => setNewPassword(event.currentTarget.value)}
             />
           </Field>
-          <Field label="确认新密码" id="account-new-password-confirm" required>
+          <Field label={t("account.confirmNewPassword")} id="account-new-password-confirm" required>
             <Input
               id="account-new-password-confirm"
               name="newPasswordConfirm"
@@ -593,17 +702,17 @@ export function AccountPage(props: { client?: ApiClient }) {
             />
           </Field>
           <Field
-            label="验证器验证码"
+            label={t("auth.verificationCode")}
             id="account-password-code"
             required
-            help="修改密码需要新鲜的 6 位验证码；成功后其他会话会被退出。"
+            help={t("account.passwordCodeHelp")}
           >
             <Input
               id="account-password-code"
               name="code"
               type="text"
               value={passwordCode()}
-              placeholder="6 位验证码"
+              placeholder={t("login.totpPlaceholder")}
               autocomplete="one-time-code"
               inputMode="numeric"
               pattern="[0-9]*"
@@ -614,14 +723,14 @@ export function AccountPage(props: { client?: ApiClient }) {
           </Field>
           <div>
             <Button type="submit" loading={passwordPending()} disabled={passwordPending()}>
-              修改密码
+              {t("account.changePassword")}
             </Button>
           </div>
         </form>
       </Card>
 
-      <Card title="恢复码">
-        <p class="muted">重新生成后旧恢复码立即失效，新恢复码仅显示一次，请当场保存。</p>
+      <Card title={t("account.recoveryCodes")}>
+        <p class="muted">{t("account.recoveryCodesDescription")}</p>
         <Show when={regenError() !== null}>
           <p class="banner banner-error" role="alert">
             {regenError()}
@@ -637,13 +746,13 @@ export function AccountPage(props: { client?: ApiClient }) {
                 void submitRegenerate();
               }}
             >
-              <Field label="验证器验证码" id="account-regen-code" required>
+              <Field label={t("auth.verificationCode")} id="account-regen-code" required>
                 <Input
                   id="account-regen-code"
                   name="code"
                   type="text"
                   value={regenCode()}
-                  placeholder="6 位验证码"
+                  placeholder={t("login.totpPlaceholder")}
                   autocomplete="one-time-code"
                   inputMode="numeric"
                   pattern="[0-9]*"
@@ -659,7 +768,7 @@ export function AccountPage(props: { client?: ApiClient }) {
                   loading={regenPending()}
                   disabled={regenPending()}
                 >
-                  重新生成恢复码
+                  {t("account.regenerate")}
                 </Button>
               </div>
             </form>
@@ -667,18 +776,15 @@ export function AccountPage(props: { client?: ApiClient }) {
         >
           <RecoveryCodes
             codes={newRecoveryCodes()}
-            doneLabel="完成"
+            doneLabel={t("account.done")}
             onDone={() => setNewRecoveryCodes([])}
             onClear={() => setNewRecoveryCodes([])}
           />
         </Show>
       </Card>
 
-      <Card title="重置双因素认证">
-        <p class="muted">
-          两步重置：先用密码与当前验证码（或恢复码）开始重置并保存新验证器到
-          App，再输入新验证器显示的验证码确认启用。确认前旧验证器仍有效，关闭/取消流程后旧验证器保持有效；确认后旧密钥失效，其他会话会被退出。
-        </p>
+      <Card title={t("account.resetTotp")}>
+        <p class="muted">{t("account.resetTotpDescription")}</p>
         <Show when={resetError() !== null}>
           <p class="banner banner-error" role="alert">
             {resetError()}
@@ -697,7 +803,7 @@ export function AccountPage(props: { client?: ApiClient }) {
                     void submitTotpResetStart();
                   }}
                 >
-                  <Field label="密码" id="account-reset-password" required>
+                  <Field label={t("auth.password")} id="account-reset-password" required>
                     <Input
                       id="account-reset-password"
                       name="password"
@@ -712,13 +818,13 @@ export function AccountPage(props: { client?: ApiClient }) {
                   <Show
                     when={resetMode() === "totp"}
                     fallback={
-                      <Field label="恢复码" id="account-reset-recovery" required>
+                      <Field label={t("auth.recoveryCode")} id="account-reset-recovery" required>
                         <Input
                           id="account-reset-recovery"
                           name="recoveryCode"
                           type="text"
                           value={resetRecoveryCode()}
-                          placeholder="输入一次性恢复码"
+                          placeholder={t("login.recoveryPlaceholder")}
                           autocomplete="off"
                           maxLength={128}
                           disabled={resetPending()}
@@ -727,13 +833,13 @@ export function AccountPage(props: { client?: ApiClient }) {
                       </Field>
                     }
                   >
-                    <Field label="验证码" id="account-reset-code" required>
+                    <Field label={t("auth.verificationCode")} id="account-reset-code" required>
                       <Input
                         id="account-reset-code"
                         name="code"
                         type="text"
                         value={resetCode()}
-                        placeholder="6 位验证码"
+                        placeholder={t("login.totpPlaceholder")}
                         autocomplete="one-time-code"
                         inputMode="numeric"
                         pattern="[0-9]*"
@@ -752,7 +858,7 @@ export function AccountPage(props: { client?: ApiClient }) {
                       loading={resetPending()}
                       disabled={resetPending()}
                     >
-                      开始重置验证器
+                      {t("account.startReset")}
                     </Button>
                     <Button
                       variant="ghost"
@@ -763,16 +869,16 @@ export function AccountPage(props: { client?: ApiClient }) {
                         setResetMode((mode) => (mode === "totp" ? "recovery" : "totp"));
                       }}
                     >
-                      {resetMode() === "totp" ? "使用恢复码代替验证码" : "使用验证码"}
+                      {resetMode() === "totp" ? t("login.useRecovery") : t("account.useTotp")}
                     </Button>
                   </div>
                 </form>
               }
             >
               <div class="stack">
-                <p>验证器重置完成：新的验证器已生效，旧验证码立即失效，其他会话已退出登录。</p>
+                <p>{t("account.resetDone")}</p>
                 <div>
-                  <Button onClick={() => setResetDone(false)}>完成</Button>
+                  <Button onClick={() => setResetDone(false)}>{t("account.done")}</Button>
                 </div>
               </div>
             </Show>
@@ -781,9 +887,9 @@ export function AccountPage(props: { client?: ApiClient }) {
           {(pending) => (
             <div class="stack">
               <p class="banner banner-warning" role="alert">
-                新的验证器尚未生效：确认前旧验证器仍有效。关闭或取消此流程后，旧验证器保持有效，此处显示的新密钥随即失效、需要重新开始。请立即扫描二维码（或保存手动密钥）到验证器
-                App，再输入新验证器显示的验证码确认启用（有效期至{" "}
-                {formatDateTime(pending().expiresAt)}，过期后需重新开始）。
+                {t("account.resetPendingWarning", {
+                  time: formatDateTime(pending().expiresAt, locale()),
+                })}
               </p>
               <TotpSecretDisplay secret={pending().secret} otpauthUrl={pending().otpauthUrl} />
               <form
@@ -794,17 +900,17 @@ export function AccountPage(props: { client?: ApiClient }) {
                 }}
               >
                 <Field
-                  label="新验证器验证码"
+                  label={t("account.newTotpCode")}
                   id="account-reset-confirm-code"
                   required
-                  help="输入新验证器 App 显示的 6 位验证码以确认启用；确认后旧验证器失效。"
+                  help={t("account.newTotpCodeHelp")}
                 >
                   <Input
                     id="account-reset-confirm-code"
                     name="code"
                     type="text"
                     value={resetConfirmCode()}
-                    placeholder="6 位验证码"
+                    placeholder={t("login.totpPlaceholder")}
                     autocomplete="one-time-code"
                     inputMode="numeric"
                     pattern="[0-9]*"
@@ -822,14 +928,14 @@ export function AccountPage(props: { client?: ApiClient }) {
                     loading={resetPending()}
                     disabled={resetPending()}
                   >
-                    确认启用新验证器
+                    {t("account.confirmNewTotp")}
                   </Button>
                   <Button
                     variant="ghost"
                     disabled={resetPending()}
                     onClick={() => cancelTotpReset()}
                   >
-                    取消重置
+                    {t("account.cancelReset")}
                   </Button>
                 </div>
               </form>
@@ -838,50 +944,53 @@ export function AccountPage(props: { client?: ApiClient }) {
         </Show>
       </Card>
 
-      <Card title="登录会话">
-        <p class="muted">当前会话不可在此吊销（可退出登录）；吊销其他会话后对方需重新登录。</p>
+      <Card title={t("account.sessions")}>
+        <p class="muted">{t("account.sessionsDescription")}</p>
         <Switch>
           <Match when={sessionsRes.loading && sessionsRes.latest === undefined}>
             <Table
               loading
-              caption="登录会话"
+              caption={t("account.sessions")}
               columns={[
-                { label: "状态" },
-                { label: "创建时间" },
-                { label: "最后活动" },
+                { label: t("table.status") },
+                { label: t("table.createdAt") },
+                { label: t("account.lastActivity") },
                 { label: "IP" },
-                { label: "设备" },
-                { label: "操作" },
+                { label: t("account.device") },
+                { label: t("table.actions") },
               ]}
             />
           </Match>
           <Match when={sessionsRes.error !== undefined}>
             <ErrorState
-              message={errorMessage(sessionsRes.error, "会话列表加载失败")}
+              message={errorMessage(sessionsRes.error, t("account.sessionsLoadFailed"), t)}
               onRetry={() => void refetchSessions()}
             />
           </Match>
           <Match when={sessions() !== undefined}>
             <Table
-              caption="登录会话"
+              caption={t("account.sessions")}
               empty={sessions().length === 0}
-              emptyTitle="暂无会话"
-              emptyDescription="登录后，这里会列出本账户的全部会话。"
+              emptyTitle={t("account.noSessions")}
+              emptyDescription={t("account.noSessionsDescription")}
               columns={[
-                { label: "状态" },
-                { label: "创建时间" },
-                { label: "最后活动" },
+                { label: t("table.status") },
+                { label: t("table.createdAt") },
+                { label: t("account.lastActivity") },
                 { label: "IP" },
-                { label: "设备" },
-                { label: "操作" },
+                { label: t("account.device") },
+                { label: t("table.actions") },
               ]}
             >
               <For each={sessions()}>
                 {(session) => (
                   <tr>
                     <td>
-                      <Show when={session.current} fallback={<span class="muted">其他会话</span>}>
-                        <span class="pill pill-info">当前会话</span>
+                      <Show
+                        when={session.current}
+                        fallback={<span class="muted">{t("account.otherSession")}</span>}
+                      >
+                        <span class="pill pill-info">{t("account.currentSession")}</span>
                       </Show>
                     </td>
                     <td>
@@ -903,7 +1012,7 @@ export function AccountPage(props: { client?: ApiClient }) {
                           size="sm"
                           onClick={() => setRevokeSessionTarget(session)}
                         >
-                          吊销
+                          {t("account.revoke")}
                         </Button>
                       </Show>
                     </td>
@@ -915,57 +1024,51 @@ export function AccountPage(props: { client?: ApiClient }) {
         </Switch>
         <div>
           <Button variant="secondary" onClick={() => setRevokeOthersOpen(true)}>
-            退出其他所有会话
+            {t("account.revokeOthers")}
           </Button>
         </div>
       </Card>
 
-      <Card title="API 密钥">
-        <p class="muted">
-          在本页创建的账户 API 密钥仍然只能获得 debug:read
-          作用域，仅用于本机只读拉取调试数据（Authorization:
-          Bearer），不能登录面板或修改任何数据。通过设备授权签发的令牌（名称以 “device: ”
-          开头）可获得 config:read / config:write 作用域；其中 config:write
-          令牌可以读取并修改项目配置，保存后立即生效。这类设备令牌同样可在此吊销，密钥本身仅在创建/签发时显示一次。
-        </p>
+      <Card title={t("account.apiKeys")}>
+        <p class="muted">{t("account.apiKeysDescription")}</p>
         <Switch>
           <Match when={apiKeysRes.loading && apiKeysRes.latest === undefined}>
             <Table
               loading
-              caption="API 密钥"
+              caption={t("account.apiKeys")}
               columns={[
-                { label: "名称" },
-                { label: "前缀" },
-                { label: "作用域" },
-                { label: "过期" },
-                { label: "上次使用" },
-                { label: "创建时间" },
-                { label: "状态" },
-                { label: "操作" },
+                { label: t("common.name") },
+                { label: t("common.prefix") },
+                { label: t("common.scopes") },
+                { label: t("common.expires") },
+                { label: t("common.lastUsed") },
+                { label: t("table.createdAt") },
+                { label: t("common.status") },
+                { label: t("table.actions") },
               ]}
             />
           </Match>
           <Match when={apiKeysRes.error !== undefined}>
             <ErrorState
-              message={errorMessage(apiKeysRes.error, "API 密钥列表加载失败")}
+              message={errorMessage(apiKeysRes.error, t("account.apiKeysLoadFailed"), t)}
               onRetry={() => void refetchApiKeys()}
             />
           </Match>
           <Match when={apiKeys() !== undefined}>
             <Table
-              caption="API 密钥"
+              caption={t("account.apiKeys")}
               empty={apiKeys().length === 0}
-              emptyTitle="暂无 API 密钥"
-              emptyDescription="点击右上方“创建密钥”生成一个用于本机调试数据拉取的密钥。"
+              emptyTitle={t("account.apiKeysEmpty")}
+              emptyDescription={t("account.apiKeysEmptyDescription")}
               columns={[
-                { label: "名称" },
-                { label: "前缀" },
-                { label: "作用域" },
-                { label: "过期" },
-                { label: "上次使用" },
-                { label: "创建时间" },
-                { label: "状态" },
-                { label: "操作" },
+                { label: t("common.name") },
+                { label: t("common.prefix") },
+                { label: t("common.scopes") },
+                { label: t("common.expires") },
+                { label: t("common.lastUsed") },
+                { label: t("table.createdAt") },
+                { label: t("common.status") },
+                { label: t("table.actions") },
               ]}
             >
               <For each={apiKeys()}>
@@ -976,7 +1079,7 @@ export function AccountPage(props: { client?: ApiClient }) {
                         <span>{key.name}</span>
                         <Show when={key.name.startsWith("device: ")}>
                           <span>
-                            <span class="pill pill-warning">设备令牌</span>
+                            <span class="pill pill-warning">{t("account.deviceToken")}</span>
                           </span>
                         </Show>
                       </span>
@@ -1005,7 +1108,7 @@ export function AccountPage(props: { client?: ApiClient }) {
                     <td>
                       <Show
                         when={key.lastUsedAt !== null}
-                        fallback={<span class="muted">从未使用</span>}
+                        fallback={<span class="muted">{t("account.neverUsed")}</span>}
                       >
                         <span class="cell-stack">
                           <RelativeTime time={key.lastUsedAt} />
@@ -1022,19 +1125,19 @@ export function AccountPage(props: { client?: ApiClient }) {
                         fallback={
                           <Show
                             when={key.expiresAt <= Date.now()}
-                            fallback={<span class="pill pill-success">有效</span>}
+                            fallback={<span class="pill pill-success">{t("account.valid")}</span>}
                           >
-                            <span class="pill pill-warning">已过期</span>
+                            <span class="pill pill-warning">{t("account.expired")}</span>
                           </Show>
                         }
                       >
-                        <span class="pill pill-danger">已吊销</span>
+                        <span class="pill pill-danger">{t("account.revoked")}</span>
                       </Show>
                     </td>
                     <td>
                       <Show when={key.revokedAt === null}>
                         <Button variant="danger" size="sm" onClick={() => setRevokeKeyTarget(key)}>
-                          吊销
+                          {t("account.revoke")}
                         </Button>
                       </Show>
                     </td>
@@ -1047,7 +1150,7 @@ export function AccountPage(props: { client?: ApiClient }) {
         <div>
           <Button onClick={() => setCreateKeyOpen(true)}>
             <Plus size={16} />
-            创建密钥
+            {t("account.createKey")}
           </Button>
         </div>
       </Card>
@@ -1061,13 +1164,15 @@ export function AccountPage(props: { client?: ApiClient }) {
 
       <ConfirmDialog
         open={revokeSessionTarget() !== null}
-        title="吊销会话"
+        title={t("account.revokeSessionTitle")}
         description={
           revokeSessionTarget() !== null
-            ? `吊销该会话后，对方需要重新登录。创建时间：${new Date(revokeSessionTarget()!.createdAt).toLocaleString()}`
+            ? t("account.revokeSessionDescription", {
+                time: formatDateTime(revokeSessionTarget()!.createdAt, locale()),
+              })
             : ""
         }
-        confirmLabel="确认吊销"
+        confirmLabel={t("account.revokeConfirm")}
         danger
         pending={sessionPending()}
         onClose={() => setRevokeSessionTarget(null)}
@@ -1075,9 +1180,9 @@ export function AccountPage(props: { client?: ApiClient }) {
       />
       <ConfirmDialog
         open={revokeOthersOpen()}
-        title="退出其他所有会话"
-        description="除当前会话外的全部会话都会被退出，对方需要重新登录。当前会话不受影响。"
-        confirmLabel="退出其他所有会话"
+        title={t("account.revokeOthersTitle")}
+        description={t("account.revokeOthersDescription")}
+        confirmLabel={t("account.revokeOthers")}
         danger
         pending={sessionPending()}
         onClose={() => setRevokeOthersOpen(false)}
@@ -1085,13 +1190,16 @@ export function AccountPage(props: { client?: ApiClient }) {
       />
       <ConfirmDialog
         open={revokeKeyTarget() !== null}
-        title="吊销 API 密钥"
+        title={t("account.revokeApiKeyTitle")}
         description={
           revokeKeyTarget() !== null
-            ? `吊销“${revokeKeyTarget()!.name}”（${revokeKeyTarget()!.prefix}…）后，该密钥立即失效，无法再用于调用 API。`
+            ? t("account.revokeApiKeyDescription", {
+                name: revokeKeyTarget()!.name,
+                prefix: revokeKeyTarget()!.prefix,
+              })
             : ""
         }
-        confirmLabel="确认吊销"
+        confirmLabel={t("account.revokeConfirm")}
         danger
         pending={apiKeyPending()}
         onClose={() => setRevokeKeyTarget(null)}

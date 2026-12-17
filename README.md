@@ -168,6 +168,10 @@ The Hub does not silently rewrite your prompt; the extra text is fixed and visib
   exact concatenation; it reports 未发送 before sending and 无记录（升级前的执行） for executions from before
   migration v19 instead of guessing. Only prompt text is stored/returned — no env values, tokens or MCP headers.
 
+## Languages
+
+The panel and GitHub system notices ship in English and Simplified Chinese. Panel language follows the saved Account preference, otherwise the browser language, otherwise English; GitHub system comments follow the saved GitHub comment language, otherwise English (agent-written answers stay in the request language and are never translated). Changing the panel language applies immediately without a reload or losing unsaved input. To add a language, add it to the enabled locale list in `src/i18n/core/locales.ts`, provide full `en`-matched catalogs for `src/i18n/github/`, `src/i18n/panel/`, and `web/src/i18n/catalogs/`, register them in the catalog loaders, and keep the catalog parity tests passing.
+
 ## Development
 
 ```bash

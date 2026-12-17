@@ -17,6 +17,8 @@ import {
   useToast,
   YamlEditor,
 } from "../ui";
+import { useI18n, type TranslationKey } from "../i18n";
+import type { MessageParams } from "../../../src/i18n/core/messages";
 import { cellText, errorMessage, paramText, stringifyUnknown, usePageTitle } from "./format";
 
 interface TriggerCard {
@@ -45,8 +47,76 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
+type ReasonTranslator = (entry: Record<string, unknown>, fallback: string) => string;
+
+function invocationRejectionText(
+  invocation: unknown,
+  t: (key: TranslationKey, params?: MessageParams) => string,
+): string | null {
+  const invocationRecord = asRecord(invocation);
+  const rejection = asRecord(invocationRecord?.["rejection"]);
+  if (rejection === null) return null;
+  const code = rejection["code"];
+  const inputName = typeof rejection["inputName"] === "string" ? rejection["inputName"] : "";
+  const expectedType =
+    typeof rejection["expectedType"] === "string" ? rejection["expectedType"] : "";
+  switch (code) {
+    case "invalid_choice":
+      return t("simulator.invocation.invalidChoice", { inputName });
+    case "invalid_type":
+      return t("simulator.invocation.invalidType", { inputName, expectedType });
+    case "duplicate_input":
+      return t("simulator.invocation.duplicateInput", { inputName });
+    case "missing_required":
+      return t("simulator.invocation.missingRequired", { inputName });
+    case "invalid_default_type":
+      return t("simulator.invocation.invalidDefaultType", { inputName, expectedType });
+    case "invalid_default_choice":
+      return t("simulator.invocation.invalidDefaultChoice", { inputName });
+    default:
+      return null;
+  }
+}
+
+/** Localize the additive structured simulator reason while keeping unknown future reasons raw. */
+export function simulatorReasonText(
+  entry: Record<string, unknown>,
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  const fallback = typeof entry["reason"] === "string" ? entry["reason"] : "";
+  const params = asRecord(entry["reasonParams"]);
+  switch (entry["reasonCode"]) {
+    case "event_type_mismatch":
+      return t("simulator.reason.eventTypeMismatch", {
+        triggerOn: String(params?.["triggerOn"] ?? ""),
+      });
+    case "filters_do_not_match":
+      return t("simulator.reason.filtersDoNotMatch");
+    case "dropped_before_matching":
+      return t("simulator.reason.droppedBeforeMatching", {
+        reason: String(params?.["reason"] ?? ""),
+      });
+    case "input_filters_do_not_match":
+      return t("simulator.reason.inputFiltersDoNotMatch");
+    case "matched":
+      return t("simulator.reason.matched");
+    case "invocation_rejected": {
+      const detail =
+        invocationRejectionText(entry["invocation"], t) ??
+        fallback.replace(/^invocation rejected: /u, "");
+      return t("simulator.reason.invocationRejected", { reason: detail });
+    }
+    default:
+      return fallback;
+  }
+}
+
 /** Extract per-trigger results from a simulate() result of unknown shape. */
-export function extractTriggers(result: unknown): TriggerCard[] | null {
+export function extractTriggers(
+  result: unknown,
+  fallbackTriggerName: (index: number) => string,
+  translateReason?: ReasonTranslator,
+): TriggerCard[] | null {
   const record = asRecord(result);
   if (record === null) return null;
   const candidate = record["perTrigger"] ?? record["per_trigger"] ?? record["triggers"];
@@ -59,7 +129,14 @@ export function extractTriggers(result: unknown): TriggerCard[] | null {
     }
     const matchedRaw = entry["matched"];
     const matched = typeof matchedRaw === "boolean" ? matchedRaw : null;
-    return { name, entries: Object.entries(entry), matched };
+    const entries = Object.entries(entry)
+      .filter(([key]) => key !== "reasonCode" && key !== "reasonParams")
+      .map(([key, value]): [string, unknown] =>
+        key === "reason" && translateReason !== undefined
+          ? [key, translateReason(entry, String(value ?? ""))]
+          : [key, value],
+      );
+    return { name, entries, matched };
   };
 
   if (Array.isArray(candidate)) {
@@ -72,9 +149,9 @@ export function extractTriggers(result: unknown): TriggerCard[] | null {
               recordEntry["trigger"] ??
                 recordEntry["name"] ??
                 recordEntry["id"] ??
-                `触发器 ${index + 1}`,
+                fallbackTriggerName(index + 1),
             )
-          : `触发器 ${index + 1}`;
+          : fallbackTriggerName(index + 1);
       return toCard(name, entry);
     });
   }
@@ -87,7 +164,8 @@ export function extractTriggers(result: unknown): TriggerCard[] | null {
 }
 
 export function SimulatorPage() {
-  usePageTitle("模拟器");
+  const { t } = useI18n();
+  usePageTitle(() => t("simulator.title"));
   const toast = useToast();
   const [searchParams] = useSearchParams();
 
@@ -126,15 +204,17 @@ export function SimulatorPage() {
         typeof receipt.payload === "string" ? receipt.payload : stringifyUnknown(receipt.payload),
       );
       setReceiptId(id);
-      toast.success("已载入回执 payload");
+      toast.success(t("simulator.receiptLoaded"));
       return true;
     } catch (error) {
-      toast.error(`回执载入失败：${errorMessage(error)}`);
+      toast.error(
+        t("simulator.receiptLoadFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
       return false;
     }
   };
 
-  // /simulator?receipt_id=<id> (from 未匹配 page) and ?event=&payload= prefill.
+  // /simulator?receipt_id=<id> (from the unmatched page) and ?event=&payload= prefill.
   createEffect(
     on(
       () => paramText(searchParams.receipt_id) || paramText(searchParams.receiptId),
@@ -164,11 +244,11 @@ export function SimulatorPage() {
     }
 
     if (name === "") {
-      setFormError("事件名不能为空");
+      setFormError(t("simulator.eventRequired"));
       return;
     }
     if (text.trim() === "") {
-      setFormError("JSON payload 不能为空");
+      setFormError(t("simulator.payloadRequired"));
       return;
     }
 
@@ -176,8 +256,8 @@ export function SimulatorPage() {
     try {
       payload = JSON.parse(text) as unknown;
     } catch (error) {
-      const detail = error instanceof Error ? error.message : "JSON 解析失败";
-      setFormError(`JSON payload 解析失败：${detail}`);
+      const detail = error instanceof Error ? error.message : t("simulator.payloadParseFallback");
+      setFormError(t("simulator.payloadParseFailed", { message: detail }));
       return;
     }
 
@@ -190,9 +270,11 @@ export function SimulatorPage() {
         callAi: callAi(),
       });
       setResult(response.result);
-      toast.success("模拟完成");
+      toast.success(t("simulator.simulationDone"));
     } catch (error) {
-      setFormError(`模拟失败：${errorMessage(error)}`);
+      setFormError(
+        t("simulator.runFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setPending(false);
     }
@@ -200,7 +282,13 @@ export function SimulatorPage() {
 
   const triggers = () => {
     const current = result();
-    return current === null ? null : extractTriggers(current);
+    return current === null
+      ? null
+      : extractTriggers(
+          current,
+          (index) => t("simulator.triggerFallback", { index }),
+          (entry) => simulatorReasonText(entry, t),
+        );
   };
 
   const dropReason = () => {
@@ -211,11 +299,8 @@ export function SimulatorPage() {
 
   return (
     <>
-      <PageHeader
-        title="模拟器"
-        description="用事件与 JSON 内容模拟触发，可选草稿 YAML 覆盖配置参与模拟。"
-      />
-      <Card title="模拟表单">
+      <PageHeader title={t("simulator.title")} description={t("simulator.description")} />
+      <Card title={t("simulator.form")}>
         <Show when={formError() !== null}>
           <p class="banner banner-error" role="alert">
             {formError()}
@@ -223,13 +308,13 @@ export function SimulatorPage() {
         </Show>
         <div class="filter-bar">
           <div class="filter-repo">
-            <Field label="从最近回执载入" id="sim-receipt-id">
+            <Field label={t("simulator.loadRecent")} id="sim-receipt-id">
               <Select
                 id="sim-receipt-id"
                 value={receiptId()}
                 onChange={(event) => setReceiptId(event.currentTarget.value)}
               >
-                <option value="">（不选择）</option>
+                <option value="">{t("simulator.noReceipt")}</option>
                 <For each={recentReceipts()}>
                   {(receipt) => (
                     <option value={receipt.id}>
@@ -246,15 +331,15 @@ export function SimulatorPage() {
               disabled={receiptId() === ""}
               onClick={() => void loadReceipt(receiptId())}
             >
-              载入
+              {t("simulator.load")}
             </Button>
           </div>
         </div>
-        <Field label="事件名" id="sim-event-name" required>
+        <Field label={t("simulator.eventName")} id="sim-event-name" required>
           <Select
             id="sim-event-name"
             value={eventMode()}
-            ariaLabel="事件名"
+            ariaLabel={t("simulator.eventName")}
             onChange={(event) => {
               const mode = event.currentTarget.value;
               setEventMode(mode);
@@ -266,65 +351,70 @@ export function SimulatorPage() {
             }}
           >
             <option value="" disabled={eventMode() !== ""}>
-              请选择事件
+              {t("simulator.selectEvent")}
             </option>
             <For each={SEMANTIC_EVENTS}>{(name) => <option value={name}>{name}</option>}</For>
-            <option value={CUSTOM_EVENT}>自定义…</option>
+            <option value={CUSTOM_EVENT}>{t("simulator.customOption")}</option>
           </Select>
         </Field>
         <Show when={eventMode() === CUSTOM_EVENT}>
-          <Field label="自定义事件名" id="sim-event-custom" required>
+          <Field label={t("simulator.customEvent")} id="sim-event-custom" required>
             <Input
               id="sim-event-custom"
               value={eventName()}
               placeholder="github.issue_comment_created"
-              ariaLabel="自定义事件名"
+              ariaLabel={t("simulator.customEvent")}
               onInput={(event) => setEventName(event.currentTarget.value)}
             />
           </Field>
         </Show>
-        <Field label="事件内容（JSON）" id="sim-payload" required>
+        <Field label={t("simulator.payload")} id="sim-payload" required>
           <YamlEditor
             id="sim-payload"
             lang="json"
             rows={12}
             value={payloadText()}
             placeholder='{"action":"created", …}'
-            ariaLabel="事件内容（JSON）"
+            ariaLabel={t("simulator.payload")}
             onInput={setPayloadText}
           />
         </Field>
-        <Field label="草稿 YAML（可选，不保存）" id="sim-yaml">
+        <Field label={t("simulator.draftYaml")} id="sim-yaml">
           <YamlEditor
             id="sim-yaml"
             rows={6}
             compact
             value={yamlText()}
-            ariaLabel="草稿 YAML"
+            ariaLabel={t("simulator.draftYaml")}
             onInput={setYamlText}
           />
         </Field>
-        <Field label="高级选项">
-          <Checkbox checked={callAi()} onChange={setCallAi} label="调用 AI 分类" id="sim-call-ai" />
+        <Field label={t("simulator.advanced")}>
+          <Checkbox
+            checked={callAi()}
+            onChange={setCallAi}
+            label={t("simulator.callAi")}
+            id="sim-call-ai"
+          />
         </Field>
         <Button loading={pending()} disabled={pending()} onClick={() => void run()}>
           <Play size={16} />
-          运行模拟
+          {t("simulator.run")}
         </Button>
       </Card>
 
       <Show when={result() !== null}>
-        <section class="stack" aria-label="模拟结果">
-          <h2 class="section-title">模拟结果</h2>
+        <section class="stack" aria-label={t("simulator.result")}>
+          <h2 class="section-title">{t("simulator.result")}</h2>
           <Show when={dropReason() !== null}>
             <p class="banner banner-warning">
-              事件会在匹配前丢弃：
+              {t("simulator.droppedBeforeMatch")}
               <DropReasonPill value={dropReason()!} />
             </p>
           </Show>
           <Show
             when={triggers() !== null}
-            fallback={<p class="muted">结果中没有逐触发器明细，请查看下方原始 JSON。</p>}
+            fallback={<p class="muted">{t("simulator.noTriggerDetails")}</p>}
           >
             <div class="trigger-grid">
               <For each={triggers() ?? []}>
@@ -349,8 +439,13 @@ export function SimulatorPage() {
             </div>
           </Show>
           <details class="raw-json">
-            <summary>原始 JSON</summary>
-            <CodeBlock code={stringifyUnknown(result())} title="模拟结果 JSON" lang="json" wrap />
+            <summary>{t("simulator.rawJson")}</summary>
+            <CodeBlock
+              code={stringifyUnknown(result())}
+              title={t("simulator.resultJson")}
+              lang="json"
+              wrap
+            />
           </details>
         </section>
       </Show>

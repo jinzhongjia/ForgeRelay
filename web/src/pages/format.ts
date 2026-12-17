@@ -1,6 +1,7 @@
 import { createEffect, createSignal } from "solid-js";
 import type { Resource } from "solid-js";
 import { ApiError } from "../api/client";
+import type { TranslationKey } from "../i18n";
 import { truncateMiddle } from "../ui/IdText";
 
 /** Normalize a router search/params value (string | string[]) to a string. */
@@ -24,15 +25,51 @@ export function shortId(value: string): string {
   return truncateMiddle(value, 8, 6);
 }
 
-/** Human message for a caught load/mutation error. */
-export function errorMessage(error: unknown, fallback = "操作失败，请稍后重试"): string {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof Error) return error.message;
+const ERROR_TRANSLATION_KEYS: Readonly<Record<string, TranslationKey>> = {
+  config_generation_failed: "error.configGenerationFailed",
+  conflict: "error.conflict",
+  csrf_failed: "error.csrfFailed",
+  invalid_credentials: "error.invalidCredentials",
+  invalid_cursor: "error.invalidCursor",
+  invalid_json: "error.invalidJson",
+  invalid_totp: "error.invalidTotp",
+  invalid_user_code: "error.invalidUserCode",
+  method_not_allowed: "error.methodNotAllowed",
+  network_error: "error.networkError",
+  not_found: "error.notFound",
+  partial_in_use: "error.partialInUse",
+  payload_too_large: "error.payloadTooLarge",
+  rate_limited: "error.rateLimited",
+  slug_conflict: "error.slugConflict",
+  unauthorized: "error.unauthorized",
+  validation_failed: "error.validationFailed",
+};
+
+const UNKNOWN_RESOURCE_ERROR_MESSAGE = "Unknown error";
+
+export type TranslateFn = (
+  key: TranslationKey,
+  params?: Record<string, string | number | boolean | null>,
+) => string;
+
+/** Human message for a caught load/mutation error, using stable API error codes when a translator is supplied. */
+export function errorMessage(error: unknown, fallback: string, translate: TranslateFn): string {
+  if (error instanceof ApiError) {
+    const key = ERROR_TRANSLATION_KEYS[error.code];
+    if (key !== undefined && translate !== undefined) return translate(key);
+    if (error.code === "network_error" && translate !== undefined)
+      return translate("error.networkError");
+    return error.message;
+  }
+  if (error instanceof Error) {
+    if (error.message === UNKNOWN_RESOURCE_ERROR_MESSAGE) return translate("error.unknown");
+    return error.message;
+  }
   return fallback;
 }
 
 /**
- * "Data last loaded at" timestamp for PageHeader's 更新于 label.
+ * "Data last loaded at" timestamp for PageHeader's updated-at label.
  * Call `markUpdated` after every successful load (initial load counts);
  * pass `updatedAt()` to PageHeader.
  */
@@ -77,15 +114,16 @@ export async function refetchOrThrow<T>(
 ): Promise<T> {
   const result = await refetch();
   if (result === undefined) {
-    throw resource.error ?? new Error("未知错误");
+    throw resource.error ?? new Error(UNKNOWN_RESOURCE_ERROR_MESSAGE);
   }
   return result as T;
 }
 
-/** Set document.title for the current page ("设备 · ForgeRelay"). */
-export function usePageTitle(title: string): void {
+/** Set document.title for the current page ("Devices · ForgeRelay"); pass an accessor for localized titles. */
+export function usePageTitle(title: string | (() => string)): void {
   createEffect(() => {
-    document.title = `${title} · ForgeRelay`;
+    const value = typeof title === "function" ? title() : title;
+    document.title = `${value} · ForgeRelay`;
   });
 }
 
@@ -127,8 +165,8 @@ export function cellText(value: unknown): string {
   }
 }
 
-/** Config issue path as dotted text, （根） for the document root. */
-export function issuePathText(path: readonly (string | number)[]): string {
-  if (path.length === 0) return "（根）";
+/** Config issue path as dotted text, with a localized document-root label. */
+export function issuePathText(path: readonly (string | number)[], rootLabel: string): string {
+  if (path.length === 0) return rootLabel;
   return path.map((segment) => String(segment)).join(".");
 }

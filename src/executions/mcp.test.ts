@@ -417,7 +417,7 @@ describe("execution MCP endpoint", () => {
       .at(-1)?.args[3];
     expect(finalComment).toBe(storedFinalCommentBody(ctx));
     expect(String(finalComment)).toContain("done and dusted");
-    expect(String(finalComment)).toContain(`[运行 run-mcp]`);
+    expect(String(finalComment)).toContain(`[run run-mcp]`);
 
     // Terminal executions refuse further tool calls with a tool error.
     const afterTerminal = await handleMcp(
@@ -459,7 +459,7 @@ describe("execution MCP endpoint", () => {
       ?.args[3];
     expect(comment).toBe(storedFinalCommentBody(ctx));
     expect(String(comment)).toContain("Execution failed: could not reproduce");
-    expect(String(comment)).toContain(`[运行 run-mcp]`);
+    expect(String(comment)).toContain(`[run run-mcp]`);
   });
 
   it("reply limits: 20,000 chars max per body and 5 replies per execution (F22)", async () => {

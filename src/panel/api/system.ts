@@ -1,4 +1,5 @@
 import { getLastGitHubSync } from "../../hub/github-sync";
+import { negotiateRequestLocale } from "../../i18n/core/locales";
 import { parseJsonSafe } from "./shared";
 import { ApiError, jsonResponse, type PanelApiContext } from "./http";
 import { encodeCursor, parsePagination } from "./pagination";
@@ -17,6 +18,10 @@ export function handleGetSystem(ac: PanelApiContext): Response {
       secretFlags: ac.secretFlags,
       env: ac.env,
       requestOrigin: ac.url.origin,
+      locale: negotiateRequestLocale(
+        ac.request.headers.get("x-forge-locale"),
+        ac.request.headers.get("accept-language"),
+      ),
     }),
     lastSync:
       lastSync === undefined

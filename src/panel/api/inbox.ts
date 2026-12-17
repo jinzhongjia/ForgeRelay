@@ -4,7 +4,7 @@ import { listDroppedReceipts } from "./queries";
 import type { InboxResponse } from "./types";
 
 // Inbox (§3): dropped receipts, cursor-paginated (50/page, cap 100),
-// newest first — the same rows the HTML 未匹配 page lists.
+// newest first — the same rows the unmatched page lists.
 
 export function handleListInbox(ac: PanelApiContext): Response {
   const { limit, cursor } = parsePagination(ac.url);

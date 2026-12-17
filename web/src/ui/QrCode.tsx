@@ -1,5 +1,6 @@
 import { createMemo, For } from "solid-js";
 import qrcode from "qrcode-generator";
+import { useI18n } from "../i18n";
 
 // QR rendering for TOTP enrollment (otpauth:// URI). The matrix comes from
 // the tiny MIT-licensed qrcode-generator library (exact pinned version);
@@ -31,6 +32,7 @@ export interface QrCodeProps {
 const QUIET_ZONE = 2;
 
 export function QrCode(props: QrCodeProps) {
+  const { t } = useI18n();
   const matrix = createMemo<boolean[][]>(() => {
     if (props.value === "") return [];
     try {
@@ -46,7 +48,7 @@ export function QrCode(props: QrCodeProps) {
       class={`qr-code ${props.class ?? ""}`}
       viewBox={`0 0 ${size()} ${size()}`}
       role="img"
-      aria-label={props.label ?? "二维码"}
+      aria-label={props.label ?? t("qr.codeLabel")}
     >
       <rect class="qr-bg" x={0} y={0} width={size()} height={size()} />
       <For each={matrix()}>

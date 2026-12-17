@@ -498,8 +498,13 @@ export const COMMON_PASSWORDS: ReadonlySet<string> = new Set([
   "iphone1234",
 ]);
 
+export type PasswordPolicyCode = "too_short" | "too_long" | "same_as_username" | "common_password";
+
 export interface PasswordPolicyIssue {
   path: (string | number)[];
+  /** Stable machine-readable reason; clients should localize this code. */
+  code: PasswordPolicyCode;
+  /** English fallback prose for non-localizing API clients. */
   message: string;
 }
 
@@ -512,16 +517,32 @@ export interface PasswordPolicyIssue {
 export function validatePasswordPolicy(password: string, username: string): PasswordPolicyIssue[] {
   const issues: PasswordPolicyIssue[] = [];
   if (password.length < PASSWORD_MIN_LENGTH) {
-    issues.push({ path: ["password"], message: "密码至少需要 12 个字符" });
+    issues.push({
+      path: ["password"],
+      code: "too_short",
+      message: `Password must be at least ${PASSWORD_MIN_LENGTH} characters`,
+    });
   }
   if (password.length > PASSWORD_MAX_LENGTH) {
-    issues.push({ path: ["password"], message: "密码最多 256 个字符" });
+    issues.push({
+      path: ["password"],
+      code: "too_long",
+      message: `Password must be at most ${PASSWORD_MAX_LENGTH} characters`,
+    });
   }
   if (username !== "" && password.toLowerCase() === username.toLowerCase()) {
-    issues.push({ path: ["password"], message: "密码不能与用户名相同" });
+    issues.push({
+      path: ["password"],
+      code: "same_as_username",
+      message: "Password cannot be the same as the username",
+    });
   }
   if (COMMON_PASSWORDS.has(password.toLowerCase())) {
-    issues.push({ path: ["password"], message: "该密码过于常见，请更换" });
+    issues.push({
+      path: ["password"],
+      code: "common_password",
+      message: "This password is too common; choose a different one",
+    });
   }
   return issues;
 }

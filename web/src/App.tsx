@@ -20,6 +20,7 @@ import { LoginPage } from "./pages/Login";
 import { SetupPage } from "./pages/Setup";
 import { AccountPage } from "./pages/Account";
 import { DeviceApprovePage } from "./pages/DeviceApprove";
+import { useI18n } from "./i18n";
 import { usePageTitle } from "./pages/format";
 
 // Router root is the auth gate: it probes /panel/api/auth/me, renders the
@@ -27,15 +28,16 @@ import { usePageTitle } from "./pages/format";
 // in the sidebar layout once a session exists (docs/auth-plan.md §5).
 
 function NotFoundPage() {
-  usePageTitle("页面不存在");
+  const { t } = useI18n();
+  usePageTitle(() => t("pageNotFound.title"));
   return (
     <EmptyState
       icon={House}
-      title="页面不存在"
-      description="该地址没有对应页面，请从左侧导航进入。"
+      title={t("pageNotFound.title")}
+      description={t("pageNotFound.description")}
       action={
         <A href="/" class={buttonClass({ variant: "primary" })}>
-          返回首页
+          {t("pageNotFound.backHome")}
         </A>
       }
     />

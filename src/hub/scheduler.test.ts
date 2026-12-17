@@ -136,8 +136,8 @@ describe("scheduler: wakeup dispatch outcomes", () => {
     expect(ctx.fakes.dispatcher.tryDispatchCalls).toEqual([runId]);
     const queued = commentBodies(ctx).filter((body) => body.includes("queued"));
     expect(queued).toHaveLength(1);
-    expect(queued[0]).toContain("离线");
-    expect(queued[0]).toContain("⚙️ 系统通知");
+    expect(queued[0]).toContain("Device offline");
+    expect(queued[0]).toContain("⚙️ System notice");
     expect(queued[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
 
     const run = ctx.sql.one<{ queued_notice_sent: number }>(
@@ -183,7 +183,7 @@ describe("scheduler: wakeup dispatch outcomes", () => {
 
     const bodies = commentBodies(ctx).filter((body) => body.includes("Startup timed out"));
     expect(bodies).toHaveLength(1);
-    expect(bodies[0]).toContain("启动超时");
+    expect(bodies[0]).toContain("Startup timed out");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
 
     // Terminal reaction: the 👀 stored at accept time (first fake reaction

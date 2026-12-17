@@ -224,7 +224,7 @@ describe("ConfigEditor form/YAML modes", () => {
     fireEvent.click(screen.getByRole("button", { name: "生成配置" }));
 
     await waitFor(() => {
-      expect(document.body.textContent).toContain("AI generated invalid config");
+      expect(document.body.textContent).toContain("配置生成失败");
     });
     expect(document.body.textContent).toContain("allowlist required");
     expect(

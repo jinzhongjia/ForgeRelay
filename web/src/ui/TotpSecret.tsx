@@ -1,4 +1,5 @@
 import { formatBase32Secret } from "../auth/helpers";
+import { useI18n } from "../i18n";
 import { CopyButton } from "./CopyButton";
 import { QrCode } from "./QrCode";
 
@@ -16,21 +17,20 @@ export interface TotpSecretDisplayProps {
  * page is left (parent onCleanup).
  */
 export function TotpSecretDisplay(props: TotpSecretDisplayProps) {
+  const { t } = useI18n();
   return (
     <div class="stack">
-      <p class="muted">
-        使用验证器 App 扫描二维码，或手动输入下方密钥，然后在验证器中查看 6 位验证码完成绑定。
-      </p>
+      <p class="muted">{t("totp.instructions")}</p>
       <div class="qr-wrap">
-        <QrCode value={props.otpauthUrl} label="双因素认证二维码" />
+        <QrCode value={props.otpauthUrl} label={t("totp.qrLabel")} />
       </div>
       <div class="stack-tight">
-        <span class="field-label">手动输入密钥</span>
+        <span class="field-label">{t("totp.manualSecret")}</span>
         <span class="inline-flex">
           <code class="secret-value mono">{formatBase32Secret(props.secret)}</code>
-          <CopyButton text={props.secret} label="复制密钥" />
+          <CopyButton text={props.secret} label={t("totp.copySecret")} />
         </span>
-        <span class="field-help">密钥仅在本次设置中显示，请勿截图分享或写入日志。</span>
+        <span class="field-help">{t("totp.secretWarning")}</span>
       </div>
     </div>
   );

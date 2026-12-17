@@ -18,6 +18,10 @@ import type {
   PartialRevisionSummary,
   PartialSummary,
 } from "../../../src/panel/api/types";
+import type { MessageParams } from "../../../src/i18n/core/messages";
+import { useI18n, type TranslationKey } from "../i18n";
+import { closeParenFor, colonFor, listSeparatorFor, openParenFor } from "../i18n/format";
+import type { SupportedLocale } from "../../../src/i18n/core/locales";
 import { diffLines } from "./lineDiff";
 import {
   createLastUpdated,
@@ -29,7 +33,13 @@ import {
 } from "./format";
 
 /** Human-readable detail for a partials API error (409 conflict / in-use, 422 issues). */
-function partialErrorText(error: unknown, fallback: string): string {
+function partialErrorText(
+  error: unknown,
+  fallback: string,
+  t: (key: TranslationKey, params?: MessageParams) => string,
+  locale: SupportedLocale,
+): string {
+  const separator = listSeparatorFor(locale);
   if (error instanceof ApiError) {
     const details = error.details;
     if (details !== null && typeof details === "object") {
@@ -41,11 +51,14 @@ function partialErrorText(error: unknown, fallback: string): string {
             const u = usage as { repo?: string; trigger?: string; step?: string };
             return `${u.repo ?? "?"} / ${u.trigger ?? "?"} / ${u.step ?? "?"}`;
           })
-          .join("；");
-        return `仍被以下生效配置引用，不能删除：${list}`;
+          .join(separator);
+        return t("partials.errorInUse", { list });
       }
       if (typeof record["currentVersion"] === "number" || record["currentVersion"] === null) {
-        return `版本冲突：当前最新版本为 v${String(record["currentVersion"] ?? "（无）")}，请关闭编辑后重新打开再保存`;
+        return t("partials.errorConflictVersion", {
+          version:
+            record["currentVersion"] === null ? t("config.none") : String(record["currentVersion"]),
+        });
       }
       const errors = record["errors"];
       if (Array.isArray(errors) && errors.length > 0) {
@@ -53,33 +66,40 @@ function partialErrorText(error: unknown, fallback: string): string {
           .map((issue) => {
             const i = issue as { path?: readonly (string | number)[]; message?: string };
             const path = (i.path ?? []).map(String).join(".");
-            return path !== "" ? `${path}: ${i.message ?? ""}` : (i.message ?? "");
+            return path !== "" ? `${path}${colonFor(locale)}${i.message ?? ""}` : (i.message ?? "");
           })
-          .join("；");
+          .join(separator);
       }
     }
     return error.message;
   }
-  return errorMessage(error, fallback);
+  return errorMessage(error, fallback, t);
 }
 
 /** Restore errors: a 409 means the partial changed meanwhile — say so plainly. */
-function restoreErrorText(error: unknown): string {
+function restoreErrorText(
+  error: unknown,
+  t: (key: TranslationKey, params?: MessageParams) => string,
+  locale: SupportedLocale,
+): string {
   if (error instanceof ApiError && error.status === 409) {
     const details = error.details;
     if (details !== null && typeof details === "object") {
       const currentVersion = (details as Record<string, unknown>)["currentVersion"];
       if (typeof currentVersion === "number" || currentVersion === null) {
-        return `内容已变化：当前最新版本为 v${String(currentVersion ?? "（无）")}，请重新加载后重试`;
+        return t("partials.errorChangedVersion", {
+          version: currentVersion === null ? t("config.none") : String(currentVersion),
+        });
       }
     }
-    return "内容已变化，请重新加载后重试";
+    return t("partials.errorChanged");
   }
-  return partialErrorText(error, "恢复失败");
+  return partialErrorText(error, t("partials.restoreFailed"), t, locale);
 }
 
 export function PartialsPage() {
-  usePageTitle("提示词片段");
+  const { t, locale, formatNumber } = useI18n();
+  usePageTitle(() => t("partials.title"));
   const toast = useToast();
   const [partialsRes, { refetch, mutate }] = createResource(() =>
     api.partials({ includeDeleted: true }),
@@ -133,7 +153,7 @@ export function PartialsPage() {
       }
     } catch (error) {
       if (editingPath() === summary.path) {
-        setEditorError(partialErrorText(error, "片段内容加载失败"));
+        setEditorError(partialErrorText(error, t("partials.contentLoadFailed"), t, locale()));
       }
     }
   };
@@ -143,7 +163,7 @@ export function PartialsPage() {
     const isCreate = editingPath() === null;
     const path = isCreate ? formPath().trim() : (editingPath() as string);
     if (path === "") {
-      setEditorError("请填写片段路径，例如 partials/pr-review.md");
+      setEditorError(t("partials.pathRequired"));
       return;
     }
     setSaving(true);
@@ -153,11 +173,11 @@ export function PartialsPage() {
         baseVersion: isCreate ? null : formVersion(),
         note: formNote().trim() !== "" ? formNote() : null,
       });
-      toast.success(`片段已保存为版本 ${saved.version}`);
+      toast.success(t("partials.saved", { version: saved.version }));
       setEditorOpen(false);
       void refetch();
     } catch (error) {
-      setEditorError(partialErrorText(error, "保存失败"));
+      setEditorError(partialErrorText(error, t("partials.saveFailed"), t, locale()));
     } finally {
       setSaving(false);
     }
@@ -175,11 +195,11 @@ export function PartialsPage() {
     setDeleting(true);
     try {
       await api.deletePartial(target.path, target.version);
-      toast.success("片段已删除");
+      toast.success(t("partials.deleted"));
       setDeleteTarget(null);
       void refetch();
     } catch (error) {
-      setDeleteError(partialErrorText(error, "删除失败"));
+      setDeleteError(partialErrorText(error, t("partials.deleteFailed"), t, locale()));
     } finally {
       setDeleting(false);
     }
@@ -232,12 +252,14 @@ export function PartialsPage() {
           setCurrentContent("");
           setCurrentVersion(null);
         } else {
-          setHistoryError(partialErrorText(error, "当前内容加载失败"));
+          setHistoryError(
+            partialErrorText(error, t("partials.currentContentLoadFailed"), t, locale()),
+          );
         }
       }
     } catch (error) {
       if (stillCurrent()) {
-        setHistoryError(partialErrorText(error, "历史版本加载失败"));
+        setHistoryError(partialErrorText(error, t("partials.historyLoadFailed"), t, locale()));
       }
     } finally {
       if (stillCurrent()) setHistoryLoading(false);
@@ -257,7 +279,7 @@ export function PartialsPage() {
       }
     } catch (error) {
       if (historyPath() === path && selectedVersion() === version) {
-        setSelectionError(partialErrorText(error, "版本内容加载失败"));
+        setSelectionError(partialErrorText(error, t("partials.versionLoadFailed"), t, locale()));
       }
     }
   };
@@ -281,12 +303,12 @@ export function PartialsPage() {
         version: target.version,
         baseVersion: target.baseVersion,
       });
-      toast.success(`片段已恢复为版本 ${restored.version}`);
+      toast.success(t("partials.restored", { version: restored.version }));
       setRestoreTarget(null);
       void refetch();
       await loadHistory(target.path);
     } catch (error) {
-      setRestoreError(restoreErrorText(error));
+      setRestoreError(restoreErrorText(error, t, locale()));
     } finally {
       setRestoring(false);
     }
@@ -295,14 +317,14 @@ export function PartialsPage() {
   return (
     <>
       <PageHeader
-        title="提示词片段"
-        description="全局片段库：所有项目的配置都可通过 prompt 的 include 引用；编辑后下一次分发立即生效。片段只能使用静态模板变量（不能用 inputs.* 和 routing.*）。"
+        title={t("partials.title")}
+        description={t("partials.description")}
         onRefresh={() => void handleRefresh()}
         updatedAt={updatedAt()}
         actions={
           <Button variant="primary" onClick={openCreate}>
             <Plus size={16} />
-            新建片段
+            {t("partials.new")}
           </Button>
         }
       />
@@ -310,20 +332,20 @@ export function PartialsPage() {
         <Match when={partialsRes.loading && partialsRes.latest === undefined}>
           <Table
             loading
-            caption="提示词片段"
+            caption={t("partials.title")}
             columns={[
-              { label: "路径" },
-              { label: "版本" },
-              { label: "大小" },
-              { label: "更新时间" },
-              { label: "更新者" },
-              { label: "操作" },
+              { label: t("partials.path") },
+              { label: t("partials.version") },
+              { label: t("partials.size") },
+              { label: t("common.updatedAtLabel") },
+              { label: t("partials.updatedBy") },
+              { label: t("table.actions") },
             ]}
           />
         </Match>
         <Match when={partialsRes.error !== undefined}>
           <ErrorState
-            message={errorMessage(partialsRes.error, "片段列表加载失败")}
+            message={errorMessage(partialsRes.error, t("partials.listLoadFailed"), t)}
             onRetry={() => void refetch()}
           />
         </Match>
@@ -332,17 +354,17 @@ export function PartialsPage() {
             {(data) => (
               <>
                 <Table
-                  caption="提示词片段"
+                  caption={t("partials.title")}
                   empty={data().partials.length === 0}
-                  emptyTitle="暂无片段"
-                  emptyDescription="点击「新建片段」创建第一篇全局片段，然后在配置的 prompt 里用 include 引用它。"
+                  emptyTitle={t("partials.emptyTitle")}
+                  emptyDescription={t("partials.emptyDescription")}
                   columns={[
-                    { label: "路径" },
-                    { label: "版本" },
-                    { label: "大小" },
-                    { label: "更新时间" },
-                    { label: "更新者" },
-                    { label: "操作" },
+                    { label: t("partials.path") },
+                    { label: t("partials.version") },
+                    { label: t("partials.size") },
+                    { label: t("common.updatedAtLabel") },
+                    { label: t("partials.updatedBy") },
+                    { label: t("table.actions") },
                   ]}
                 >
                   <For each={data().partials}>
@@ -350,7 +372,7 @@ export function PartialsPage() {
                       <tr>
                         <td>{partial.path}</td>
                         <td>v{partial.version}</td>
-                        <td>{partial.bytes.toLocaleString()} B</td>
+                        <td>{formatNumber(partial.bytes)} B</td>
                         <td>
                           <RelativeTime time={partial.updatedAt} />
                         </td>
@@ -363,7 +385,7 @@ export function PartialsPage() {
                               onClick={() => void loadHistory(partial.path)}
                             >
                               <History size={14} />
-                              历史
+                              {t("partials.history")}
                             </Button>
                             <Button
                               variant="ghost"
@@ -371,7 +393,7 @@ export function PartialsPage() {
                               onClick={() => void openEdit(partial)}
                             >
                               <Pencil size={14} />
-                              编辑
+                              {t("partials.edit")}
                             </Button>
                             <Button
                               variant="ghost"
@@ -382,7 +404,7 @@ export function PartialsPage() {
                               }}
                             >
                               <Trash2 size={14} />
-                              删除
+                              {t("partials.delete")}
                             </Button>
                           </span>
                         </td>
@@ -391,25 +413,28 @@ export function PartialsPage() {
                   </For>
                 </Table>
                 <Show when={(data().deleted ?? []).length > 0}>
-                  <h2>已删除片段</h2>
-                  <p class="muted">
-                    以下片段当前已删除；打开历史后选择任一未删除版本即可恢复（恢复会生成新版本）。
-                  </p>
+                  <h2>{t("partials.deletedPartial")}</h2>
+                  <p class="muted">{t("partials.deletedPartialDescription")}</p>
                   <Table
-                    caption="已删除片段"
+                    caption={t("partials.deletedPartial")}
                     columns={[
-                      { label: "路径" },
-                      { label: "删除版本" },
-                      { label: "删除时间" },
-                      { label: "删除者" },
-                      { label: "操作" },
+                      { label: t("partials.path") },
+                      { label: t("partials.deletedVersion") },
+                      { label: t("partials.deletedAt") },
+                      { label: t("partials.deletedBy") },
+                      { label: t("table.actions") },
                     ]}
                   >
                     <For each={data().deleted ?? []}>
                       {(partial) => (
                         <tr>
                           <td>{partial.path}</td>
-                          <td>v{partial.version}（已删除）</td>
+                          <td>
+                            v{partial.version}
+                            {openParenFor(locale())}
+                            {t("partials.deleted")}
+                            {closeParenFor(locale())}
+                          </td>
                           <td>
                             <RelativeTime time={partial.updatedAt} />
                           </td>
@@ -422,7 +447,7 @@ export function PartialsPage() {
                                 onClick={() => void loadHistory(partial.path)}
                               >
                                 <History size={14} />
-                                历史
+                                {t("partials.history")}
                               </Button>
                             </span>
                           </td>
@@ -439,17 +464,21 @@ export function PartialsPage() {
 
       <Dialog
         open={editorOpen()}
-        title={editingPath() === null ? "新建片段" : `编辑片段 · ${editingPath() ?? ""}`}
-        description="片段为全局共享：保存后所有引用它的项目在下一次分发时立即使用新内容。只能使用静态模板变量，例如 ${{ event.title }}、${{ paseo.prompt }}；不能使用 inputs.* 或 routing.*。"
+        title={
+          editingPath() === null
+            ? t("partials.new")
+            : t("partials.editTitle", { path: editingPath() ?? "" })
+        }
+        description={t("partials.editorDescription")}
         wide
         onClose={() => setEditorOpen(false)}
         footer={
           <>
             <Button variant="ghost" onClick={() => setEditorOpen(false)}>
-              取消
+              {t("action.cancel")}
             </Button>
             <Button loading={saving()} disabled={saving()} onClick={() => void doSave()}>
-              保存
+              {t("action.save")}
             </Button>
           </>
         }
@@ -463,16 +492,17 @@ export function PartialsPage() {
           when={editingPath() === null}
           fallback={
             <p class="muted">
-              路径：<span>{editingPath() ?? ""}</span>
-              {formVersion() !== null ? ` · 当前版本 v${formVersion()}` : ""}
+              {t("partials.pathCurrent", {
+                path: editingPath() ?? "",
+                version:
+                  formVersion() !== null
+                    ? t("partials.versionSuffix", { version: formVersion()! })
+                    : "",
+              })}
             </p>
           }
         >
-          <Field
-            label="路径"
-            id="partial-path"
-            help="相对路径，如 partials/pr-review.md；不能以 / 开头，也不能包含 . 或 .. 段"
-          >
+          <Field label={t("partials.path")} id="partial-path" help={t("partials.pathHelp")}>
             <Input
               id="partial-path"
               class="mono-area"
@@ -482,21 +512,21 @@ export function PartialsPage() {
             />
           </Field>
         </Show>
-        <Field label="内容" id="partial-content">
+        <Field label={t("partials.content")} id="partial-content">
           <Textarea
             id="partial-content"
             rows={14}
             class="mono-area"
             value={formContent()}
-            placeholder={"# 审查要求\n检查 ${{ event.title }} …"}
+            placeholder={t("partials.contentPlaceholder")}
             onInput={(event) => setFormContent(event.currentTarget.value)}
           />
         </Field>
-        <Field label="备注（可选）" id="partial-note">
+        <Field label={t("config.importNote")} id="partial-note">
           <Input
             id="partial-note"
             value={formNote()}
-            placeholder="本次修改说明"
+            placeholder={t("partials.notePlaceholder")}
             onInput={(event) => setFormNote(event.currentTarget.value)}
           />
         </Field>
@@ -504,13 +534,13 @@ export function PartialsPage() {
 
       <Dialog
         open={deleteTarget() !== null}
-        title="删除片段"
-        description={`确定删除 ${deleteTarget()?.path ?? ""}？正在引用它的生效配置会阻止删除。`}
+        title={t("partials.deleteTitle")}
+        description={t("partials.deleteDescription", { path: deleteTarget()?.path ?? "" })}
         onClose={() => setDeleteTarget(null)}
         footer={
           <>
             <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
-              取消
+              {t("action.cancel")}
             </Button>
             <Button
               variant="danger"
@@ -518,7 +548,7 @@ export function PartialsPage() {
               disabled={deleting()}
               onClick={() => void doDelete()}
             >
-              确认删除
+              {t("partials.confirmDelete")}
             </Button>
           </>
         }
@@ -532,13 +562,13 @@ export function PartialsPage() {
 
       <Dialog
         open={historyOpen()}
-        title={`历史版本 · ${historyPath() ?? ""}`}
-        description="选择任意历史版本查看内容，并可将其恢复为新的当前版本；恢复后下一次分发立即生效。删除版本不能恢复。"
+        title={t("partials.historyTitle", { path: historyPath() ?? "" })}
+        description={t("partials.historyDescription")}
         wide
         onClose={() => setHistoryOpen(false)}
         footer={
           <Button variant="ghost" onClick={() => setHistoryOpen(false)}>
-            关闭
+            {t("action.close")}
           </Button>
         }
       >
@@ -547,7 +577,10 @@ export function PartialsPage() {
             {historyError()}
           </p>
         </Show>
-        <Show when={!historyLoading()} fallback={<p class="muted">正在加载历史版本…</p>}>
+        <Show
+          when={!historyLoading()}
+          fallback={<p class="muted">{t("partials.historyLoading")}</p>}
+        >
           <div class="stack">
             <ul>
               <For each={historyRevisions()}>
@@ -559,12 +592,14 @@ export function PartialsPage() {
                       onClick={() => void selectRevision(revision.version)}
                     >
                       v{revision.version}
-                      {revision.deleted ? " · 已删除" : ""}
-                      {!revision.deleted && currentVersion() === revision.version ? " · 当前" : ""}
+                      {revision.deleted ? ` · ${t("partials.deleted")}` : ""}
+                      {!revision.deleted && currentVersion() === revision.version
+                        ? ` · ${t("partials.current")}`
+                        : ""}
                     </Button>{" "}
                     <span class="muted">
                       {revision.createdBy ?? "—"} · <RelativeTime time={revision.createdAt} /> ·{" "}
-                      {revision.bytes.toLocaleString()} B
+                      {formatNumber(revision.bytes)} B
                     </span>
                   </li>
                 )}
@@ -577,22 +612,24 @@ export function PartialsPage() {
             </Show>
             <Show
               when={selectedRevision()}
-              fallback={<p class="muted">选择上方版本查看内容，并与当前内容进行比较。</p>}
+              fallback={<p class="muted">{t("partials.selectPrompt")}</p>}
             >
               {(revision) => (
                 <div class="stack">
                   <h3>
-                    版本内容 v{revision().version}
-                    {revision().deleted ? "（已删除）" : ""}
+                    {t("partials.versionContent", { version: revision().version })}
+                    {revision().deleted
+                      ? `${openParenFor(locale())}${t("partials.deleted")}${closeParenFor(locale())}`
+                      : ""}
                   </h3>
                   <pre class="diff-box">{revision().content ?? ""}</pre>
-                  <h3>与当前内容的差异</h3>
+                  <h3>{t("partials.diffAgainstCurrent")}</h3>
                   <p class="muted">
                     {currentVersion() === null
-                      ? "当前片段已删除，以下差异即该版本相对空内容的全部新增行。"
-                      : `相对当前版本 v${currentVersion()}：「+」为该版本新增、「-」为当前版本独有。`}
+                      ? t("partials.diffDeleted")
+                      : t("partials.diffVersions", { version: currentVersion()! })}
                   </p>
-                  <section class="diff-box" aria-label="与当前内容的差异">
+                  <section class="diff-box" aria-label={t("partials.diffAgainstCurrent")}>
                     <For each={selectedDiff()}>
                       {(line) => (
                         <div
@@ -608,8 +645,8 @@ export function PartialsPage() {
                     fallback={
                       <p class="muted">
                         {revision().deleted
-                          ? "删除版本不能恢复，请选择其他版本。"
-                          : "已是当前版本，无需恢复。"}
+                          ? t("partials.noRestoreDeleted")
+                          : t("partials.noRestoreCurrent")}
                       </p>
                     }
                   >
@@ -625,7 +662,7 @@ export function PartialsPage() {
                           });
                         }}
                       >
-                        恢复此版本
+                        {t("partials.restore")}
                       </Button>
                     </div>
                   </Show>
@@ -638,13 +675,16 @@ export function PartialsPage() {
 
       <Dialog
         open={restoreTarget() !== null}
-        title="恢复片段版本"
-        description={`确定将 ${restoreTarget()?.path ?? ""} 恢复到版本 v${restoreTarget()?.version ?? ""}？恢复会生成一个新版本，当前内容保持不变；下一次分发立即生效。`}
+        title={t("partials.restoreTitle")}
+        description={t("partials.restoreDescription", {
+          path: restoreTarget()?.path ?? "",
+          version: restoreTarget()?.version ?? "",
+        })}
         onClose={() => setRestoreTarget(null)}
         footer={
           <>
             <Button variant="ghost" onClick={() => setRestoreTarget(null)}>
-              取消
+              {t("action.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -652,7 +692,7 @@ export function PartialsPage() {
               disabled={restoring()}
               onClick={() => void doRestore()}
             >
-              确认恢复
+              {t("partials.confirmRestore")}
             </Button>
           </>
         }

@@ -170,7 +170,9 @@ describe("manual stop (issue #25)", () => {
     expect(h.fakes.logs.some((log) => log.event === "execution.cancel_failed")).toBe(true);
 
     // Terminal notifications were posted + 👍 lease revoked on the next timer.
-    expect(h.commentBodies().some((body) => body.includes("运行已在面板中手动停止"))).toBe(true);
+    expect(
+      h.commentBodies().some((body) => body.includes("Run stopped manually in the panel.")),
+    ).toBe(true);
     expect(h.githubCalls("addReaction").filter((args) => args[3] === "-1")).toHaveLength(1);
     await h.tick();
     expect(

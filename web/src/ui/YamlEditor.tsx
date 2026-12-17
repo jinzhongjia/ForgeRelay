@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { HighlightLang, HighlightToken } from "../highlight/highlighter";
+import { useI18n } from "../i18n";
 import { isHighlightable, tokenize } from "../highlight/highlighter";
 import { TokenLines } from "./HighlightedCode";
 
@@ -37,6 +38,7 @@ export interface YamlEditorProps {
  * Tab inserts two spaces.
  */
 export function YamlEditor(props: YamlEditorProps) {
+  const { t } = useI18n();
   const [tokens, setTokens] = createSignal<HighlightToken[][] | null>(null);
   let textareaEl: HTMLTextAreaElement | undefined;
   let highlightEl: HTMLPreElement | undefined;
@@ -105,7 +107,7 @@ export function YamlEditor(props: YamlEditorProps) {
           placeholder={props.placeholder}
           spellcheck={false}
           value={props.value}
-          aria-label={props.ariaLabel ?? "配置 YAML"}
+          aria-label={props.ariaLabel ?? t("yaml.configAria")}
           onInput={(event) => {
             props.onInput(event.currentTarget.value);
             syncScroll();

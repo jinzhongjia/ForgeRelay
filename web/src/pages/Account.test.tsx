@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountPage, CreateApiKeyDialog } from "./Account";
+import { ToastProvider } from "../ui/Toast";
 
 const API_KEY = "frk_test_secret_key_0123456789abcdef";
 const LONG_UA =
@@ -198,6 +199,64 @@ describe("AccountPage data sections", () => {
     expect(document.body.textContent).toContain("frk_test_sec");
     expect(document.body.textContent).toContain("从未使用");
     expect(screen.getByText("退出其他所有会话")).not.toBeNull();
+  });
+
+  it("saves independent panel and GitHub language preferences", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body =
+          init?.body !== undefined && init?.body !== null ? JSON.parse(String(init.body)) : null;
+        calls.push({ url, method: init?.method ?? "GET", body });
+        if (url === "/panel/api/account/sessions") return fakeResponse(200, { sessions: [] });
+        if (url === "/panel/api/account/api-keys") return fakeResponse(200, { apiKeys: [] });
+        if (url === "/panel/api/account/locale" && init?.method === "POST") {
+          return fakeResponse(200, {
+            ok: true,
+            i18n: {
+              panelPreference: "zh-CN",
+              githubLocale: "zh-CN",
+              resolvedPanelLocale: "zh-CN",
+              availableLocales: ["en", "zh-CN"],
+            },
+          });
+        }
+        return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
+      }),
+    );
+
+    render(() => (
+      <ToastProvider>
+        <AccountPage />
+      </ToastProvider>
+    ));
+    await waitFor(() => {
+      expect(document.getElementById("account-panel-locale")).not.toBeNull();
+    });
+
+    fireEvent.change(document.getElementById("account-panel-locale") as HTMLSelectElement, {
+      target: { value: "zh-CN" },
+    });
+    fireEvent.change(document.getElementById("account-github-locale") as HTMLSelectElement, {
+      target: { value: "zh-CN" },
+    });
+    const saveButton = screen.getByRole("button", { name: "保存语言设置" });
+    fireEvent.submit(saveButton.closest("form") as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(
+        calls.some((call) => call.url === "/panel/api/account/locale" && call.method === "POST"),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("语言设置已保存");
+    });
+    const update = calls.find(
+      (call) => call.url === "/panel/api/account/locale" && call.method === "POST",
+    );
+    expect(update?.body).toEqual({ panelLocale: "zh-CN", githubLocale: "zh-CN" });
   });
 });
 

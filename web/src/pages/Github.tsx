@@ -29,6 +29,8 @@ import {
   trackResourceUpdated,
   usePageTitle,
 } from "./format";
+import { useI18n } from "../i18n";
+import { closeParenFor, openParenFor } from "../i18n/format";
 
 const PERMISSION_RANK: Readonly<Record<string, number>> = { read: 1, write: 2, admin: 3 };
 
@@ -37,10 +39,14 @@ function hasActionsRead(installation: GithubInstallation): boolean {
   return level !== undefined && (PERMISSION_RANK[level] ?? 0) >= PERMISSION_RANK["read"]!;
 }
 
-function permissionSummary(installation: GithubInstallation): string {
+function permissionSummary(
+  installation: GithubInstallation,
+  locale: "en" | "zh-CN",
+  t: ReturnType<typeof useI18n>["t"],
+): string {
   const entries = Object.entries(installation.permissions ?? {});
-  if (entries.length === 0) return "未同步权限";
-  return entries.map(([name, level]) => `${name}:${level}`).join("，");
+  if (entries.length === 0) return t("github.permissionsNotSynced");
+  return entries.map(([name, level]) => `${name}:${level}`).join(locale === "zh-CN" ? "，" : ", ");
 }
 
 function hasWorkflowRunEvent(installation: GithubInstallation): boolean {
@@ -71,6 +77,7 @@ function SecretFlagRow(props: { label: string; configured: boolean }) {
 }
 
 function RepositoryRow(props: { repository: GithubRepository; onChanged: () => void }) {
+  const { t } = useI18n();
   const toast = useToast();
   const [pending, setPending] = createSignal(false);
   const repo = () => props.repository;
@@ -79,10 +86,17 @@ function RepositoryRow(props: { repository: GithubRepository; onChanged: () => v
     setPending(true);
     try {
       await api.setRepositoryEnabled(repo().installationId, repo().repositoryId, enabled);
-      toast.success(`仓库 ${repo().fullName} 已${enabled ? "启用" : "禁用"}`);
+      toast.success(
+        t("github.repositoryUpdated", {
+          repo: repo().fullName,
+          state: enabled ? t("state.enabled") : t("state.disabled"),
+        }),
+      );
       props.onChanged();
     } catch (error) {
-      toast.error(`设置仓库启用状态失败：${errorMessage(error)}`);
+      toast.error(
+        t("github.enableFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setPending(false);
     }
@@ -97,8 +111,8 @@ function RepositoryRow(props: { repository: GithubRepository; onChanged: () => v
         <FormSwitch
           checked={repo().enabled}
           disabled={pending()}
-          label={repo().enabled ? "已启用" : "已禁用"}
-          ariaLabel={`${repo().fullName} 启用开关`}
+          label={repo().enabled ? t("status.enabled") : t("status.disabled")}
+          ariaLabel={t("github.enableSwitch", { repo: repo().fullName })}
           onChange={(value) => void setEnabled(value)}
         />
       </td>
@@ -107,6 +121,7 @@ function RepositoryRow(props: { repository: GithubRepository; onChanged: () => v
 }
 
 function ReceiptRow(props: { receipt: ReceiptSummary; onChanged: () => void }) {
+  const { t, locale } = useI18n();
   const toast = useToast();
   const [pending, setPending] = createSignal(false);
   const receipt = () => props.receipt;
@@ -115,10 +130,12 @@ function ReceiptRow(props: { receipt: ReceiptSummary; onChanged: () => void }) {
     setPending(true);
     try {
       await api.replayReceipt(receipt().id);
-      toast.success(`回执已重放：${receipt().eventName}`);
+      toast.success(t("github.replayed", { event: receipt().eventName }));
       props.onChanged();
     } catch (error) {
-      toast.error(`重放失败：${errorMessage(error)}`);
+      toast.error(
+        t("github.replayFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setPending(false);
     }
@@ -128,7 +145,13 @@ function ReceiptRow(props: { receipt: ReceiptSummary; onChanged: () => void }) {
     <tr>
       <td>
         {receipt().eventName}
-        {receipt().action !== null ? <span class="muted">（{receipt().action}）</span> : null}
+        {receipt().action !== null ? (
+          <span class="muted">
+            {openParenFor(locale())}
+            {receipt().action}
+            {closeParenFor(locale())}
+          </span>
+        ) : null}
       </td>
       <td>{receipt().repositoryFullName ?? "—"}</td>
       <td>{receipt().senderLogin ?? "—"}</td>
@@ -146,7 +169,7 @@ function ReceiptRow(props: { receipt: ReceiptSummary; onChanged: () => void }) {
       <td>
         <Button variant="secondary" size="sm" loading={pending()} onClick={() => void replay()}>
           <RotateCcw size={14} />
-          重放
+          {t("github.replay")}
         </Button>
       </td>
     </tr>
@@ -154,7 +177,8 @@ function ReceiptRow(props: { receipt: ReceiptSummary; onChanged: () => void }) {
 }
 
 export function GithubPage() {
-  usePageTitle("GitHub");
+  const { t, locale } = useI18n();
+  usePageTitle(() => "GitHub");
   const toast = useToast();
   const [githubRes, { refetch, mutate }] = createResource(() => api.github());
   const { updatedAt, markUpdated } = createLastUpdated();
@@ -178,14 +202,17 @@ export function GithubPage() {
       const result = await api.syncGithub();
       if (result.ok) {
         toast.success(
-          `GitHub 同步成功：${result.installations} 个安装，${result.repositories} 个仓库`,
+          t("github.syncSucceeded", {
+            installations: t("github.installationCount", { count: result.installations }),
+            repositories: t("github.repositoryCount", { count: result.repositories }),
+          }),
         );
       } else {
-        toast.error(`GitHub 同步失败：${result.error ?? "未知错误"}`);
+        toast.error(t("github.syncFailed", { message: result.error ?? t("github.unknownError") }));
       }
       void refetch();
     } catch (error) {
-      toast.error(`GitHub 同步失败：${errorMessage(error)}`);
+      toast.error(t("github.syncFailed", { message: errorMessage(error, t("error.unknown"), t) }));
     } finally {
       setSyncing(false);
     }
@@ -197,17 +224,17 @@ export function GithubPage() {
     <>
       <PageHeader
         title="GitHub"
-        description="Webhook 地址、密钥设置状态、安装与仓库，以及最近收到的回执。"
+        description={t("github.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
       />
       <Switch>
         <Match when={githubRes.loading && githubRes.latest === undefined}>
-          <Table loading caption="GitHub 数据加载中" columns={[{ label: "加载中" }]} />
+          <Table loading caption={t("github.loading")} columns={[{ label: t("common.loading") }]} />
         </Match>
         <Match when={githubRes.error !== undefined}>
           <ErrorState
-            message={errorMessage(githubRes.error, "GitHub 数据加载失败")}
+            message={errorMessage(githubRes.error, t("github.loadFailed"), t)}
             onRetry={refresh}
           />
         </Match>
@@ -215,10 +242,10 @@ export function GithubPage() {
           <Show when={githubRes()}>
             {(data) => (
               <>
-                <Card title="Webhook">
+                <Card title={t("github.webhook")}>
                   <div class="stack">
                     <div>
-                      <span class="muted">Webhook URL：</span>
+                      <span class="muted">{t("github.webhookUrl")}</span>
                       <code class="mono">{data().webhookUrl}</code>
                       <span class="inline-flex">
                         <CopyButton text={data().webhookUrl} />
@@ -228,38 +255,56 @@ export function GithubPage() {
                             target="_blank"
                             rel="noopener noreferrer"
                           >
-                            打开 <ExternalLink size={14} />
+                            {t("github.open")} <ExternalLink size={14} />
                           </a>
                         </Show>
                       </span>
                     </div>
-                    <Table caption="密钥设置状态" columns={[{ label: "密钥" }, { label: "状态" }]}>
-                      <SecretFlagRow label="Webhook secret" configured={data().webhookConfigured} />
+                    <Table
+                      caption={t("github.secretsStatus")}
+                      columns={[{ label: t("github.secret") }, { label: t("table.status") }]}
+                    >
                       <SecretFlagRow
-                        label="Pepper（设备凭证）"
+                        label={t("github.webhookSecret")}
+                        configured={data().webhookConfigured}
+                      />
+                      <SecretFlagRow
+                        label={t("github.pepperDescription")}
                         configured={data().pepperConfigured}
                       />
                       <SecretFlagRow
-                        label="Completion secret（执行完成回调）"
+                        label={t("github.completionDescription")}
                         configured={data().completionConfigured}
                       />
                     </Table>
-                    <p class="muted">此处只显示密钥是否已设置，不显示密钥本身。</p>
+                    <p class="muted">{t("github.secretNote")}</p>
                     <KeyValue
                       items={[
                         {
-                          label: "上次同步",
+                          label: t("github.lastSync"),
                           value: (
-                            <Show when={data().lastSync} fallback={<span>从未同步</span>}>
+                            <Show
+                              when={data().lastSync}
+                              fallback={<span>{t("github.neverSynced")}</span>}
+                            >
                               {(sync) => (
                                 <span class="inline-flex">
                                   <StatusPill value={sync().ok ? "succeeded" : "failed"} />
                                   <span>
-                                    {sync().installations} 个安装，{sync().repositories} 个仓库
+                                    {t("github.syncResult", {
+                                      installations: t("github.installationCount", {
+                                        count: sync().installations,
+                                      }),
+                                      repositories: t("github.repositoryCount", {
+                                        count: sync().repositories,
+                                      }),
+                                    })}
                                   </span>
                                   <RelativeTime time={sync().at} />
                                   <Show when={sync().error !== undefined}>
-                                    <span class="bad-text">错误：{sync().error}</span>
+                                    <span class="bad-text">
+                                      {t("github.errorPrefix", { message: sync().error ?? "" })}
+                                    </span>
                                   </Show>
                                 </span>
                               )}
@@ -273,38 +318,45 @@ export function GithubPage() {
 
                 <section class="stack">
                   <div class="section-head">
-                    <h2 class="section-title">安装</h2>
+                    <h2 class="section-title">{t("github.installations")}</h2>
                     <Button loading={syncing()} onClick={() => void syncNow()}>
                       <RefreshCw size={16} />
-                      立即同步
+                      {t("github.syncNow")}
                     </Button>
                   </div>
                   <Show when={installationsMissingActions(data().installations).length > 0}>
                     <p class="banner banner-warning" role="alert">
-                      以下安装未授予 <code>Actions: read</code>（或尚未同步权限）：
-                      {installationsMissingActions(data().installations).join("、")}。PR CI
-                      失败自动分析需要该权限读取日志；请在 GitHub App 中添加权限，到安装页接受更新，
-                      然后回到这里重新同步。
+                      {t("github.missingActionsBefore")}
+                      <code>Actions: read</code>
+                      {t("github.missingActionsAfter", {
+                        list: installationsMissingActions(data().installations).join(
+                          locale() === "zh-CN" ? "、" : ", ",
+                        ),
+                      })}
                     </p>
                   </Show>
                   <Show when={installationsMissingWorkflowRun(data().installations).length > 0}>
                     <p class="banner banner-warning" role="alert">
-                      以下安装未订阅 <code>Workflow run</code> webhook（或尚未同步事件）：
-                      {installationsMissingWorkflowRun(data().installations).join("、")}。请在
-                      GitHub App 的 webhook 订阅中启用该事件，接受安装更新后重新同步。
+                      {t("github.missingWorkflowRunBefore")}
+                      <code>Workflow run</code>
+                      {t("github.missingWorkflowRunAfter", {
+                        list: installationsMissingWorkflowRun(data().installations).join(
+                          locale() === "zh-CN" ? "、" : ", ",
+                        ),
+                      })}
                     </p>
                   </Show>
                   <Table
-                    caption="GitHub 安装"
+                    caption={t("github.installations")}
                     empty={data().installations.length === 0}
-                    emptyTitle="暂无安装记录"
-                    emptyDescription="点击「立即同步」从 GitHub 拉取安装与仓库信息。"
+                    emptyTitle={t("github.installationsEmpty")}
+                    emptyDescription={t("github.installationsEmptyDescription")}
                     columns={[
-                      { label: "安装 ID", align: "right" },
-                      { label: "账号" },
-                      { label: "状态" },
-                      { label: "权限 / CI 日志" },
-                      { label: "更新时间" },
+                      { label: t("github.installationId"), align: "right" },
+                      { label: t("github.account") },
+                      { label: t("table.status") },
+                      { label: t("github.permissionsColumn") },
+                      { label: t("common.updatedAtLabel") },
                     ]}
                   >
                     <For each={data().installations}>
@@ -335,8 +387,11 @@ export function GithubPage() {
                                   }
                                 />
                               </span>
-                              <span class="muted" title={permissionSummary(installation)}>
-                                {permissionSummary(installation)}
+                              <span
+                                class="muted"
+                                title={permissionSummary(installation, locale(), t)}
+                              >
+                                {permissionSummary(installation, locale(), t)}
                               </span>
                             </span>
                           </td>
@@ -351,18 +406,18 @@ export function GithubPage() {
 
                 <section class="stack">
                   <div class="section-head">
-                    <h2 class="section-title">仓库</h2>
+                    <h2 class="section-title">{t("github.repositories")}</h2>
                   </div>
                   <Table
-                    caption="GitHub 仓库"
+                    caption={t("github.repositories")}
                     empty={data().repositories.length === 0}
-                    emptyTitle="暂无仓库记录"
-                    emptyDescription="同步安装后，仓库列表会显示在这里，并可逐个启用或禁用。"
+                    emptyTitle={t("github.repositoriesEmpty")}
+                    emptyDescription={t("github.repositoriesEmptyDescription")}
                     columns={[
-                      { label: "安装 ID", align: "right" },
-                      { label: "仓库 ID", align: "right" },
-                      { label: "全名" },
-                      { label: "启用开关" },
+                      { label: t("github.installationId"), align: "right" },
+                      { label: t("github.repositoryId"), align: "right" },
+                      { label: t("github.repositoryFullName") },
+                      { label: t("github.enabledSwitch") },
                     ]}
                   >
                     <For each={data().repositories}>
@@ -375,20 +430,20 @@ export function GithubPage() {
 
                 <section class="stack">
                   <div class="section-head">
-                    <h2 class="section-title">最近回执</h2>
+                    <h2 class="section-title">{t("github.recentReceipts")}</h2>
                   </div>
                   <Table
-                    caption="最近回执"
+                    caption={t("github.recentReceipts")}
                     empty={data().recentReceipts.length === 0}
-                    emptyTitle="暂无回执记录"
-                    emptyDescription="收到 webhook 事件后，最近的回执会显示在这里。"
+                    emptyTitle={t("github.receiptsEmpty")}
+                    emptyDescription={t("github.receiptsEmptyDescription")}
                     columns={[
-                      { label: "事件" },
-                      { label: "仓库" },
-                      { label: "发送者" },
-                      { label: "状态" },
-                      { label: "接收时间" },
-                      { label: "操作" },
+                      { label: t("table.event") },
+                      { label: t("table.repository") },
+                      { label: t("table.sender") },
+                      { label: t("table.status") },
+                      { label: t("table.receivedAt") },
+                      { label: t("table.actions") },
                     ]}
                   >
                     <For each={data().recentReceipts}>

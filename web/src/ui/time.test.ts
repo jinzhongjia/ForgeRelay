@@ -2,34 +2,38 @@ import { describe, expect, it } from "vitest";
 import { formatDateTime, relativeText } from "./time";
 
 // B2: relativeText must handle future timestamps (deadlines) instead of
-// reporting every future time as 刚刚.
+// reporting every future time as just-now.
 describe("relativeText", () => {
   const now = 1_700_000_000_000;
+  const zh = (ms: number | null | undefined, at = now) => relativeText(ms, at, "zh-CN", "刚刚");
+  const en = (ms: number | null | undefined, at = now) => relativeText(ms, at, "en", "just now");
 
-  it("past: 刚刚 / N 分钟前 / N 小时前 / N 天前", () => {
-    expect(relativeText(now - 5_000, now)).toBe("刚刚");
-    expect(relativeText(now - 5 * 60_000, now)).toBe("5 分钟前");
-    expect(relativeText(now - 2 * 3_600_000, now)).toBe("2 小时前");
-    expect(relativeText(now - 3 * 86_400_000, now)).toBe("3 天前");
+  it("past: just-now / minutes / hours / days ago", () => {
+    expect(zh(now - 5_000)).toBe("刚刚");
+    expect(zh(now - 5 * 60_000)).toBe("5分钟前");
+    expect(zh(now - 2 * 3_600_000)).toBe("2小时前");
+    expect(zh(now - 3 * 86_400_000)).toBe("3天前");
+    expect(en(now - 5 * 60_000)).toBe("5 minutes ago");
   });
 
-  it("future: 正在临近的截止期显示为 N 分钟后 / N 小时后 / N 天后，绝不是刚刚", () => {
-    expect(relativeText(now + 30 * 60_000, now)).toBe("30 分钟后");
-    expect(relativeText(now + 2 * 3_600_000, now)).toBe("2 小时后");
-    expect(relativeText(now + 86_400_000, now)).toBe("1 天后");
+  it("future: approaching deadlines use minutes/hours/days in the future, never just-now", () => {
+    expect(zh(now + 30 * 60_000)).toBe("30分钟后");
+    expect(zh(now + 2 * 3_600_000)).toBe("2小时后");
+    expect(zh(now + 86_400_000)).toBe("1天后");
+    expect(en(now + 30 * 60_000)).toBe("in 30 minutes");
   });
 
-  it("within a minute either way is 刚刚; far-out dates fall back to the full date", () => {
-    expect(relativeText(now + 30_000, now)).toBe("刚刚");
-    expect(relativeText(now - 30_000, now)).toBe("刚刚");
+  it("within a minute either way is just-now; far-out dates fall back to the full date", () => {
+    expect(zh(now + 30_000)).toBe("刚刚");
+    expect(zh(now - 30_000)).toBe("刚刚");
     const farFuture = now + 40 * 86_400_000;
-    expect(relativeText(farFuture, now)).toBe(formatDateTime(farFuture));
+    expect(zh(farFuture)).toBe(formatDateTime(farFuture, "zh-CN"));
     const farPast = now - 40 * 86_400_000;
-    expect(relativeText(farPast, now)).toBe(formatDateTime(farPast));
+    expect(zh(farPast)).toBe(formatDateTime(farPast, "zh-CN"));
   });
 
   it("missing input renders —", () => {
-    expect(relativeText(null, now)).toBe("—");
-    expect(relativeText(undefined, now)).toBe("—");
+    expect(zh(null)).toBe("—");
+    expect(zh(undefined)).toBe("—");
   });
 });

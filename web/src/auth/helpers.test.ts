@@ -8,6 +8,13 @@ import {
   passwordPolicyProblem,
 } from "./helpers";
 import { ApiError } from "../api/client";
+import { translateForLocale } from "../i18n";
+import type { TranslationKey } from "../i18n";
+import type { MessageParams } from "../../../src/i18n/core/messages";
+
+const zhT = (key: TranslationKey, params?: MessageParams) =>
+  translateForLocale("zh-CN", key, params);
+const fallback = translateForLocale("zh-CN", "error.operationFailed");
 
 describe("formatBase32Secret", () => {
   it("groups into blocks of 4 and uppercases", () => {
@@ -19,13 +26,13 @@ describe("formatBase32Secret", () => {
 
 describe("password hints (local only)", () => {
   it("flags short, over-long and username-equal passwords", () => {
-    expect(passwordHint("short")).toContain("12");
-    expect(passwordHint("x".repeat(257))).toContain("256");
-    expect(passwordHint("someusername12", "someusername12")).toContain("用户名");
-    expect(passwordPolicyProblem("short")).not.toBeNull();
-    expect(passwordPolicyProblem("correct-horse-12")).toBeNull();
-    expect(passwordPolicyProblem("JINZHONGJIAAA")).toBeNull(); // not equal, length ok
-    expect(passwordHint("correct-horse-12")).toContain("达标");
+    expect(passwordHint("short", "jinzhongjia", zhT)).toContain("12");
+    expect(passwordHint("x".repeat(257), "jinzhongjia", zhT)).toContain("256");
+    expect(passwordHint("someusername12", "someusername12", zhT)).toContain("用户名");
+    expect(passwordPolicyProblem("short", "jinzhongjia", zhT)).not.toBeNull();
+    expect(passwordPolicyProblem("correct-horse-12", "jinzhongjia", zhT)).toBeNull();
+    expect(passwordPolicyProblem("JINZHONGJIAAA", "jinzhongjia", zhT)).toBeNull(); // not equal, length ok
+    expect(passwordHint("correct-horse-12", "jinzhongjia", zhT)).toContain("达标");
   });
 });
 
@@ -47,7 +54,7 @@ describe("authErrorMessage", () => {
       undefined,
       45,
     );
-    expect(authErrorMessage(error)).toContain("约 45 秒");
+    expect(authErrorMessage(error, fallback, zhT, "zh-CN")).toContain("45秒钟");
     const minutes = new ApiError(
       429,
       "rate_limited",
@@ -56,12 +63,41 @@ describe("authErrorMessage", () => {
       undefined,
       120,
     );
-    expect(authErrorMessage(minutes)).toContain("约 2 分钟");
+    expect(authErrorMessage(minutes, fallback, zhT, "zh-CN")).toContain("2分钟");
   });
 
-  it("passes through the server's generic message", () => {
+  it("localizes the server's generic credential code", () => {
     const error = new ApiError(401, "invalid_credentials", "用户名、密码或验证码错误");
-    expect(authErrorMessage(error)).toBe("用户名、密码或验证码错误");
+    expect(authErrorMessage(error, fallback, zhT, "zh-CN")).toBe(
+      translateForLocale("zh-CN", "error.invalidCredentials"),
+    );
+  });
+
+  it("localizes stable password-policy issue codes instead of server prose", () => {
+    const error = new ApiError(
+      400,
+      "validation_failed",
+      "Password does not meet the password policy",
+      {
+        issues: [
+          { path: ["password"], code: "common_password", message: "This password is too common" },
+        ],
+      },
+    );
+    expect(authErrorMessage(error, fallback, zhT, "zh-CN")).toBe(
+      translateForLocale("zh-CN", "password.common"),
+    );
+    const unknown = new ApiError(
+      400,
+      "validation_failed",
+      "Password does not meet the password policy",
+      {
+        issues: [{ path: ["password"], code: "future_policy", message: "future" }],
+      },
+    );
+    expect(authErrorMessage(unknown, fallback, zhT, "zh-CN")).toBe(
+      translateForLocale("zh-CN", "error.validationFailed"),
+    );
   });
 });
 

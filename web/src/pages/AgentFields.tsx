@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 import { For, Show } from "solid-js";
 import { Button, Field, Input, Select } from "../ui";
+import { useI18n } from "../i18n";
 import type { DeviceProvidersResponse } from "../../../src/panel/api/types";
 import { readString, setOptionalString, setRequiredString, type JsonRecord } from "../config/gui";
 import {
@@ -36,6 +37,7 @@ export interface AgentFieldsProps {
  * remain editable (issue #1: never block editing on the daemon).
  */
 export function AgentFields(props: AgentFieldsProps): JSX.Element {
+  const { t } = useI18n();
   const provider = () => readString(props.agent, "provider");
   const model = () => readString(props.agent, "model");
   const mode = () => readString(props.agent, "mode");
@@ -48,7 +50,7 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
   const modes = () =>
     entry()?.status === "ready" && entry()?.enabled === true ? entry()!.modes : [];
   const thinkingOptions = () => findModel(entry(), model())?.thinkingOptions ?? [];
-  const failure = () => providerCatalogFailure(entries(), provider());
+  const failure = () => providerCatalogFailure(entries(), provider(), t);
 
   const select = (next: { provider: string; model: string }) => {
     const chosen = changeAgentSelection(
@@ -66,22 +68,24 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
 
   return (
     <fieldset class="config-fieldset">
-      <legend>Agent</legend>
+      <legend>{t("agent.legend")}</legend>
       <Show when={props.catalog !== undefined}>
         <div class="section-head">
           <span class="field-help" data-testid={`${props.idPrefix}-catalog-status`}>
-            <Show when={props.catalog?.status === "loading"}>正在从设备加载 provider 列表…</Show>
-            <Show when={props.catalog?.status === "failed"}>{providersUnavailableText(null)}</Show>
+            <Show when={props.catalog?.status === "loading"}>{t("agent.loadingProviders")}</Show>
+            <Show when={props.catalog?.status === "failed"}>
+              {providersUnavailableText(null, t)}
+            </Show>
             <Show when={response() !== undefined && response()!.available === false}>
-              {providersUnavailableText(response()?.reason ?? null)}
+              {providersUnavailableText(response()?.reason ?? null, t)}
             </Show>
             <Show when={response()?.available === true}>
-              已从设备加载 {selectableProviders(entries()).length} 个可用 provider
+              {t("agent.loadedProviders", { count: selectableProviders(entries()).length })}
             </Show>
           </span>
           <Show when={props.onRefresh !== undefined && props.catalog?.status !== "loading"}>
             <Button variant="ghost" size="sm" onClick={() => props.onRefresh?.()}>
-              刷新 provider
+              {t("agent.refreshProvider")}
             </Button>
           </Show>
         </div>
@@ -92,11 +96,11 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
         </span>
       </Show>
       <div class="field-row">
-        <Field label="Provider" id={`${props.idPrefix}-provider`} required>
+        <Field label={t("agent.provider")} id={`${props.idPrefix}-provider`} required>
           <Show when={selectableProviders(entries()).length > 0}>
             <Select
               id={`${props.idPrefix}-provider-pick`}
-              ariaLabel="从设备选择 provider"
+              ariaLabel={t("agent.selectProvider")}
               value={
                 selectableProviders(entries()).some((e) => e.provider === provider())
                   ? provider()
@@ -111,7 +115,7 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
                 select({ provider: value, model: value === provider() ? model() : defaultModel });
               }}
             >
-              <option value="">从设备选择…</option>
+              <option value="">{t("agent.chooseFromDevice")}</option>
               <For each={selectableProviders(entries())}>
                 {(candidate) => (
                   <option value={candidate.provider}>
@@ -131,17 +135,17 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
             }}
           />
         </Field>
-        <Field label="模型（可选）" id={`${props.idPrefix}-model`}>
+        <Field label={t("agent.modelOptional")} id={`${props.idPrefix}-model`}>
           <Show when={models().length > 0}>
             <Select
               id={`${props.idPrefix}-model-pick`}
-              ariaLabel="从设备选择模型"
+              ariaLabel={t("agent.selectModel")}
               value={findModel(entry(), model())?.id ?? ""}
               onChange={(event) =>
                 select({ provider: provider(), model: event.currentTarget.value })
               }
             >
-              <option value="">（provider 默认模型）</option>
+              <option value="">{t("agent.modelDefault")}</option>
               <For each={models()}>
                 {(candidate) => <option value={candidate.id}>{candidate.label}</option>}
               </For>
@@ -157,18 +161,18 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
             }}
           />
         </Field>
-        <Field label="模式（可选）" id={`${props.idPrefix}-mode`}>
+        <Field label={t("agent.modeOptional")} id={`${props.idPrefix}-mode`}>
           <Show when={modes().length > 0}>
             <Select
               id={`${props.idPrefix}-mode-pick`}
-              ariaLabel="从设备选择模式"
+              ariaLabel={t("agent.selectMode")}
               value={modes().some((candidate) => candidate.id === mode()) ? mode() : ""}
               onChange={(event) => {
                 const value = event.currentTarget.value;
                 props.onAgentChange((target) => setOptionalString(target, "mode", value));
               }}
             >
-              <option value="">（不设置）</option>
+              <option value="">{t("agent.notSet")}</option>
               <For each={modes()}>
                 {(candidate) => <option value={candidate.id}>{candidate.label}</option>}
               </For>
@@ -184,11 +188,11 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
             }}
           />
         </Field>
-        <Field label="Thinking option（可选）" id={`${props.idPrefix}-thinking`}>
+        <Field label={t("agent.thinkingOptional")} id={`${props.idPrefix}-thinking`}>
           <Show when={thinkingOptions().length > 0}>
             <Select
               id={`${props.idPrefix}-thinking-pick`}
-              ariaLabel="从设备选择 thinking option"
+              ariaLabel={t("agent.selectThinking")}
               value={
                 thinkingOptions().some((candidate) => candidate.id === thinking()) ? thinking() : ""
               }
@@ -199,7 +203,7 @@ export function AgentFields(props: AgentFieldsProps): JSX.Element {
                 );
               }}
             >
-              <option value="">（不设置）</option>
+              <option value="">{t("agent.notSet")}</option>
               <For each={thinkingOptions()}>
                 {(candidate) => <option value={candidate.id}>{candidate.label}</option>}
               </For>

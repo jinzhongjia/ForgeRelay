@@ -89,12 +89,14 @@ describe("password policy", () => {
     expect(validatePasswordPolicy("short-pass1", "jinzhongjia").length).toBeGreaterThan(0);
     const long = `Aa1!${"x".repeat(300)}`;
     const issues = validatePasswordPolicy(long, "jinzhongjia");
-    expect(issues.some((issue) => issue.message.includes("256"))).toBe(true);
+    expect(issues.some((issue) => issue.code === "too_long" && issue.message.includes("256"))).toBe(
+      true,
+    );
   });
 
   it("rejects a password equal to the username (case-insensitive)", () => {
     const issues = validatePasswordPolicy("JinZhongJia", "jinzhongjia");
-    expect(issues.some((issue) => issue.message.includes("用户名"))).toBe(true);
+    expect(issues.some((issue) => issue.code === "same_as_username")).toBe(true);
   });
 
   it("rejects common passwords at valid lengths, case-insensitively", () => {
@@ -102,7 +104,7 @@ describe("password policy", () => {
     for (const candidate of ["password123456", "Qwertyuiop123", "iloveyou123456", "123456789012"]) {
       const issues = validatePasswordPolicy(candidate, "jinzhongjia");
       expect(
-        issues.some((issue) => issue.message.includes("过于常见")),
+        issues.some((issue) => issue.code === "common_password"),
         candidate,
       ).toBe(true);
     }

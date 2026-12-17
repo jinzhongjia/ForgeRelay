@@ -1609,6 +1609,16 @@ details.raw-json summary {
   padding: 0;
 }
 
+.auth-locale {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.auth-locale .select {
+  width: auto;
+  min-width: 8rem;
+}
+
 .auth-title {
   font-size: var(--font-size-xl);
   font-weight: 600;

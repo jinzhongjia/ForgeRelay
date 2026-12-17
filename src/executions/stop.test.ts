@@ -119,7 +119,7 @@ describe("stopRun (manual panel stop, issue #25)", () => {
     );
   });
 
-  it("cancels the run, live executions, all non-terminal steps, clears idle deadlines/wakeups, audits and posts the Chinese stop comment with -1", async () => {
+  it("cancels the run, live executions, all non-terminal steps, clears idle deadlines/wakeups, audits and posts the localized stop comment with -1", async () => {
     const ctx = makeTestContext();
     seedRun(ctx);
     seedStep(ctx, { id: "step-1", executionId: "exec-1", ordinal: 0, status: "running" });
@@ -174,7 +174,7 @@ describe("stopRun (manual panel stop, issue #25)", () => {
       .filter((call) => call.method === "createComment")
       .map((call) => String(call.args[3]));
     expect(comments).toHaveLength(1);
-    expect(comments[0]).toContain("运行已在面板中手动停止");
+    expect(comments[0]).toContain("Run stopped manually in the panel.");
     expect(
       ctx.fakes.github.calls.filter(
         (call) => call.method === "addReaction" && call.args[3] === "-1",

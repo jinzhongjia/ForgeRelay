@@ -1,0 +1,41 @@
+import type { GitHubCatalog } from "./en";
+
+export const githubZhCN: GitHubCatalog = {
+  "github.footer.completed": "✅ 已完成",
+  "github.footer.failed": "❌ 执行失败",
+  "github.footer.inProgress": "💬 进行中",
+  "github.footer.notice": "⚙️ 系统通知",
+  "github.reference.run": "运行 {id}",
+  "github.reference.execution": "执行 {id}",
+
+  "github.routing.auto": "已派发到 {device}（自动判断）。",
+  "github.routing.default": "未能自动判断，使用默认设备 {device}。",
+  "github.routing.reason": "原因：{reason}",
+  "github.routing.confidence": "置信度：{confidence}",
+  "github.routing.reroute": "回复 `{mention} {inputName}=<name>` 改派设备。",
+
+  "github.notice.superseded": "之前的排队请求已取消，已按新的指定改派。",
+  "github.invocation.invalid": "⚠️ 参数无效：{reason}。",
+  "github.invocation.validChoices": "合法取值：{choices}",
+  "github.invocation.invalidChoice": "输入 {inputName} 必须是声明的可选值之一",
+  "github.invocation.invalidType": "输入 {inputName} 必须是 {expectedType} 类型",
+  "github.invocation.duplicateInput": "输入 {inputName} 重复",
+  "github.invocation.missingRequired": "缺少必填输入 {inputName}",
+  "github.invocation.invalidDefaultType": "输入 {inputName} 的默认值不符合 {expectedType} 类型",
+  "github.invocation.invalidDefaultChoice": "输入 {inputName} 的默认值不在声明的可选值中",
+
+  "github.device.queued": "设备离线，已排队（{device}），上线后执行。",
+  "github.device.unknown": "未知设备：{device}。",
+  "github.device.validChoices": "合法取值：{choices}",
+  "github.run.completedFallback": "已完成。",
+  "github.run.failure": "执行失败：{reason}",
+  "github.run.failureUnknown": "失败",
+  "github.run.reason.run_timeout": "运行超时",
+  "github.run.reason.startup_timeout": "启动超时",
+  "github.run.reason.step_hard_timeout": "步骤执行超时",
+  "github.run.reason.step_idle_timeout": "步骤空闲超时",
+  "github.run.stoppedByUser": "运行已在面板中手动停止。",
+  "github.run.startupTimeout": "启动超时{devicePart}：设备未在时限内开始执行，已取消。{reasonPart}",
+  "github.run.startupTimeout.devicePart": "（{device}）",
+  "github.run.startupTimeout.reasonPart": " {reason}",
+};

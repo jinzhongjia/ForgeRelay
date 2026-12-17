@@ -1,5 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { TextWrap } from "lucide-solid";
+import { useI18n } from "../i18n";
 import { Button } from "./Button";
 import { CopyButton } from "./CopyButton";
 import type { HighlightLang } from "../highlight/highlighter";
@@ -20,6 +21,7 @@ export interface CodeBlockProps {
  * (still text nodes only) with a plain-text fallback.
  */
 export function CodeBlock(props: CodeBlockProps) {
+  const { t } = useI18n();
   const [wrapped, setWrapped] = createSignal(props.wrap ?? false);
   return (
     <div class="code-block-wrap">
@@ -31,11 +33,13 @@ export function CodeBlock(props: CodeBlockProps) {
           <Button
             variant="ghost"
             size="sm"
-            ariaLabel="切换自动换行"
+            ariaLabel={t("code.toggleWrap")}
             onClick={() => setWrapped((value) => !value)}
           >
             <TextWrap size={14} />
-            <span>换行：{wrapped() ? "开" : "关"}</span>
+            <span>
+              {t("code.wrapLabel", { state: wrapped() ? t("code.wrapOn") : t("code.wrapOff") })}
+            </span>
           </Button>
           <CopyButton text={props.code} />
         </span>
@@ -45,7 +49,7 @@ export function CodeBlock(props: CodeBlockProps) {
         class={`code-block ${wrapped() ? "code-wrap" : ""}`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable code must be keyboard-focusable
         tabindex={0}
-        aria-label={props.title ?? "代码"}
+        aria-label={props.title ?? t("code.ariaFallback")}
       >
         <code>
           <Show when={props.lang} keyed fallback={props.code}>

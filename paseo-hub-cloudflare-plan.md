@@ -452,3 +452,14 @@ Hub 在发送给 agent 的提示词里附加的内容必须可见、可追溯，
 | 防循环 | bot 回帖带 `@forge`：不触发；bot 开 PR：只有显式放行 bot 的 review 触发器被触发，且同一 SHA 只 review 一次 |
 | 并发 | 同一设备连发 3 条评论（`max_concurrent: 1`）：串行执行，排队项在面板可见 |
 | 配置编辑 | 删掉某触发器的 `from_users` 后保存：被拒并定位到字段；两个标签页基于同一版本先后保存：后者被拒；run 排队期间修改配置：该 run 仍按受理时的版本执行；导出 YAML 再导入：编译结果一致 |
+
+---
+
+## 12. 国际化（i18n）
+
+- **启用语言**：当前发布 `en` 与 `zh-CN`；英文是源 catalog 和最终回退语言。没有运行时翻译服务或外部请求，所有文案静态存放在仓库中。
+- **面板语言**：存储值 `i18n.panel_locale`（`meta` 表，`system` 或某个启用语言）优先；为 `system` 时按浏览器 `navigator.languages` 协商，不支持则回退英文。登录/首次设置/设备授权页同样跟随浏览器，页面上可临时切换（仅内存）。切换不刷新页面、不丢未保存表单；不使用 localStorage 或 cookie。账户页可同时保存“面板语言”和“GitHub 评论语言”。
+- **GitHub 系统评论语言**：存储值 `i18n.github_locale`，未设置时英文。仅翻译 Hub 生成的页脚、路由/排队/拒绝/超时/手动停止通知和超时原因；agent 撰写的摘要与正文保持原样。隐藏标记 `<!-- forge:reply -->` 及其防循环判断永远逐字节不变。
+- **接口与安全**：`GET /panel/api/auth/me` 返回语言快照；`POST /panel/api/account/locale` 走与其他账户修改相同的 session + CSRF 网关，严格枚举校验并写审计行，不能被 API key 或未登录访问。`x-forge-locale` / `Accept-Language` 只与启用枚举值比较，不记录、不存储、不回显。插值是单次替换，值里的占位符不会再次展开。
+- **代码位置**：环境无关核心在 `src/i18n/core/`；Worker 侧偏好与 catalog 在 `src/i18n/{preferences.ts,github/,panel/}`；SPA 在 `web/src/i18n/`。`src/i18n/github/en.ts`、`src/i18n/panel/en.ts`、`web/src/i18n/catalogs/en.ts` 是各自的源 catalog。
+- **新增语言**：在 `src/i18n/core/locales.ts` 的 `SUPPORTED_LOCALES` / `LOCALE_METADATA` 增加 locale，补齐 `src/i18n/github/<locale>.ts`、`src/i18n/panel/<locale>.ts` 与 `web/src/i18n/catalogs/<locale>.ts` 的全部 key（与英文 key、占位符、英文复数类别一致并通过 catalog parity 测试），再把新 catalog 接入各自的 `format.ts` / `index.tsx` 注册表；只启用 100% 覆盖的语言。

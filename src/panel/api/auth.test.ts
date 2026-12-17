@@ -33,7 +33,12 @@ import {
 // the suite-wide secret-leak grep in the final test.
 
 const USERNAME = "jinzhongjia";
-const GENERIC = { error: { code: "invalid_credentials", message: "用户名、密码或验证码错误" } };
+const GENERIC = {
+  error: {
+    code: "invalid_credentials",
+    message: "Invalid username, password, or verification code",
+  },
+};
 
 function setupClient(ctx: TestContext, overrides: { setupToken?: string } = {}) {
   const services = makeStubServices(ctx);
@@ -93,6 +98,12 @@ describe("auth: first-time setup", () => {
     expect((await readBody(me, "setup/me-anon")).json).toEqual({
       username: null,
       setupRequired: true,
+      i18n: {
+        panelPreference: "system",
+        resolvedPanelLocale: "en",
+        githubLocale: "en",
+        availableLocales: ["en", "zh-CN"],
+      },
     });
 
     const wrongToken = "wrong-setup-token-9876543210";
@@ -193,7 +204,7 @@ describe("auth: first-time setup", () => {
 
     const me = await client.get("/panel/api/auth/me", { cookie: sessionCookie as string });
     expect(me.status).toBe(200);
-    expect((await readBody(me, "setup/me-authed")).json).toEqual({
+    expect((await readBody(me, "setup/me-authed")).json).toMatchObject({
       username: USERNAME,
       setupRequired: false,
     });
@@ -500,6 +511,70 @@ describe("auth: rate limits", () => {
 });
 
 describe("auth: sessions & account", () => {
+  it("updates panel and GitHub locale preferences and returns a negotiated snapshot", async () => {
+    const ctx = makeTestContext();
+    const { client } = setupClient(ctx);
+    const { sessionCookie } = await runSetupFlow(client, ctx);
+
+    const update = await client.post(
+      "/panel/api/account/locale",
+      { panelLocale: "zh-CN", githubLocale: "zh-CN" },
+      { cookie: sessionCookie, headers: { "x-forge-locale": "zh-CN" } },
+    );
+    expect(update.status).toBe(200);
+    const updated = (await readBody<any>(update, "account/locale-update")).json;
+    expect(updated).toEqual({
+      ok: true,
+      i18n: {
+        panelPreference: "zh-CN",
+        githubLocale: "zh-CN",
+        resolvedPanelLocale: "zh-CN",
+        availableLocales: ["en", "zh-CN"],
+      },
+    });
+    expect(auditRows(ctx).some((row) => row.action === "account.locale.update")).toBe(true);
+
+    const me = await client.get("/panel/api/auth/me", {
+      cookie: sessionCookie,
+      headers: { "accept-language": "zh-TW,zh;q=0.8" },
+    });
+    expect(me.status).toBe(200);
+    const meBody = (await readBody<any>(me, "account/locale-me")).json;
+    expect(meBody.i18n).toMatchObject({
+      panelPreference: "zh-CN",
+      githubLocale: "zh-CN",
+      resolvedPanelLocale: "zh-CN",
+    });
+
+    const systemUpdate = await client.post(
+      "/panel/api/account/locale",
+      { panelLocale: "system", githubLocale: "en" },
+      { cookie: sessionCookie, headers: { "x-forge-locale": "zh-CN" } },
+    );
+    expect(systemUpdate.status).toBe(200);
+    const systemBody = (await readBody<any>(systemUpdate, "account/locale-system")).json;
+    expect(systemBody.i18n).toMatchObject({
+      panelPreference: "system",
+      githubLocale: "en",
+      resolvedPanelLocale: "zh-CN",
+    });
+
+    const negotiated = await client.get("/panel/api/auth/me", {
+      cookie: sessionCookie,
+      headers: { "x-forge-locale": "../evil", "accept-language": "zh-CN,zh;q=0.8" },
+    });
+    expect(negotiated.status).toBe(200);
+    const negotiatedBody = (await readBody<any>(negotiated, "account/locale-negotiated")).json;
+    expect(negotiatedBody.i18n.resolvedPanelLocale).toBe("zh-CN");
+
+    const invalid = await client.post(
+      "/panel/api/account/locale",
+      { panelLocale: "fr", githubLocale: "en" },
+      { cookie: sessionCookie },
+    );
+    expect(invalid.status).toBe(400);
+  });
+
   it("lists sessions, revokes one, revokes others, and logout revokes + clears cookies", async () => {
     const ctx = makeTestContext();
     const { client } = setupClient(ctx);
@@ -589,6 +664,12 @@ describe("auth: sessions & account", () => {
     expect((await readBody(me, "account/idle-expired")).json).toEqual({
       username: null,
       setupRequired: false,
+      i18n: {
+        panelPreference: "system",
+        resolvedPanelLocale: "en",
+        githubLocale: "en",
+        availableLocales: ["en", "zh-CN"],
+      },
     });
   });
 
@@ -1527,7 +1608,7 @@ describe("auth: break-glass reset", () => {
 
     const anon = await client.get("/panel/api/auth/me");
     expect(anon.status).toBe(401);
-    expect((await readBody(anon, "breakglass/me-after")).json).toEqual({
+    expect((await readBody(anon, "breakglass/me-after")).json).toMatchObject({
       username: null,
       setupRequired: true,
     });

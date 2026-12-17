@@ -12,6 +12,7 @@ import {
   nextToInternalPath,
   panelPathForLocation,
 } from "./returnPath";
+import { useI18n } from "../i18n";
 import { errorMessage } from "../pages/format";
 
 // Auth gate (docs/auth-plan.md §5): on load, probe GET /panel/api/auth/me.
@@ -36,6 +37,7 @@ function isPublicPath(internal: string): boolean {
 
 function AuthGateInner(props: { children?: JSX.Element }) {
   const auth = useAuth();
+  const i18n = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -57,6 +59,7 @@ function AuthGateInner(props: { children?: JSX.Element }) {
     setCheckError(null);
     try {
       const { status, body } = await api.authMe();
+      if (body.i18n !== undefined) i18n.applyServerI18n(body.i18n);
       const current = internalPath();
       if (status === 200 && body.username !== null && body.username !== "") {
         auth.markAuthenticated(body.username);
@@ -78,7 +81,7 @@ function AuthGateInner(props: { children?: JSX.Element }) {
       }
     } catch (error) {
       setChecking(false);
-      setCheckError(errorMessage(error, "无法确认登录状态，请检查网络后重试"));
+      setCheckError(errorMessage(error, i18n.t("auth.checkNetwork"), i18n.t));
     }
   };
 
@@ -93,9 +96,9 @@ function AuthGateInner(props: { children?: JSX.Element }) {
 
   const splash = (
     <main class="auth-shell">
-      <div class="auth-card" role="status" aria-label="正在确认登录状态">
+      <div class="auth-card" role="status" aria-label={i18n.t("auth.checkingStatusAria")}>
         <p class="auth-title">ForgeRelay</p>
-        <p class="muted">正在确认登录状态…</p>
+        <p class="muted">{i18n.t("auth.checkingStatus")}</p>
         <span class="skeleton skeleton-block" aria-hidden="true" />
       </div>
     </main>
@@ -109,7 +112,7 @@ function AuthGateInner(props: { children?: JSX.Element }) {
           <main class="auth-shell">
             <div class="auth-card">
               <ErrorState
-                title="登录状态确认失败"
+                title={i18n.t("auth.checkFailed")}
                 message={checkError() ?? ""}
                 onRetry={() => void checkAuth()}
               />

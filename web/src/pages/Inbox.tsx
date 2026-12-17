@@ -12,10 +12,13 @@ import {
   useToast,
 } from "../ui";
 import { buttonClass } from "../ui/Button";
+import { useI18n } from "../i18n";
+import { closeParenFor, openParenFor } from "../i18n/format";
 import { createLastUpdated, errorMessage, seg, usePageTitle } from "./format";
 
 export function InboxPage() {
-  usePageTitle("未匹配");
+  const { t, locale } = useI18n();
+  usePageTitle(() => t("inbox.title"));
   const toast = useToast();
 
   const [items, setItems] = createSignal<InboxItem[]>([]);
@@ -42,7 +45,7 @@ export function InboxPage() {
       setLoadError(null);
       markUpdated();
     } catch (error) {
-      const message = errorMessage(error, "未匹配列表加载失败");
+      const message = errorMessage(error, t("inbox.loadFailed"), t);
       if (!isRefresh || !hasLoaded()) setLoadError(message);
       if (append) toast.error(message);
       if (isRefresh) throw error;
@@ -63,8 +66,8 @@ export function InboxPage() {
   return (
     <>
       <PageHeader
-        title="未匹配"
-        description="未匹配而被丢弃的回执，可在模拟器中打开复现。"
+        title={t("inbox.title")}
+        description={t("inbox.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
       />
@@ -75,30 +78,30 @@ export function InboxPage() {
         <Match when={loading()}>
           <Table
             loading
-            caption="未匹配回执"
+            caption={t("inbox.receipts")}
             columns={[
-              { label: "事件" },
-              { label: "丢弃原因" },
-              { label: "发送者" },
-              { label: "仓库" },
-              { label: "接收时间" },
-              { label: "操作" },
+              { label: t("table.event") },
+              { label: t("table.dropReason") },
+              { label: t("table.sender") },
+              { label: t("table.repository") },
+              { label: t("table.receivedAt") },
+              { label: t("table.actions") },
             ]}
           />
         </Match>
         <Match when={loading() === false && loadError() === null}>
           <Table
-            caption="未匹配回执"
+            caption={t("inbox.receipts")}
             empty={items().length === 0}
-            emptyTitle="暂无被丢弃的回执"
-            emptyDescription="所有收到的事件都已匹配或正在处理；新的丢弃回执会出现在这里。"
+            emptyTitle={t("inbox.emptyTitle")}
+            emptyDescription={t("inbox.emptyDescription")}
             columns={[
-              { label: "事件" },
-              { label: "丢弃原因" },
-              { label: "发送者" },
-              { label: "仓库" },
-              { label: "接收时间" },
-              { label: "操作" },
+              { label: t("table.event") },
+              { label: t("table.dropReason") },
+              { label: t("table.sender") },
+              { label: t("table.repository") },
+              { label: t("table.receivedAt") },
+              { label: t("table.actions") },
             ]}
           >
             <For each={items()}>
@@ -106,7 +109,13 @@ export function InboxPage() {
                 <tr>
                   <td>
                     {item.eventName}
-                    {item.action !== null ? <span class="muted">（{item.action}）</span> : null}
+                    {item.action !== null ? (
+                      <span class="muted">
+                        {openParenFor(locale())}
+                        {item.action}
+                        {closeParenFor(locale())}
+                      </span>
+                    ) : null}
                   </td>
                   <td>
                     <Show when={item.dropReason} fallback={<span>—</span>}>
@@ -123,7 +132,7 @@ export function InboxPage() {
                       href={`/simulator?receipt_id=${seg(item.id)}`}
                       class={buttonClass({ variant: "secondary", size: "sm" })}
                     >
-                      在模拟器中打开
+                      {t("home.openInSimulator")}
                     </A>
                   </td>
                 </tr>
@@ -138,7 +147,7 @@ export function InboxPage() {
                 disabled={loadingMore()}
                 onClick={() => void load(nextCursor(), true)}
               >
-                加载更多
+                {t("common.loadMore")}
               </Button>
             </p>
           </Show>

@@ -24,7 +24,7 @@ import { sessionActiveExecutionIds } from "./sessions";
 //     "archive" whenever launchIntent.autoArchive is true, for both
 //     succeeded and failed);
 //   - the archive is only sent once the run itself is terminal (issue #3:
-//     "执行终态且 run 最终完成时"), so a multi-step run keeps every step's
+//     "execution terminal and run finally complete"), so a multi-step run keeps every step's
 //     workspace until the run ends;
 //   - a continuation session is archived only after its LAST active turn
 //     ends: a turn that finishes while another is still active keeps a

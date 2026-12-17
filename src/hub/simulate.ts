@@ -20,7 +20,7 @@ import {
   workflowRunTriggerCouldMatch,
 } from "../github/workflow-run";
 
-// Panel simulator (design §8 "模拟器", plan §7): a pure dry run of
+// Panel simulator (design §8 "simulator", plan §7): a pure dry run of
 // classify → match → parse → route against a draft YAML or the active
 // config. No writes, no comments/reactions; the AI is consulted only when
 // callAi is true (routing then performs read-only GitHub file listing for
@@ -33,9 +33,20 @@ export interface SimulateInput {
   callAi: boolean;
 }
 
+export type SimulateReasonCode =
+  | "event_type_mismatch"
+  | "dropped_before_matching"
+  | "filters_do_not_match"
+  | "invocation_rejected"
+  | "input_filters_do_not_match"
+  | "matched";
+
 export interface SimulatePerTrigger {
   name: string;
   matched: boolean;
+  /** Stable machine code for panel localization; `reason` remains the English fallback. */
+  reasonCode: SimulateReasonCode;
+  reasonParams?: Record<string, string | number | boolean | null>;
   reason: string;
   invocation: InvocationParseResult | null;
   routing: RoutingDecision | null;
@@ -262,10 +273,21 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
         : workflowDropReason !== undefined
           ? `dropped before matching: ${workflowDropReason}`
           : "filters do not match";
+      const reasonCode: SimulateReasonCode = !eventNames.has(trigger.on)
+        ? "event_type_mismatch"
+        : workflowDropReason !== undefined
+          ? "dropped_before_matching"
+          : "filters_do_not_match";
       perTrigger.push({
         name: trigger.name,
         matched: false,
         reason,
+        reasonCode,
+        ...(!eventNames.has(trigger.on)
+          ? { reasonParams: { triggerOn: trigger.on } }
+          : workflowDropReason !== undefined
+            ? { reasonParams: { reason: workflowDropReason } }
+            : {}),
         invocation: null,
         routing: null,
       });
@@ -286,6 +308,7 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
         name: trigger.name,
         matched: true,
         reason: `invocation rejected: ${invocation.reason}`,
+        reasonCode: "invocation_rejected",
         invocation,
         routing: null,
       });
@@ -300,6 +323,7 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
         name: trigger.name,
         matched: false,
         reason: "input filters do not match",
+        reasonCode: "input_filters_do_not_match",
         invocation,
         routing: null,
       });
@@ -318,6 +342,7 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
       name: trigger.name,
       matched: true,
       reason: "matched",
+      reasonCode: "matched",
       invocation,
       routing,
     });

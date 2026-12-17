@@ -1,7 +1,13 @@
 import type { HubContext } from "./context";
 import type { ReactionTarget } from "../github/types";
 import type { RoutingDecision } from "./routing";
-import { formatInvocationRejection, type InvocationRejection } from "../github/invocation";
+import type { InvocationRejection } from "../github/invocation";
+import {
+  formatGitHubInvocationRejection,
+  formatStartupTimeoutNotice,
+  translateGitHubMessage,
+} from "../i18n/github/format";
+import { githubLocaleOf } from "../i18n/preferences";
 import { HUB_REPLY_MARKER, formatHubComment } from "./comment-format";
 import {
   anotherLiveRunNeedsEyes,
@@ -36,7 +42,12 @@ function logFailure(ctx: HubContext, event: string, error: unknown): void {
   });
 }
 
-async function postComment(ctx: HubContext, target: ReplyTarget, body: string): Promise<void> {
+async function postComment(
+  ctx: HubContext,
+  target: ReplyTarget,
+  body: string,
+  locale = githubLocaleOf(ctx.sql),
+): Promise<void> {
   if (target.issueNumber === null || target.issueNumber === undefined) {
     ctx.log("warn", "reply_skipped_no_issue_number", { repo: target.repo });
     return;
@@ -46,7 +57,7 @@ async function postComment(ctx: HubContext, target: ReplyTarget, body: string): 
       target.installationId,
       target.repo,
       target.issueNumber,
-      formatHubComment(body, { kind: "notice" }),
+      formatHubComment(body, { kind: "notice" }, locale),
     );
   } catch (error) {
     logFailure(ctx, "reply_comment_failed", error);
@@ -249,6 +260,8 @@ export interface RoutingNoticeInput extends ReplyTarget {
   decision: RoutingDecision;
   /** Routing input name for the reroute hint (`device` by default). */
   inputName?: string;
+  /** Wake word derived from the trigger filter (`@forge` by default). */
+  mention?: string;
 }
 
 /**
@@ -258,28 +271,36 @@ export interface RoutingNoticeInput extends ReplyTarget {
  */
 export async function routingNotice(ctx: HubContext, input: RoutingNoticeInput): Promise<void> {
   const { decision } = input;
+  const locale = githubLocaleOf(ctx.sql);
   const inputName = input.inputName ?? "device";
   const deviceLabel = decision.daemonSlug
     ? `${decision.environment} (${decision.daemonSlug})`
     : decision.environment;
   const lines: string[] = [];
   if (decision.source === "ai") {
-    lines.push(`已派发到 ${deviceLabel}（自动判断）。`);
-    lines.push(`Dispatched to ${deviceLabel} (auto-selected).`);
+    lines.push(translateGitHubMessage(locale, "github.routing.auto", { device: deviceLabel }));
   } else {
-    lines.push(`未能自动判断，使用默认设备 ${deviceLabel}。`);
-    lines.push(`Could not auto-select a device; using the default ${deviceLabel}.`);
+    lines.push(translateGitHubMessage(locale, "github.routing.default", { device: deviceLabel }));
   }
   if (decision.reason !== undefined && decision.reason.length > 0) {
-    lines.push(`原因 / Reason: ${decision.reason}`);
+    lines.push(
+      translateGitHubMessage(locale, "github.routing.reason", { reason: decision.reason }),
+    );
   }
   if (decision.confidence !== undefined && decision.confidence !== null) {
-    lines.push(`置信度 / Confidence: ${decision.confidence}`);
+    lines.push(
+      translateGitHubMessage(locale, "github.routing.confidence", {
+        confidence: decision.confidence,
+      }),
+    );
   }
   lines.push(
-    `回复 \`@forge ${inputName}=<name>\` 改派设备。Reply \`@forge ${inputName}=<name>\` to reroute.`,
+    translateGitHubMessage(locale, "github.routing.reroute", {
+      mention: input.mention ?? "@forge",
+      inputName,
+    }),
   );
-  await postComment(ctx, input, lines.join("\n"));
+  await postComment(ctx, input, lines.join("\n"), locale);
 }
 
 /**
@@ -289,10 +310,12 @@ export async function routingNotice(ctx: HubContext, input: RoutingNoticeInput):
  * deleted in the accept transaction before this is sent.
  */
 export async function supersededNotice(ctx: HubContext, target: ReplyTarget): Promise<void> {
+  const locale = githubLocaleOf(ctx.sql);
   await postComment(
     ctx,
     target,
-    "之前的排队请求已取消，已按新的指定改派。\nThe earlier queued request was cancelled; rerouted as requested.",
+    translateGitHubMessage(locale, "github.notice.superseded"),
+    locale,
   );
 }
 
@@ -303,7 +326,8 @@ export interface RejectionNoticeInput extends ReplyTarget {
 }
 
 export async function rejectionNotice(ctx: HubContext, input: RejectionNoticeInput): Promise<void> {
-  const reason = formatInvocationRejection(input.rejection);
+  const locale = githubLocaleOf(ctx.sql);
+  const reason = formatGitHubInvocationRejection(input.rejection, locale);
   const choices =
     input.rejection.code === "invalid_choice" ? input.rejection.choices : input.choices;
   const choiceText =
@@ -311,10 +335,12 @@ export async function rejectionNotice(ctx: HubContext, input: RejectionNoticeInp
       ? choices.map((choice) => String(choice)).join(", ")
       : undefined;
   const lines = [
-    `⚠️ 参数无效 / Invalid invocation: ${reason}.`,
-    ...(choiceText !== undefined ? [`合法取值 / Valid choices: ${choiceText}`] : []),
+    translateGitHubMessage(locale, "github.invocation.invalid", { reason }),
+    ...(choiceText !== undefined
+      ? [translateGitHubMessage(locale, "github.invocation.validChoices", { choices: choiceText })]
+      : []),
   ];
-  await postComment(ctx, input, lines.join("\n"));
+  await postComment(ctx, input, lines.join("\n"), locale);
 }
 
 export interface QueuedNoticeInput extends ReplyTarget {
@@ -324,11 +350,13 @@ export interface QueuedNoticeInput extends ReplyTarget {
 }
 
 export async function queuedNotice(ctx: HubContext, input: QueuedNoticeInput): Promise<void> {
+  const locale = githubLocaleOf(ctx.sql);
   const device = input.daemonSlug ?? input.device ?? input.environment ?? "device";
   await postComment(
     ctx,
     input,
-    `设备离线，已排队（${device}），上线后执行。\nDevice offline, queued (${device}); it will run when the device comes online.`,
+    translateGitHubMessage(locale, "github.device.queued", { device }),
+    locale,
   );
 }
 
@@ -343,14 +371,19 @@ export async function unknownDeviceNotice(
   ctx: HubContext,
   input: UnknownDeviceNoticeInput,
 ): Promise<void> {
+  const locale = githubLocaleOf(ctx.sql);
   const device = input.device ?? input.environment ?? input.daemonSlug ?? "unknown";
   const lines = [
-    `未知设备 / Unknown device: ${device}.`,
+    translateGitHubMessage(locale, "github.device.unknown", { device }),
     ...(input.choices !== undefined && input.choices.length > 0
-      ? [`合法取值 / Valid choices: ${input.choices.join(", ")}`]
+      ? [
+          translateGitHubMessage(locale, "github.device.validChoices", {
+            choices: input.choices.join(", "),
+          }),
+        ]
       : []),
   ];
-  await postComment(ctx, input, lines.join("\n"));
+  await postComment(ctx, input, lines.join("\n"), locale);
 }
 
 export interface StartupTimeoutNoticeInput extends ReplyTarget {
@@ -360,17 +393,11 @@ export interface StartupTimeoutNoticeInput extends ReplyTarget {
   reason?: string;
 }
 
-export function startupTimeoutMessage(input: StartupTimeoutNoticeInput): string {
-  const device = input.daemonSlug ?? input.device ?? input.environment;
-  const deviceText = device !== undefined ? `（${device}）` : "";
-  const reasonText =
-    input.reason !== undefined && input.reason.length > 0 ? ` ${input.reason}` : "";
-  return `启动超时${deviceText}：设备未在时限内开始执行，已取消。${reasonText}\nStartup timed out${deviceText}: the device did not start in time; cancelled.${reasonText}`;
-}
-
 export async function startupTimeoutNotice(
   ctx: HubContext,
   input: StartupTimeoutNoticeInput,
 ): Promise<void> {
-  await postComment(ctx, input, startupTimeoutMessage(input));
+  const locale = githubLocaleOf(ctx.sql);
+  const device = input.daemonSlug ?? input.device ?? input.environment;
+  await postComment(ctx, input, formatStartupTimeoutNotice(locale, device, input.reason), locale);
 }

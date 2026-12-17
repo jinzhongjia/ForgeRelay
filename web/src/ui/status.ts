@@ -1,73 +1,87 @@
-// The single status -> label/color mapping used by every pill in the app
-// (§4): Chinese labels, raw value carried in the title attribute by
-// StatusPill. Unknown values fall back to the raw text with a neutral tone.
+import { translateForLocale, type TranslationKey } from "../i18n";
+
+// The single status -> translation-key/color mapping used by every pill in
+// the app (§4): localized labels, raw value carried in the title attribute
+// by StatusPill. Unknown values fall back to the raw text with a neutral tone.
 
 export type StatusTone = "success" | "warning" | "danger" | "info" | "neutral";
 
 export interface StatusMeta {
-  label: string;
+  labelKey: TranslationKey | null;
   tone: StatusTone;
+}
+
+export type TranslateStatus = (key: TranslationKey) => string;
+
+function meta(labelKey: TranslationKey, tone: StatusTone): StatusMeta {
+  return { labelKey, tone };
 }
 
 const STATUS_MAP: Readonly<Record<string, StatusMeta>> = {
   // Run lifecycle
-  accepted: { label: "已受理", tone: "info" },
-  queued: { label: "排队中", tone: "warning" },
-  running: { label: "运行中", tone: "info" },
-  succeeded: { label: "成功", tone: "success" },
-  success: { label: "成功", tone: "success" },
-  completed: { label: "完成", tone: "success" },
-  ok: { label: "成功", tone: "success" },
-  failed: { label: "失败", tone: "danger" },
-  failure: { label: "失败", tone: "danger" },
-  error: { label: "错误", tone: "danger" },
-  timed_out: { label: "已超时", tone: "danger" },
-  timeout: { label: "已超时", tone: "danger" },
-  rejected: { label: "已拒绝", tone: "danger" },
-  cancelled: { label: "已取消", tone: "neutral" },
-  canceled: { label: "已取消", tone: "neutral" },
-  pending: { label: "等待中", tone: "warning" },
-  dispatched: { label: "已派发", tone: "info" },
-  routed: { label: "已路由", tone: "info" },
+  accepted: meta("status.accepted", "info"),
+  queued: meta("status.queued", "warning"),
+  running: meta("status.running", "info"),
+  succeeded: meta("status.succeeded", "success"),
+  success: meta("status.success", "success"),
+  completed: meta("status.completed", "success"),
+  ok: meta("status.ok", "success"),
+  failed: meta("status.failed", "danger"),
+  failure: meta("status.failure", "danger"),
+  error: meta("status.error", "danger"),
+  timed_out: meta("status.timed_out", "danger"),
+  timeout: meta("status.timeout", "danger"),
+  rejected: meta("status.rejected", "danger"),
+  cancelled: meta("status.cancelled", "neutral"),
+  canceled: meta("status.canceled", "neutral"),
+  pending: meta("status.pending", "warning"),
+  dispatched: meta("status.dispatched", "info"),
+  routed: meta("status.routed", "info"),
   // Receipts / matching
-  dropped: { label: "已丢弃", tone: "warning" },
-  unmatched: { label: "未匹配", tone: "warning" },
-  matched: { label: "已匹配", tone: "success" },
-  not_matched: { label: "未匹配", tone: "warning" },
+  dropped: meta("status.dropped", "warning"),
+  unmatched: meta("status.unmatched", "warning"),
+  matched: meta("status.matched", "success"),
+  not_matched: meta("status.not_matched", "warning"),
   // Receipt statuses share the run-status colors: received ≈ accepted
   // (info), processed ≈ succeeded (success), dropped ≈ queued-ish
   // attention state (warning).
-  processed: { label: "已处理", tone: "success" },
-  received: { label: "已接收", tone: "info" },
-  skipped: { label: "已跳过", tone: "neutral" },
-  draft: { label: "草稿", tone: "neutral" },
+  processed: meta("status.processed", "success"),
+  received: meta("status.received", "info"),
+  skipped: meta("status.skipped", "neutral"),
+  draft: meta("status.draft", "neutral"),
   // Devices / enablement
-  active: { label: "生效中", tone: "success" },
-  enabled: { label: "已启用", tone: "success" },
-  configured: { label: "已设置", tone: "success" },
-  disabled: { label: "已禁用", tone: "neutral" },
-  unconfigured: { label: "未设置", tone: "neutral" },
-  connected: { label: "已连接", tone: "success" },
-  online: { label: "在线", tone: "success" },
-  offline: { label: "离线", tone: "neutral" },
-  disconnected: { label: "未连接", tone: "neutral" },
-  suspended: { label: "已挂起", tone: "warning" },
-  revoked: { label: "已吊销", tone: "danger" },
+  active: meta("status.active", "success"),
+  enabled: meta("status.enabled", "success"),
+  configured: meta("status.configured", "success"),
+  disabled: meta("status.disabled", "neutral"),
+  unconfigured: meta("status.unconfigured", "neutral"),
+  connected: meta("status.connected", "success"),
+  online: meta("status.online", "success"),
+  offline: meta("status.offline", "neutral"),
+  disconnected: meta("status.disconnected", "neutral"),
+  suspended: meta("status.suspended", "warning"),
+  revoked: meta("status.revoked", "danger"),
   // Health
-  healthy: { label: "健康", tone: "success" },
-  degraded: { label: "降级", tone: "warning" },
-  unhealthy: { label: "不健康", tone: "danger" },
+  healthy: meta("status.healthy", "success"),
+  degraded: meta("status.degraded", "warning"),
+  unhealthy: meta("status.unhealthy", "danger"),
 };
 
 export function statusMeta(raw: string): StatusMeta {
   const key = raw.trim().toLowerCase();
-  const hit = STATUS_MAP[key];
-  if (hit !== undefined) return hit;
-  return { label: raw, tone: "neutral" };
+  return STATUS_MAP[key] ?? { labelKey: null, tone: "neutral" };
 }
 
-export function statusLabelFor(raw: string): string {
-  return statusMeta(raw).label;
+export function localizedStatusLabel(
+  metaValue: StatusMeta,
+  raw: string,
+  t: TranslateStatus,
+): string {
+  return metaValue.labelKey === null ? raw : t(metaValue.labelKey);
+}
+
+export function statusLabelFor(raw: string, t: TranslateStatus): string {
+  return localizedStatusLabel(statusMeta(raw), raw, t);
 }
 
 export function statusToneFor(raw: string): StatusTone {
@@ -75,82 +89,79 @@ export function statusToneFor(raw: string): StatusTone {
 }
 
 // --- Routing sources (routing_decisions.source) --------------------------------
-// Human labels for the enum; the raw value rides in the pill's title.
-// Unknown sources fall back to the raw text with a neutral tone.
 
 const ROUTING_SOURCE_MAP: Readonly<Record<string, StatusMeta>> = {
-  explicit: { label: "显式指定", tone: "info" },
-  label: { label: "标签", tone: "info" },
-  single: { label: "唯一候选", tone: "success" },
-  ai: { label: "AI 判断", tone: "info" },
-  default: { label: "默认设备", tone: "neutral" },
+  explicit: meta("routingSource.explicit", "info"),
+  label: meta("routingSource.label", "info"),
+  single: meta("routingSource.single", "success"),
+  ai: meta("routingSource.ai", "info"),
+  default: meta("routingSource.default", "neutral"),
 };
 
 export function routingSourceMeta(raw: string): StatusMeta {
-  const hit = ROUTING_SOURCE_MAP[raw.trim().toLowerCase()];
-  return hit !== undefined ? hit : { label: raw, tone: "neutral" };
+  return ROUTING_SOURCE_MAP[raw.trim().toLowerCase()] ?? { labelKey: null, tone: "neutral" };
 }
 
-export function routingSourceLabelFor(raw: string): string {
-  return routingSourceMeta(raw).label;
+export function routingSourceLabelFor(raw: string, t: TranslateStatus): string {
+  return localizedStatusLabel(routingSourceMeta(raw), raw, t);
 }
 
 // --- Run/execution error codes ---------------------------------------------------
 // Human labels for stored error codes; unknown codes render raw.
 
-const ERROR_CODE_MAP: Readonly<Record<string, string>> = {
-  stopped_by_user: "已被手动停止",
-  superseded_by_newer_message: "已被新消息取代",
-  superseded_by_newer_push: "已被更新的推送取代",
-  cancelled_by_panel: "已取消排队",
-  run_timeout: "运行超时",
-  startup_timeout: "启动超时",
-  step_hard_timeout: "步骤执行超时",
-  step_idle_timeout: "步骤空闲超时",
-  agent_interrupted: "Agent 被中断",
-  agent_create_failed: "Agent 创建失败",
-  agent_message_failed: "提示词发送失败",
-  workspace_restore_failed: "工作区恢复失败",
-  workspace_recovery_failed: "工作区恢复失败",
-  github_token_mint_failed: "GitHub 令牌签发失败",
-  github_token_lease_failed: "GitHub 令牌租约失败",
+const ERROR_CODE_KEYS: Readonly<Record<string, TranslationKey>> = {
+  stopped_by_user: "errorCode.stopped_by_user",
+  superseded_by_newer_message: "errorCode.superseded_by_newer_message",
+  superseded_by_newer_push: "errorCode.superseded_by_newer_push",
+  cancelled_by_panel: "errorCode.cancelled_by_panel",
+  run_timeout: "errorCode.run_timeout",
+  startup_timeout: "errorCode.startup_timeout",
+  step_hard_timeout: "errorCode.step_hard_timeout",
+  step_idle_timeout: "errorCode.step_idle_timeout",
+  agent_interrupted: "errorCode.agent_interrupted",
+  agent_create_failed: "errorCode.agent_create_failed",
+  agent_message_failed: "errorCode.agent_message_failed",
+  workspace_restore_failed: "errorCode.workspace_restore_failed",
+  workspace_recovery_failed: "errorCode.workspace_recovery_failed",
+  github_token_mint_failed: "errorCode.github_token_mint_failed",
+  github_token_lease_failed: "errorCode.github_token_lease_failed",
 };
 
-export function errorCodeLabelFor(raw: string): string {
-  const hit = ERROR_CODE_MAP[raw.trim().toLowerCase()];
-  return hit ?? raw;
+export function errorCodeLabelFor(
+  raw: string,
+  t: TranslateStatus = (key) => translateForLocale("zh-CN", key),
+): string {
+  const key = ERROR_CODE_KEYS[raw.trim().toLowerCase()];
+  return key === undefined ? raw : t(key);
 }
 
 // --- Receipt drop reasons (receipts.drop_reason) ---------------------------------
-// One mapping, reused by GitHub receipts and the inbox. Unknown reasons
-// ("others") render as the raw value.
 
 const DROP_REASON_MAP: Readonly<Record<string, StatusMeta>> = {
-  no_match: { label: "未匹配触发器", tone: "warning" },
-  no_project: { label: "无对应配置", tone: "warning" },
-  hub_reply: { label: "Hub 自身回帖", tone: "neutral" },
-  repo_disabled: { label: "仓库已禁用", tone: "warning" },
-  installation_event: { label: "安装事件", tone: "neutral" },
-  invocation_rejected: { label: "参数被拒", tone: "danger" },
-  invalid_event: { label: "无法解析", tone: "danger" },
-  ci_action_ignored: { label: "CI 未完成", tone: "neutral" },
-  ci_not_pull_request: { label: "非 PR 触发 CI", tone: "neutral" },
-  ci_conclusion_ignored: { label: "CI 结果无需处理", tone: "neutral" },
-  ci_payload_incomplete: { label: "CI 数据不完整", tone: "danger" },
-  ci_pr_not_found: { label: "未找到对应 PR", tone: "warning" },
-  ci_pr_ambiguous: { label: "对应 PR 不唯一", tone: "warning" },
-  ci_pr_head_moved: { label: "PR 已有新提交", tone: "warning" },
-  stale_push: { label: "过期推送", tone: "neutral" },
-  error: { label: "处理出错", tone: "danger" },
+  no_match: meta("dropReason.no_match", "warning"),
+  no_project: meta("dropReason.no_project", "warning"),
+  hub_reply: meta("dropReason.hub_reply", "neutral"),
+  repo_disabled: meta("dropReason.repo_disabled", "warning"),
+  installation_event: meta("dropReason.installation_event", "neutral"),
+  invocation_rejected: meta("dropReason.invocation_rejected", "danger"),
+  invalid_event: meta("dropReason.invalid_event", "danger"),
+  ci_action_ignored: meta("dropReason.ci_action_ignored", "neutral"),
+  ci_not_pull_request: meta("dropReason.ci_not_pull_request", "neutral"),
+  ci_conclusion_ignored: meta("dropReason.ci_conclusion_ignored", "neutral"),
+  ci_payload_incomplete: meta("dropReason.ci_payload_incomplete", "danger"),
+  ci_pr_not_found: meta("dropReason.ci_pr_not_found", "warning"),
+  ci_pr_ambiguous: meta("dropReason.ci_pr_ambiguous", "warning"),
+  ci_pr_head_moved: meta("dropReason.ci_pr_head_moved", "warning"),
+  stale_push: meta("dropReason.stale_push", "neutral"),
+  error: meta("dropReason.error", "danger"),
 };
 
 export function dropReasonMeta(raw: string): StatusMeta {
-  const hit = DROP_REASON_MAP[raw.trim().toLowerCase()];
-  return hit !== undefined ? hit : { label: raw, tone: "neutral" };
+  return DROP_REASON_MAP[raw.trim().toLowerCase()] ?? { labelKey: null, tone: "neutral" };
 }
 
-export function dropReasonLabelFor(raw: string): string {
-  return dropReasonMeta(raw).label;
+export function dropReasonLabelFor(raw: string, t: TranslateStatus): string {
+  return localizedStatusLabel(dropReasonMeta(raw), raw, t);
 }
 
 /** Known run statuses accepted by GET /panel/api/runs?status=. */

@@ -77,6 +77,8 @@ import type {
   TotpResetConfirmResponse,
   TotpResetStartRequest,
   TotpResetStartResponse,
+  UpdateLocaleRequest,
+  UpdateLocaleResponse,
   WebhookSecretResponse,
   WebhooksResponse,
 } from "../../../src/panel/api/types";
@@ -172,6 +174,18 @@ let registeredUnauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   registeredUnauthorizedHandler = handler;
+}
+
+/** Registered by I18nProvider so server-generated human content can resolve the current locale. */
+let registeredLocaleProvider: (() => string) | null = null;
+
+export function setLocaleHeaderProvider(provider: (() => string) | null): void {
+  registeredLocaleProvider = provider;
+}
+
+function localeHeaderValue(): string | null {
+  const value = registeredLocaleProvider?.();
+  return typeof value === "string" && /^[A-Za-z0-9-]{1,32}$/u.test(value) ? value : null;
 }
 
 function defaultOnUnauthorized(): void {
@@ -282,6 +296,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
   ): Promise<T> {
     const mutating = method !== "GET" && method !== "HEAD";
     const headers: Record<string, string> = { accept: "application/json" };
+    const locale = localeHeaderValue();
+    if (locale !== null) headers["x-forge-locale"] = locale;
     const init: RequestInit = {
       method,
       credentials: "same-origin",
@@ -344,11 +360,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
    */
   async function authMe(): Promise<{ status: number; body: MeResponse }> {
     let response: Response;
+    const headers: Record<string, string> = { accept: "application/json" };
+    const locale = localeHeaderValue();
+    if (locale !== null) headers["x-forge-locale"] = locale;
     try {
       response = await doFetch(`${baseUrl}/auth/me`, {
         method: "GET",
         credentials: "same-origin",
-        headers: { accept: "application/json" },
+        headers,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "network error";
@@ -358,10 +377,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
     if (response.status !== 401 && !response.ok) {
       throw parseErrorEnvelope(response.status, data, retryAfterSecondsOf(response));
     }
+    const fallbackI18n: MeResponse["i18n"] = {
+      panelPreference: "system",
+      resolvedPanelLocale: "en",
+      githubLocale: "en",
+      availableLocales: ["en", "zh-CN"],
+    };
     const body =
       data !== null && typeof data === "object"
         ? (data as MeResponse)
-        : { username: null, setupRequired: false };
+        : { username: null, setupRequired: false, i18n: fallbackI18n };
     return { status: response.status, body };
   }
 
@@ -381,6 +406,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post(`/account/sessions/${seg(sessionId)}/revoke`, {}),
     revokeOtherSessions: (): Promise<RevokeOtherSessionsResponse> =>
       post("/account/sessions/revoke-others", {}),
+    updateLocale: (body: UpdateLocaleRequest): Promise<UpdateLocaleResponse> =>
+      post("/account/locale", body),
     changePassword: (body: ChangePasswordRequest): Promise<ChangePasswordResponse> =>
       post("/account/password", body),
     regenerateRecoveryCodes: (

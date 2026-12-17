@@ -687,6 +687,6 @@ describe("durable terminal notifications", () => {
     await advanceToNextAttempt(ctx, notification(ctx, runId, "final_comment"));
     expect(notification(ctx, runId, "final_comment").status).toBe("delivered");
     expect(ctx.fakes.github.results.issueComments).toHaveLength(1);
-    expect(ctx.fakes.github.results.issueComments[0]!.body).toContain("run_timeout");
+    expect(ctx.fakes.github.results.issueComments[0]!.body).toContain("run timed out");
   });
 });

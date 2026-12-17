@@ -602,7 +602,7 @@ describe("panel API: authentication & routing", () => {
     authed.headers.set("cookie", await ensureAuth(ctx, makeDeps(ctx, services)));
     const ok = await handlePanelApi(authed, { ...makeDeps(ctx, services) });
     expect(ok.status).toBe(200);
-    expect(await jsonBody(ok)).toEqual({ username: USERNAME, setupRequired: false });
+    expect(await jsonBody(ok)).toMatchObject({ username: USERNAME, setupRequired: false });
   });
 
   it("unknown API routes are 404 JSON and wrong methods are 405 JSON", async () => {
@@ -631,7 +631,7 @@ describe("panel API: authentication & routing", () => {
 
     const meRes = await api(get("/panel/api/me"), deps);
     expect(meRes.status).toBe(200);
-    expect(await jsonBody(meRes)).toEqual({ username: USERNAME, setupRequired: false });
+    expect(await jsonBody(meRes)).toMatchObject({ username: USERNAME, setupRequired: false });
     expectSecurityHeaders(meRes);
 
     const overviewRes = await api(get("/panel/api/overview"), deps);
@@ -727,7 +727,7 @@ describe("panel API: no principal injection backdoor", () => {
     authed.headers.set("cookie", cookie);
     const ok = await handlePanelApi(authed, craftedSession);
     expect(ok.status).toBe(200);
-    expect(await jsonBody(ok)).toEqual({ username: USERNAME, setupRequired: false });
+    expect(await jsonBody(ok)).toMatchObject({ username: USERNAME, setupRequired: false });
   });
 });
 
@@ -1162,6 +1162,15 @@ describe("panel API: configs", () => {
     expect(starterBody.yaml).toContain("mode: bypassPermissions");
     expect(starterBody.yaml).toContain("${{ paseo.prompt }}");
     expect(starterBody.yaml).toContain("contents: write");
+    expect(starterBody.yaml).toContain("Device slug copied from the Devices page");
+
+    const zhStarterRequest = get("/panel/api/configs/starter");
+    zhStarterRequest.headers.set("x-forge-locale", "zh-CN");
+    const zhStarter = await api(zhStarterRequest, deps);
+    expect(zhStarter.status).toBe(200);
+    const zhStarterBody = await jsonBody(zhStarter);
+    expect(zhStarterBody.yaml).toContain("配对后从「设备」页复制的设备 slug");
+    expect(zhStarterBody.yaml).toContain("${{ paseo.prompt }}");
 
     const { projectId } = seedProject(ctx, "version one prompt");
     const second = saveConfig(ctx, {
@@ -2370,19 +2379,19 @@ describe("panel API: identity + system checklist (auth-plan §4/§5)", () => {
     const legacy = await api(get("/panel/api/me"), deps);
     expect(legacy.status).toBe(200);
     const legacyBody = await jsonBody(legacy);
-    expect(legacyBody).toEqual({ username: USERNAME, setupRequired: false });
+    expect(legacyBody).toMatchObject({ username: USERNAME, setupRequired: false });
     expect("email" in legacyBody).toBe(false);
     expect("devBypass" in legacyBody).toBe(false);
     expect("publicUrl" in legacyBody).toBe(false);
 
     const authMe = await api(get("/panel/api/auth/me"), deps);
     expect(authMe.status).toBe(200);
-    expect(await jsonBody(authMe)).toEqual({ username: USERNAME, setupRequired: false });
+    expect(await jsonBody(authMe)).toMatchObject({ username: USERNAME, setupRequired: false });
 
     // Unauthenticated auth/me is 401 but still reports setupRequired.
     const anon = await api(noAuth(get("/panel/api/auth/me")), deps);
     expect(anon.status).toBe(401);
-    expect(await jsonBody(anon)).toEqual({ username: null, setupRequired: false });
+    expect(await jsonBody(anon)).toMatchObject({ username: null, setupRequired: false });
   });
 
   it("system checklist has no Access item; account item passes once the account exists", async () => {
@@ -2393,17 +2402,19 @@ describe("panel API: identity + system checklist (auth-plan §4/§5)", () => {
     const body = await jsonBody(res);
     expect(body.checklist.some((entry: any) => entry.label.includes("Access"))).toBe(false);
     const accountItem = body.checklist.find((entry: any) =>
-      entry.label.includes("账户已设置并启用 TOTP"),
+      entry.label.includes("Account is configured and TOTP is enabled"),
     );
-    expect(accountItem).toMatchObject({ ok: true, detail: "已设置" });
+    expect(accountItem).toMatchObject({ ok: true, detail: "Set" });
   });
 
   it("system checklist warns while SETUP_TOKEN is still set after setup, passes once deleted", async () => {
     const ctx = makeTestContext();
     const services = makeFakeServices(ctx);
 
+    const zhSystem = get("/panel/api/system");
+    zhSystem.headers.set("x-forge-locale", "zh-CN");
     const stillSet = await api(
-      get("/panel/api/system"),
+      zhSystem,
       makeDeps(ctx, services, { setupToken: "test-setup-token-value" }),
     );
     const stillBody = await jsonBody(stillSet);
@@ -2414,10 +2425,9 @@ describe("panel API: identity + system checklist (auth-plan §4/§5)", () => {
 
     // Session is already cached by ensureAuth, so an empty setupToken
     // here only flips the checklist's SETUP_TOKEN presence flag.
-    const deleted = await api(
-      get("/panel/api/system"),
-      makeDeps(ctx, services, { setupToken: "" }),
-    );
+    const zhDeleted = get("/panel/api/system");
+    zhDeleted.headers.set("x-forge-locale", "zh-CN");
+    const deleted = await api(zhDeleted, makeDeps(ctx, services, { setupToken: "" }));
     const deletedBody = await jsonBody(deleted);
     const passItem = deletedBody.checklist.find((entry: any) =>
       entry.label.includes("SETUP_TOKEN 已在设置完成后删除"),

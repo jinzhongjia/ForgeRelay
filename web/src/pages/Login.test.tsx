@@ -3,6 +3,7 @@ import { MemoryRouter, Route } from "@solidjs/router";
 import type { MemoryHistory } from "@solidjs/router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoginPage } from "./Login";
+import { I18nProvider } from "../i18n";
 
 /** Memory history starting at a given entry (createMemoryHistory always starts at "/"). */
 function makeHistory(initial: string): MemoryHistory {
@@ -90,6 +91,24 @@ afterEach(() => {
 });
 
 describe("LoginPage two-step flow", () => {
+  it("switches the pre-login panel language in memory without a reload", () => {
+    render(() => (
+      <I18nProvider>
+        <MemoryRouter history={makeHistory("/login")}>
+          <Route path="/login" component={LoginPage} />
+        </MemoryRouter>
+      </I18nProvider>
+    ));
+
+    expect(screen.getByRole("heading", { name: /Sign in/ })).not.toBeNull();
+    const select = document.getElementById("login-locale") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "zh-CN" } });
+
+    expect(screen.getByRole("heading", { name: /登录/ })).not.toBeNull();
+    expect(document.documentElement.lang).toBe("zh-CN");
+    expect(screen.getByRole("button", { name: "继续" })).not.toBeNull();
+  });
+
   it("password then TOTP (auto-submit at 6 digits) lands on the validated next path", async () => {
     const { calls } = standardFetch();
     renderLogin("/login?next=%2Fpanel%2Fdevices");
@@ -152,7 +171,7 @@ describe("LoginPage two-step flow", () => {
     await waitFor(() => {
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain("请求过于频繁");
-      expect(alert.textContent).toContain("约 2 分钟");
+      expect(alert.textContent).toContain("2分钟");
     });
   });
 });

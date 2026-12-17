@@ -1,5 +1,6 @@
+import { useI18n } from "../i18n";
 import type { StatusMeta } from "./status";
-import { dropReasonMeta, routingSourceMeta, statusMeta } from "./status";
+import { dropReasonMeta, localizedStatusLabel, routingSourceMeta, statusMeta } from "./status";
 
 export interface StatusPillProps {
   value: string;
@@ -7,14 +8,15 @@ export interface StatusPillProps {
 }
 
 function LabelPill(props: { value: string; meta: StatusMeta; class?: string }) {
+  const { t } = useI18n();
   return (
     <span class={`pill pill-${props.meta.tone} ${props.class ?? ""}`} title={props.value}>
-      {props.meta.label}
+      {localizedStatusLabel(props.meta, props.value, t)}
     </span>
   );
 }
 
-/** Chinese status label with the raw value on hover (single shared mapping). */
+/** Localized status label with the raw value on hover (single shared mapping). */
 export function StatusPill(props: StatusPillProps) {
   return <LabelPill value={props.value} meta={statusMeta(props.value)} class={props.class} />;
 }

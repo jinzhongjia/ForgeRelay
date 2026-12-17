@@ -893,7 +893,7 @@ describe("dispatcher", () => {
     expect(exec.status).toBe("failed");
     expect(exec.error).toBe("step_hard_timeout");
     expect(runStatus(ctx, "run-1")).toBe("failed");
-    expect(githubComments(ctx)[0]).toContain("step_hard_timeout");
+    expect(githubComments(ctx)[0]).toContain("step timed out");
     // The terminal execution released its lease and the same runTimers
     // pass revoked it.
     expect(
@@ -1234,9 +1234,9 @@ describe("dispatcher", () => {
     expect(exec.error).toBe("step_idle_timeout");
     expect(runStatus(ctx, "run-1")).toBe("failed");
     const failure = githubComments(ctx)[0] ?? "";
-    expect(failure).toContain("step_idle_timeout");
-    expect(failure).toContain("❌ 执行失败");
-    expect(failure).toContain("[运行 run-1](https://hub.test/panel/activity/run-1)");
+    expect(failure).toContain("step idle timeout");
+    expect(failure).toContain("❌ Failed");
+    expect(failure).toContain("[run run-1](https://hub.test/panel/activity/run-1)");
     expect(failure.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
   });
 
@@ -1332,10 +1332,10 @@ describe("dispatcher", () => {
     );
     expect(run).toEqual({ status: "timed_out", error: "run_timeout" });
     expect(ctx.sql.one("SELECT run_id FROM wakeups WHERE run_id = 'run-1'")).toBeUndefined();
-    const timeoutComments = () => githubComments(ctx).filter((b) => b.includes("run_timeout"));
+    const timeoutComments = () => githubComments(ctx).filter((b) => b.includes("run timed out"));
     expect(timeoutComments()).toHaveLength(1);
-    expect(timeoutComments()[0]).toContain("❌ 执行失败");
-    expect(timeoutComments()[0]).toContain("[运行 run-1](https://hub.test/panel/activity/run-1)");
+    expect(timeoutComments()[0]).toContain("❌ Failed");
+    expect(timeoutComments()[0]).toContain("[run run-1](https://hub.test/panel/activity/run-1)");
     expect(timeoutComments()[0]?.trimEnd().endsWith("<!-- forge:reply -->")).toBe(true);
 
     await dispatcher.runTimers(ctx);
@@ -1380,7 +1380,7 @@ describe("dispatcher", () => {
       ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = 'exec-1'"),
     ).toBeUndefined();
     // Exactly one failure comment (the sweep's), not one per failure path.
-    expect(githubComments(ctx).filter((b) => b.includes("run_timeout"))).toHaveLength(1);
+    expect(githubComments(ctx).filter((b) => b.includes("run timed out"))).toHaveLength(1);
   });
 
   it("F7: concurrent dispatches for max_concurrent=1 produce exactly one dispatched and one queued", async () => {

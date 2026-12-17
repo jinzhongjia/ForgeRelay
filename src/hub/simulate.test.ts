@@ -132,6 +132,8 @@ describe("simulate", () => {
     expect(fix?.routing).toMatchObject({ source: "default", environment: "linux" });
     const review = result.perTrigger.find((entry) => entry.name === "review");
     expect(review?.matched).toBe(false);
+    expect(review?.reasonCode).toBe("event_type_mismatch");
+    expect(review?.reasonParams).toEqual({ triggerOn: "github.pull_request_created" });
     expect(review?.routing).toBeNull();
 
     expect(snapshot(ctx)).toEqual(before);
@@ -224,6 +226,7 @@ describe("simulate", () => {
     const fix = result.perTrigger.find((entry) => entry.name === "fix");
     expect(fix?.matched).toBe(true);
     expect(fix?.invocation?.status).toBe("rejected");
+    expect(fix?.reasonCode).toBe("invocation_rejected");
     expect(fix?.routing).toBeNull();
     expect(ctx.fakes.classifier.inputs).toHaveLength(0);
   });

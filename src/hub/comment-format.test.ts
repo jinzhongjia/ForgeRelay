@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HUB_REPLY_MARKER, formatHubComment, hubNotificationMarker } from "./comment-format";
 
 describe("formatHubComment", () => {
-  it("adds the completed footer, run link and hidden marker", () => {
+  it("adds the completed footer, run link and hidden marker in English by default", () => {
     expect(
       formatHubComment("Fixed the bug.", {
         kind: "completed",
@@ -12,7 +12,7 @@ describe("formatHubComment", () => {
       }),
     ).toBe(
       "Fixed the bug.\n\n---\n\n" +
-        "🤖 ForgeRelay · ✅ 已完成 · [运行 12345678](https://hub.example.com/panel/activity/12345678-1234-4000-8000-000000000000)\n\n" +
+        "🤖 ForgeRelay · ✅ Completed · [run 12345678](https://hub.example.com/panel/activity/12345678-1234-4000-8000-000000000000)\n\n" +
         HUB_REPLY_MARKER,
     );
   });
@@ -23,13 +23,13 @@ describe("formatHubComment", () => {
       publicUrl: "https://hub.test",
     };
     expect(formatHubComment("working", { kind: "in_progress", ...pin })).toContain(
-      "🤖 ForgeRelay · 💬 进行中 · [运行 run-1](https://hub.test/panel/activity/run-1)",
+      "🤖 ForgeRelay · 💬 In progress · [run run-1](https://hub.test/panel/activity/run-1)",
     );
     expect(formatHubComment("Execution failed: boom", { kind: "failed", ...pin })).toContain(
-      "🤖 ForgeRelay · ❌ 执行失败 · [运行 run-1](https://hub.test/panel/activity/run-1)",
+      "🤖 ForgeRelay · ❌ Failed · [run run-1](https://hub.test/panel/activity/run-1)",
     );
     expect(formatHubComment("queued", { kind: "notice" })).toBe(
-      `queued\n\n---\n\n🤖 ForgeRelay · ⚙️ 系统通知\n\n${HUB_REPLY_MARKER}`,
+      `queued\n\n---\n\n🤖 ForgeRelay · ⚙️ System notice\n\n${HUB_REPLY_MARKER}`,
     );
   });
 
@@ -44,10 +44,29 @@ describe("formatHubComment", () => {
     expect(formatted).toContain(HUB_REPLY_MARKER);
   });
 
+  it("can render the complete footer in Simplified Chinese", () => {
+    expect(
+      formatHubComment(
+        "done",
+        {
+          kind: "completed",
+          runId: "abcdef12-0000-4000-8000-000000000000",
+          publicUrl: "not-a-url",
+        },
+        "zh-CN",
+      ),
+    ).toContain("🤖 ForgeRelay · ✅ 已完成 · 运行 abcdef12");
+    expect(formatHubComment("queued", { kind: "notice" }, "zh-CN")).toBe(
+      `queued\n\n---\n\n🤖 ForgeRelay · ⚙️ 系统通知\n\n${HUB_REPLY_MARKER}`,
+    );
+  });
+
   it("removes a trailing marker before appending the canonical footer once", () => {
     const body = `old text\n\n${HUB_REPLY_MARKER}`;
     const formatted = formatHubComment(body, { kind: "notice" });
-    expect(formatted).toBe(`old text\n\n---\n\n🤖 ForgeRelay · ⚙️ 系统通知\n\n${HUB_REPLY_MARKER}`);
+    expect(formatted).toBe(
+      `old text\n\n---\n\n🤖 ForgeRelay · ⚙️ System notice\n\n${HUB_REPLY_MARKER}`,
+    );
     expect(formatted.split(HUB_REPLY_MARKER)).toHaveLength(2);
   });
 
@@ -58,7 +77,7 @@ describe("formatHubComment", () => {
         runId: "abcdef12-0000-4000-8000-000000000000",
         publicUrl: "not-a-url",
       }),
-    ).toContain("🤖 ForgeRelay · ✅ 已完成 · 运行 abcdef12");
+    ).toContain("🤖 ForgeRelay · ✅ Completed · run abcdef12");
     expect(
       formatHubComment("done", {
         kind: "completed",
@@ -73,7 +92,7 @@ describe("formatHubComment", () => {
         kind: "failed",
         executionId: "exec-12345678",
       }),
-    ).toBe(`🤖 ForgeRelay · ❌ 执行失败 · 执行 exec-123\n\n${HUB_REPLY_MARKER}`);
+    ).toBe(`🤖 ForgeRelay · ❌ Failed · execution exec-123\n\n${HUB_REPLY_MARKER}`);
   });
 
   it("never puts an @mention in the footer", () => {

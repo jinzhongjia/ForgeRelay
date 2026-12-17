@@ -1,5 +1,6 @@
 import type { HubContext } from "../hub/context";
 import { formatHubComment } from "../hub/comment-format";
+import { githubLocaleOf } from "../i18n/preferences";
 import {
   failureReference,
   reportFailure,
@@ -600,12 +601,16 @@ async function callTool(
         run.installation_id,
         run.repo_full_name,
         run.item_number,
-        formatHubComment(replyBody, {
-          kind: "in_progress",
-          runId: run.id,
-          executionId,
-          publicUrl: ctx.publicUrl,
-        }),
+        formatHubComment(
+          replyBody,
+          {
+            kind: "in_progress",
+            runId: run.id,
+            executionId,
+            publicUrl: ctx.publicUrl,
+          },
+          githubLocaleOf(ctx.sql),
+        ),
       );
     } catch (error) {
       const reference = failureReference(ctx.randomBytes);

@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 import { createEffect, on, onCleanup, Show } from "solid-js";
 import { X } from "lucide-solid";
+import { useI18n } from "../i18n";
 import { Button } from "./Button";
 
 export interface DialogProps {
@@ -22,6 +23,7 @@ const FOCUSABLE =
  * text/element nodes only.
  */
 export function Dialog(props: DialogProps) {
+  const { t } = useI18n();
   let panelRef: HTMLDivElement | undefined;
   let restoreTo: Element | null = null;
 
@@ -97,7 +99,7 @@ export function Dialog(props: DialogProps) {
             <Button
               variant="ghost"
               size="sm"
-              ariaLabel="关闭对话框"
+              ariaLabel={t("common.closeDialog")}
               class="dialog-close"
               onClick={() => props.onClose()}
             >

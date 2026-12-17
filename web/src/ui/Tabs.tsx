@@ -1,4 +1,5 @@
 import { For } from "solid-js";
+import { useI18n } from "../i18n";
 
 export interface TabItem {
   id: string;
@@ -12,8 +13,9 @@ export interface TabsProps {
 }
 
 export function Tabs(props: TabsProps) {
+  const { t } = useI18n();
   return (
-    <div class="tabs" role="tablist" aria-label="分页签">
+    <div class="tabs" role="tablist" aria-label={t("common.tabsLabel")}>
       <For each={props.tabs}>
         {(tab) => (
           <button

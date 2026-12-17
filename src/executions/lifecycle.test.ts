@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
 import { reactToRunOutcome } from "../hub/replies";
+import { writeI18nPreferences } from "../i18n/preferences";
 import {
   ACTIVITY_WINDOW_MS,
   DEADLINE_EXTENSION_MS,
@@ -174,6 +175,36 @@ describe("reaction lifecycle on run terminal states", () => {
     ]);
     expect(commentBodies(ctx)).toHaveLength(1);
     expect(commentBodies(ctx)[0]).toContain("Execution failed");
+  });
+
+  it("localizes Hub-authored terminal wrappers while preserving agent-authored summaries", async () => {
+    const ctx = makeTestContext();
+    writeI18nPreferences(ctx.sql, { panelPreference: "system", githubLocale: "zh-CN" });
+    const runId = seedRun(ctx);
+    const executionId = seedExecution(ctx, runId);
+
+    await failExecution(ctx, executionId, "boom", "无法复现");
+
+    const body = commentBodies(ctx)[0] ?? "";
+    expect(body).toContain("执行失败：无法复现");
+    expect(body).toContain("🤖 ForgeRelay · ❌ 执行失败");
+  });
+
+  it("localizes fallback completion text and machine timeout reasons", async () => {
+    const ctx = makeTestContext();
+    writeI18nPreferences(ctx.sql, { panelPreference: "system", githubLocale: "zh-CN" });
+    const successRun = seedRun(ctx, { runId: "run-success" });
+    const successExecution = seedExecution(ctx, successRun, {
+      executionId: "exec-success",
+      stepId: "step-success",
+    });
+    await succeedExecution(ctx, successExecution, null);
+    expect(commentBodies(ctx)[0]?.startsWith("已完成。")).toBe(true);
+
+    seedRun(ctx, { runId: "run-timeout", deadlineAt: ctx.now() - 1 });
+    await expireRunDeadlines(ctx);
+    const timeoutBody = commentBodies(ctx).at(-1) ?? "";
+    expect(timeoutBody).toContain("执行失败：运行超时");
   });
 
   it("is idempotent when terminal handling repeats", async () => {

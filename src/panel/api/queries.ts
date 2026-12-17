@@ -19,7 +19,9 @@ import {
 import { getLastGitHubSync } from "../../hub/github-sync";
 import { parseSentPrompt } from "../../executions/prompt";
 import { agentDeepLink } from "../../executions/deep-link";
-import { formatInt, formatTime, hasExecutePermission, parsePermissions, setText } from "./shared";
+import { DEFAULT_LOCALE, type SupportedLocale } from "../../i18n/core/locales";
+import { translatePanelMessage } from "../../i18n/panel/format";
+import { formatInt, formatTime, hasExecutePermission, parsePermissions } from "./shared";
 import type { PanelEnv, PanelSecretFlags, PanelServices } from "../services";
 import type {
   AgentSelection,
@@ -767,11 +769,16 @@ export function listDroppedReceipts(
 
 // --- Configs --------------------------------------------------------------------------------
 
-export const STARTER_YAML = `repo: owner/repo
+function starterYamlWithComments(comments: {
+  daemon: string;
+  mode1: string;
+  mode2: string;
+}): string {
+  return `repo: owner/repo
 environments:
   - name: linux
     kind: daemon
-    # 配对后从「设备」页复制的设备 slug;仓库必须已在该设备上克隆到 cwd 的绝对路径
+    # ${comments.daemon}
     daemon: linux-box
     cwd: /src/repo
 triggers:
@@ -784,14 +791,30 @@ triggers:
         environment: linux
         max_runtime: 1h
         idle_timeout: 10m
-        # 无人值守运行需要显式 mode,否则 agent 可能卡在权限确认上;
-        # bypassPermissions 风险较高(工具调用不再逐个确认),仅自用环境使用
+        # ${comments.mode1}
+        # ${comments.mode2}
         agent: { provider: claude, mode: bypassPermissions }
         prompt:
           - text: "\${{ paseo.prompt }}"
           - text: "\${{ paseo.context }}"
         github: { permissions: { contents: write, issues: write, pull_requests: write } }
 `;
+}
+
+/** Machine/API default starter YAML: English is the final fallback. */
+export const STARTER_YAML = starterYamlWithComments({
+  daemon: translatePanelMessage(DEFAULT_LOCALE, "panel.starter.daemonComment"),
+  mode1: translatePanelMessage(DEFAULT_LOCALE, "panel.starter.modeComment1"),
+  mode2: translatePanelMessage(DEFAULT_LOCALE, "panel.starter.modeComment2"),
+});
+
+export function starterYamlForLocale(locale: SupportedLocale): string {
+  return starterYamlWithComments({
+    daemon: translatePanelMessage(locale, "panel.starter.daemonComment"),
+    mode1: translatePanelMessage(locale, "panel.starter.modeComment1"),
+    mode2: translatePanelMessage(locale, "panel.starter.modeComment2"),
+  });
+}
 
 export function getActiveYaml(
   sql: Sql,
@@ -941,24 +964,26 @@ export function normalizePemText(pem: string): string {
 /**
  * Validate the configured GitHub App private key format (Fix 3): WebCrypto
  * imports PKCS#8 only, so a PKCS#1 key ("BEGIN RSA PRIVATE KEY") or a PEM
- * missing its BEGIN/END lines is flagged as 格式无效. Never returns key material.
+ * missing its BEGIN/END lines is flagged as invalid format. Never returns key material.
  */
-export function validatePrivateKeyPem(pemRaw: string): { ok: boolean; detail: string } {
+export function validatePrivateKeyPem(
+  pemRaw: string,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): { ok: boolean; detail: string } {
   const pem = normalizePemText(pemRaw);
   if (pem.includes("BEGIN RSA PRIVATE KEY")) {
     return {
       ok: false,
-      detail:
-        "格式无效：检测到 PKCS#1（BEGIN RSA PRIVATE KEY），请先转换为 PKCS#8（BEGIN PRIVATE KEY）",
+      detail: translatePanelMessage(locale, "panel.check.appPrivateKey.pkcs1"),
     };
   }
   if (!pem.includes("-----BEGIN PRIVATE KEY-----") || !pem.includes("-----END PRIVATE KEY-----")) {
     return {
       ok: false,
-      detail: "格式无效：缺少 BEGIN/END PRIVATE KEY 行，请粘贴 PKCS#8 PEM 全文",
+      detail: translatePanelMessage(locale, "panel.check.appPrivateKey.missingPemLines"),
     };
   }
-  return { ok: true, detail: "已设置（PKCS#8 格式有效）" };
+  return { ok: true, detail: translatePanelMessage(locale, "panel.check.appPrivateKey.valid") };
 }
 
 function triggerHasAllowlist(trigger: CompiledConfig["triggers"][number]): boolean {
@@ -974,7 +999,7 @@ function triggerHasAllowlist(trigger: CompiledConfig["triggers"][number]): boole
 }
 
 /** Same rule as the compiler's bot-loop warning (design §4.3). */
-function botLoopWarningsFor(config: CompiledConfig): string[] {
+function botLoopWarningsFor(config: CompiledConfig, locale: SupportedLocale): string[] {
   const warnings: string[] = [];
   for (const trigger of config.triggers) {
     const fromUsers = (trigger.filters as { from_users?: string[] } | undefined)?.from_users ?? [];
@@ -987,7 +1012,10 @@ function botLoopWarningsFor(config: CompiledConfig): string[] {
     );
     if (writes.size > 0) {
       warnings.push(
-        `触发器 ${trigger.name} 放行 bot 且步骤可写 ${[...writes].join("/")}，可能形成循环`,
+        translatePanelMessage(locale, "panel.check.botLoop.warning", {
+          trigger: trigger.name,
+          permissions: [...writes].join("/"),
+        }),
       );
     }
   }
@@ -1000,46 +1028,58 @@ export interface SystemChecklistInput {
   env: PanelEnv;
   /** Origin of the current panel request (for the PUBLIC_URL match check). */
   requestOrigin: string;
+  /** Locale for these server-generated diagnostics. */
+  locale?: SupportedLocale;
 }
 
 export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem[] {
   const { ctx, secretFlags: flags } = input;
+  const locale = input.locale ?? DEFAULT_LOCALE;
   const items: ChecklistItem[] = [
     {
-      label: "Webhook secret 已设置",
+      label: translatePanelMessage(locale, "panel.check.webhookSecret.label"),
       ok: flags.webhookSecretSet,
-      detail: flags.webhookSecretSet ? "已设置" : "未设置：webhook 将被拒绝",
+      detail: flags.webhookSecretSet
+        ? translatePanelMessage(locale, "panel.common.set")
+        : translatePanelMessage(locale, "panel.check.webhookSecret.missing"),
     },
     {
-      label: "Pepper 已设置",
+      label: translatePanelMessage(locale, "panel.check.pepper.label"),
       ok: flags.pepperSet,
-      detail: flags.pepperSet ? "已设置" : "未设置：设备凭证校验不可用",
+      detail: flags.pepperSet
+        ? translatePanelMessage(locale, "panel.common.set")
+        : translatePanelMessage(locale, "panel.check.pepper.missing"),
     },
     {
-      label: "Completion secret 已设置",
+      label: translatePanelMessage(locale, "panel.check.completion.label"),
       ok: flags.completionSecretSet,
-      detail: flags.completionSecretSet ? "已设置" : "未设置：执行完成回调不可用",
+      detail: flags.completionSecretSet
+        ? translatePanelMessage(locale, "panel.common.set")
+        : translatePanelMessage(locale, "panel.check.completion.missing"),
     },
   ];
 
   if (flags.appIdSet !== undefined) {
     items.push({
-      label: "GitHub App ID 已设置",
+      label: translatePanelMessage(locale, "panel.check.appId.label"),
       ok: flags.appIdSet,
-      detail: setText(flags.appIdSet),
+      detail: translatePanelMessage(
+        locale,
+        flags.appIdSet ? "panel.common.set" : "panel.common.notSet",
+      ),
     });
   }
   if (flags.appPrivateKeySet !== undefined) {
     if (!flags.appPrivateKeySet) {
       items.push({
-        label: "GitHub App 私钥已设置",
+        label: translatePanelMessage(locale, "panel.check.appPrivateKey.label"),
         ok: false,
-        detail: "未设置：请用 stdin 方式写入 PKCS#8 PEM（见 README）",
+        detail: translatePanelMessage(locale, "panel.check.appPrivateKey.missing"),
       });
     } else {
-      const pemCheck = validatePrivateKeyPem(ctx.secrets.appPrivateKeyPem ?? "");
+      const pemCheck = validatePrivateKeyPem(ctx.secrets.appPrivateKeyPem ?? "", locale);
       items.push({
-        label: "GitHub App 私钥已设置",
+        label: translatePanelMessage(locale, "panel.check.appPrivateKey.label"),
         ok: pemCheck.ok,
         detail: pemCheck.detail,
       });
@@ -1059,24 +1099,41 @@ export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem
     originMatches = false;
   }
   items.push({
-    label: "PUBLIC_URL 已绑定真实域名并与当前请求一致",
+    label: translatePanelMessage(locale, "panel.check.publicUrl.label"),
     ok: !isPlaceholder && originMatches,
     detail: isPlaceholder
-      ? "PUBLIC_URL 仍为占位值：请先绑定自定义域名，再把 PUBLIC_URL 改成与该域名完全一致（协议+主机名，无尾斜杠）后重新部署"
+      ? translatePanelMessage(locale, "panel.check.publicUrl.placeholder")
       : originMatches
-        ? "已设置，与当前面板请求来源一致"
-        : `与当前面板请求来源不一致（PUBLIC_URL 来源 ${expectedOrigin}，当前请求 ${input.requestOrigin}）`,
+        ? translatePanelMessage(locale, "panel.check.publicUrl.match")
+        : translatePanelMessage(locale, "panel.check.publicUrl.mismatch", {
+            expectedOrigin,
+            requestOrigin: input.requestOrigin,
+          }),
   });
 
   // Fix 4: last GitHub sync status/time.
   const lastSync = getLastGitHubSync(ctx);
   items.push({
-    label: "GitHub 同步状态",
+    label: translatePanelMessage(locale, "panel.check.githubSync.label"),
     ok: lastSync?.ok ?? false,
     detail:
       lastSync === undefined
-        ? "尚未同步：请在 GitHub 页点击「立即同步」"
-        : `${lastSync.ok ? "成功" : "失败"}（${formatInt(lastSync.installations)} 个安装，${formatInt(lastSync.repositories)} 个仓库），上次同步 ${formatTime(lastSync.at)}${lastSync.error !== undefined ? `，错误：${lastSync.error}` : ""}`,
+        ? translatePanelMessage(locale, "panel.check.githubSync.never")
+        : translatePanelMessage(locale, "panel.check.githubSync.result", {
+            status: translatePanelMessage(
+              locale,
+              lastSync.ok ? "panel.check.githubSync.succeeded" : "panel.check.githubSync.failed",
+            ),
+            installations: formatInt(lastSync.installations),
+            repositories: formatInt(lastSync.repositories),
+            time: formatTime(lastSync.at),
+            errorPart:
+              lastSync.error !== undefined
+                ? translatePanelMessage(locale, "panel.check.githubSync.errorPart", {
+                    message: lastSync.error,
+                  })
+                : "",
+          }),
   });
 
   // Own authentication (docs/auth-plan.md §4/§5) replaces Cloudflare
@@ -1093,21 +1150,23 @@ export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem
   }
   const accountReady = account !== undefined && account.totp_secret_ciphertext !== "";
   items.push({
-    label: "账户已设置并启用 TOTP",
+    label: translatePanelMessage(locale, "panel.check.account.label"),
     ok: accountReady,
-    detail: accountReady ? "已设置" : "未设置：请完成首次设置（需要 SETUP_TOKEN，见 README）",
+    detail: accountReady
+      ? translatePanelMessage(locale, "panel.common.set")
+      : translatePanelMessage(locale, "panel.check.account.missing"),
   });
   const setupTokenSet = flags.setupTokenSet ?? false;
   items.push({
-    label: "SETUP_TOKEN 已在设置完成后删除",
+    label: translatePanelMessage(locale, "panel.check.setupToken.label"),
     ok: !(accountReady && setupTokenSet),
     detail: accountReady
       ? setupTokenSet
-        ? "设置完成后请删除 SETUP_TOKEN secret"
-        : "已删除"
+        ? translatePanelMessage(locale, "panel.check.setupToken.deleteAfterSetup")
+        : translatePanelMessage(locale, "panel.check.setupToken.deleted")
       : setupTokenSet
-        ? "尚未完成首次设置：SETUP_TOKEN 用于首次设置"
-        : "尚未完成首次设置，且未配置 SETUP_TOKEN",
+        ? translatePanelMessage(locale, "panel.check.setupToken.pendingSetup")
+        : translatePanelMessage(locale, "panel.check.setupToken.missingBeforeSetup"),
   });
 
   const projects = listProjects(ctx.sql);
@@ -1120,27 +1179,39 @@ export function buildSystemChecklist(input: SystemChecklistInput): ChecklistItem
     activeConfigs += 1;
     for (const trigger of active.config.triggers) {
       if (!triggerHasAllowlist(trigger)) {
-        allowlistProblems.push(`${project.repo} / 触发器 ${trigger.name}`);
+        allowlistProblems.push(
+          translatePanelMessage(locale, "panel.check.allowlist.problem", {
+            repo: project.repo,
+            trigger: trigger.name,
+          }),
+        );
       }
     }
-    for (const warning of botLoopWarningsFor(active.config)) {
-      botLoopProblems.push(`${project.repo}：${warning}`);
+    for (const warning of botLoopWarningsFor(active.config, locale)) {
+      botLoopProblems.push(`${project.repo}: ${warning}`);
     }
   }
   items.push({
-    label: "所有生效配置的触发器都声明了非空发送者白名单",
+    label: translatePanelMessage(locale, "panel.check.allowlist.label"),
     ok: allowlistProblems.length === 0,
     detail:
       allowlistProblems.length === 0
         ? activeConfigs === 0
-          ? "暂无生效配置"
-          : `已检查 ${formatInt(activeConfigs)} 个生效配置，全部通过`
-        : `缺少白名单：${allowlistProblems.join("；")}`,
+          ? translatePanelMessage(locale, "panel.check.allowlist.noConfigs")
+          : translatePanelMessage(locale, "panel.check.allowlist.pass", {
+              count: formatInt(activeConfigs),
+            })
+        : translatePanelMessage(locale, "panel.check.allowlist.missing", {
+            list: allowlistProblems.join(locale === "zh-CN" ? "；" : "; "),
+          }),
   });
   items.push({
-    label: "不存在 bot 循环风险警告",
+    label: translatePanelMessage(locale, "panel.check.botLoop.label"),
     ok: botLoopProblems.length === 0,
-    detail: botLoopProblems.length === 0 ? "未发现 bot 循环警告" : botLoopProblems.join("；"),
+    detail:
+      botLoopProblems.length === 0
+        ? translatePanelMessage(locale, "panel.check.botLoop.none")
+        : botLoopProblems.join(locale === "zh-CN" ? "；" : "; "),
   });
 
   return items;

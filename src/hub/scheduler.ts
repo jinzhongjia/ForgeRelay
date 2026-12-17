@@ -3,7 +3,9 @@ import { processReceipt } from "./process";
 import { reconcileDeliveries } from "./reconcile";
 import { runRetention } from "./retention";
 import { syncGitHub } from "./github-sync";
-import { queuedNotice, startupTimeoutMessage } from "./replies";
+import { queuedNotice } from "./replies";
+import { formatStartupTimeoutNotice } from "../i18n/github/format";
+import { githubLocaleOf } from "../i18n/preferences";
 import {
   enqueueTerminalNotifications,
   nextNotificationAlarmAt,
@@ -139,7 +141,14 @@ async function processWakeups(ctx: HubContext): Promise<void> {
         // the same transaction as timed_out; the first API attempt happens
         // after commit in this same alarm pass.
         enqueueTerminalNotifications(ctx, run.id, {
-          comment: { body: startupTimeoutMessage(noticeInput), kind: "notice" },
+          comment: {
+            body: formatStartupTimeoutNotice(
+              githubLocaleOf(ctx.sql),
+              noticeInput.daemonSlug,
+              noticeInput.reason,
+            ),
+            kind: "notice",
+          },
           reaction: "-1",
         });
       });

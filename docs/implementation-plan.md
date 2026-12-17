@@ -40,6 +40,13 @@ src/
     store.ts                config_revisions CRUD: save/activate/history/diff                (T2)
   ai/
     classifier.ts           DeviceClassifier over Workers AI (JSON mode, 3s timeout)         (T3)
+  i18n/
+    core/locales.ts         supported locales (en, zh-CN), BCP-47 normalization, negotiation  (i18n)
+    core/messages.ts        named interpolation (single pass) + Intl plural selection        (i18n)
+    preferences.ts          meta-table panel/GitHub locale preferences                       (i18n)
+    github/{en,zh-CN,format}.ts  GitHub system-comment catalog + formatting                   (i18n)
+    panel/{en,zh-CN,format}.ts   server-generated panel text (checklist, starter YAML)         (i18n)
+  web/src/i18n/             SPA I18nProvider, Intl formatters, en/zh-CN panel catalogs        (i18n)
   daemons/
     enrollment.ts           POST /api/daemons/enroll, PATCH/DELETE; credential verifiers     (T5)
     session.ts              WS handshake (hello/server_info), generation fencing, receive    (T5)

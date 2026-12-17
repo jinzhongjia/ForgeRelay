@@ -79,7 +79,7 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
  *   inserted when the hub dispatches the step to a daemon). A queued
  *   run waiting for an offline device has step_runs but NO execution,
  *   so dispatchedAt stays null and the timeline must not mark
- *   "已派发" done.
+ *   dispatched done.
  * - startedAt: only when an execution actually reached running. There
  *   is no "entered running" column, so the evidence is an execution
  *   currently running, one that succeeded, or one that has an agent

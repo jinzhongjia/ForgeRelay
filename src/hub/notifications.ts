@@ -1,6 +1,7 @@
 import type { HubContext } from "./context";
 import type { ReactionTarget } from "../github/types";
 import { formatHubComment, hubNotificationMarker, type HubCommentKind } from "./comment-format";
+import { githubLocaleOf } from "../i18n/preferences";
 
 // Durable terminal notifications (issue #21; upstream PR #252 adapted to the
 // DO SQLite scheduler). A terminal run transition and its notification rows
@@ -118,15 +119,19 @@ export function enqueueTerminalNotifications(
 
   if (input.comment !== undefined && run.item_number !== null) {
     const id = ctx.uuid();
-    const body = formatHubComment(input.comment.body, {
-      kind: input.comment.kind,
-      runId,
-      ...(input.comment.executionId !== undefined
-        ? { executionId: input.comment.executionId }
-        : {}),
-      publicUrl: ctx.publicUrl,
-      notificationId: id,
-    });
+    const body = formatHubComment(
+      input.comment.body,
+      {
+        kind: input.comment.kind,
+        runId,
+        ...(input.comment.executionId !== undefined
+          ? { executionId: input.comment.executionId }
+          : {}),
+        publicUrl: ctx.publicUrl,
+        notificationId: id,
+      },
+      githubLocaleOf(ctx.sql),
+    );
     const payload: FinalCommentPayload = { kind: input.comment.kind, body };
     insertNotification(ctx, {
       id,

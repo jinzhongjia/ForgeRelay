@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 import { createSignal, Show } from "solid-js";
 import { RotateCw } from "lucide-solid";
+import { useI18n } from "../i18n";
 import { Button } from "./Button";
 import { RelativeTime } from "./RelativeTime";
 import { useToast } from "./Toast";
@@ -10,7 +11,7 @@ export interface PageHeaderProps {
   description?: string;
   actions?: JSX.Element;
   /**
-   * When set, a "刷新" button is rendered at the start of the header
+   * When set, a "refresh" button is rendered at the start of the header
    * actions. It is disabled (and the icon spins) while the returned
    * promise is pending; a rejection keeps the page's previous data and
    * surfaces as an error toast here, so handlers should throw on failure
@@ -20,7 +21,7 @@ export interface PageHeaderProps {
   onRefresh?: () => Promise<unknown> | void;
   /**
    * When the page's data was last successfully loaded (epoch ms), shown
-   * as "更新于 <RelativeTime>" next to the refresh button. Pages that
+   * as "updated at <RelativeTime>" next to the refresh button. Pages that
    * track this themselves pass it in; when omitted, the header records
    * the time of its own mount and of each successful manual refresh.
    */
@@ -28,6 +29,7 @@ export interface PageHeaderProps {
 }
 
 export function PageHeader(props: PageHeaderProps) {
+  const { t } = useI18n();
   const toast = useToast();
   const [refreshing, setRefreshing] = createSignal(false);
   const [internalUpdatedAt, setInternalUpdatedAt] = createSignal<number | null>(Date.now());
@@ -41,8 +43,9 @@ export function PageHeader(props: PageHeaderProps) {
       await props.onRefresh();
       if (props.updatedAt === undefined) setInternalUpdatedAt(Date.now());
     } catch (error) {
-      const message = error instanceof Error && error.message !== "" ? error.message : "未知错误";
-      toast.error(`刷新失败：${message}`);
+      const message =
+        error instanceof Error && error.message !== "" ? error.message : t("error.unknown");
+      toast.error(t("common.refreshFailed", { message }));
     } finally {
       setRefreshing(false);
     }
@@ -65,7 +68,7 @@ export function PageHeader(props: PageHeaderProps) {
               variant="secondary"
               disabled={refreshing()}
               ariaBusy={refreshing()}
-              title="重新加载本页数据"
+              title={t("common.reloadPageData")}
               onClick={() => void handleRefresh()}
             >
               <RotateCw
@@ -73,12 +76,12 @@ export function PageHeader(props: PageHeaderProps) {
                 class={refreshing() ? "refresh-icon refresh-icon-spin" : "refresh-icon"}
                 aria-hidden="true"
               />
-              刷新
+              {t("action.refresh")}
             </Button>
             <Show when={updatedAt() ?? undefined}>
               {(ts) => (
                 <span class="muted page-refresh-updated">
-                  更新于 <RelativeTime time={ts()} />
+                  {t("common.updatedAtPrefix")} <RelativeTime time={ts()} />
                 </span>
               )}
             </Show>

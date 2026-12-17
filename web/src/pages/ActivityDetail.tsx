@@ -25,6 +25,9 @@ import {
   useToast,
 } from "../ui";
 import { formatDateTime } from "../ui/time";
+import { translateForLocale, useI18n, type TranslationKey } from "../i18n";
+import type { MessageParams } from "../../../src/i18n/core/messages";
+import { closeParenFor, colonFor, openParenFor } from "../i18n/format";
 import { buttonClass } from "../ui/Button";
 import { errorCodeLabelFor } from "../ui/status";
 import {
@@ -50,7 +53,7 @@ const TERMINAL_STATUSES = new Set([
 ]);
 
 interface TimelineStep {
-  label: string;
+  labelKey: TranslationKey;
   at: number | null;
   state: "done" | "current" | "todo";
   detail?: string;
@@ -63,7 +66,7 @@ export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
   // S2): dispatchedAt is null until an execution exists, startedAt is
   // null until an execution actually reached running, finishedAt is
   // null until the run is terminal. A queued run waiting on an offline
-  // device therefore shows 已派发/运行中 as not reached.
+  // device therefore shows dispatched/running as not reached.
   const dispatchedAt = run.dispatchedAt;
   const startedAt = run.startedAt;
   const finishedAt = run.finishedAt;
@@ -74,34 +77,51 @@ export function buildTimeline(detail: RunDetailResponse): TimelineStep[] {
   const finishedState: TimelineStep["state"] = finishedAt !== null ? "done" : "todo";
 
   return [
-    { label: "已受理", at: run.createdAt, state: "done" },
-    { label: "已路由", at: routedAt, state: routedAt !== null ? "done" : "todo" },
-    { label: "已派发", at: dispatchedAt, state: dispatchedAt !== null ? "done" : "todo" },
+    { labelKey: "activityDetail.timelineAccepted", at: run.createdAt, state: "done" },
     {
-      label: "运行中",
+      labelKey: "activityDetail.timelineRouted",
+      at: routedAt,
+      state: routedAt !== null ? "done" : "todo",
+    },
+    {
+      labelKey: "activityDetail.timelineDispatched",
+      at: dispatchedAt,
+      state: dispatchedAt !== null ? "done" : "todo",
+    },
+    {
+      labelKey: "activityDetail.timelineRunning",
       at: startedAt,
       state: runningState,
     },
     {
-      label: "已完成",
+      labelKey: "activityDetail.timelineFinished",
       at: finishedAt,
       state: finishedState,
       // Only a terminal run has a final status to show; a still-queued
-      // or accepted run must not stamp its initial status (已受理) onto
+      // or accepted run must not stamp its initial status (accepted) onto
       // the final step.
       detail: terminal ? run.status : undefined,
     },
   ];
 }
 
+type Translate = (key: TranslationKey, params?: MessageParams) => string;
+
+const fallbackT: Translate = (key, params) => translateForLocale("zh-CN", key, params);
+
 /** Human summary of the configured/dispatched agent selection. */
-export function agentLabel(agent: AgentSelection | null | undefined): string {
+export function agentLabel(
+  agent: AgentSelection | null | undefined,
+  t: Translate = fallbackT,
+): string {
   if (agent === null || agent === undefined) return "—";
   const parts: string[] = [];
   if (agent.provider !== null) parts.push(agent.provider);
-  parts.push(agent.model ?? "默认模型");
+  parts.push(agent.model ?? t("activityDetail.defaultModel"));
   if (agent.mode !== null) parts.push(agent.mode);
-  if (agent.thinkingOptionId !== null) parts.push(`思考:${agent.thinkingOptionId}`);
+  if (agent.thinkingOptionId !== null) {
+    parts.push(t("activityDetail.thinkingPrefix", { value: agent.thinkingOptionId }));
+  }
   return parts.join(" · ");
 }
 
@@ -130,16 +150,17 @@ export function selectMainPaseoExecution(
   );
 }
 
-/** Muted hint under the main "在 Paseo 中打开" button. */
+/** Muted hint under the main "Open in Paseo" button. */
 export function paseoOpenHint(
   execution: Pick<ExecutionSummary, "status" | "background" | "autoArchive">,
+  t: Translate = fallbackT,
 ): string {
-  const parts = ["需要在这台电脑上安装 Paseo 应用，并已连接到该设备。"];
+  const parts = [t("activityDetail.paseoHintInstall")];
   if (execution.background) {
-    parts.push("该任务在 Paseo 中默认隐藏，需要打开“显示后台任务”。");
+    parts.push(t("activityDetail.paseoHintBackground"));
   }
   if (execution.autoArchive && TERMINAL_STATUSES.has(execution.status)) {
-    parts.push("工作区可能已自动归档。");
+    parts.push(t("activityDetail.paseoHintArchived"));
   }
   return parts.join(" ");
 }
@@ -147,12 +168,13 @@ export function paseoOpenHint(
 /** Distinct agent summaries in input order. */
 export function uniqueAgentLabels(
   entries: ReadonlyArray<{ agent: AgentSelection | null }>,
+  t: Translate = fallbackT,
 ): string[] {
   const seen = new Set<string>();
   const labels: string[] = [];
   for (const entry of entries) {
     if (entry.agent === null) continue;
-    const label = agentLabel(entry.agent);
+    const label = agentLabel(entry.agent, t);
     if (seen.has(label)) continue;
     seen.add(label);
     labels.push(label);
@@ -196,18 +218,19 @@ export function parseRunContext(context: string): RunContextView {
 }
 
 export function RunContext(props: { context: string }) {
+  const { t } = useI18n();
   const view = createMemo(() => parseRunContext(props.context));
   return (
     <>
-      <Show when={view().text} fallback={<p class="muted">没有上下文正文</p>}>
-        {(text) => <CodeBlock code={text()} title="上下文正文" wrap />}
+      <Show when={view().text} fallback={<p class="muted">{t("activityDetail.contextEmpty")}</p>}>
+        {(text) => <CodeBlock code={text()} title={t("activityDetail.contextText")} wrap />}
       </Show>
       <Show when={view().raw !== ""}>
         <details class="raw-json">
-          <summary>查看完整数据</summary>
+          <summary>{t("activityDetail.contextViewFull")}</summary>
           <CodeBlock
             code={view().raw}
-            title={view().isJson ? "上下文 JSON" : "上下文原文"}
+            title={view().isJson ? t("activityDetail.contextJson") : t("activityDetail.contextRaw")}
             lang={view().isJson ? "json" : undefined}
             wrap
           />
@@ -218,6 +241,7 @@ export function RunContext(props: { context: string }) {
 }
 
 function Timeline(props: { detail: RunDetailResponse }) {
+  const { t, locale } = useI18n();
   const steps = createMemo(() => buildTimeline(props.detail));
   return (
     <ol class="timeline">
@@ -228,10 +252,16 @@ function Timeline(props: { detail: RunDetailResponse }) {
           >
             <span class="timeline-dot" aria-hidden="true" />
             <span class="timeline-body">
-              <span class="timeline-label">{step.label}</span>
+              <span class="timeline-label">{t(step.labelKey)}</span>
               <span class="timeline-meta">
-                <Show when={step.at !== null} fallback={<span>尚未到达</span>}>
-                  <RelativeTime time={step.at} />（{formatDateTime(step.at)}）
+                <Show
+                  when={step.at !== null}
+                  fallback={<span>{t("activityDetail.notReached")}</span>}
+                >
+                  <RelativeTime time={step.at} />
+                  {openParenFor(locale())}
+                  {formatDateTime(step.at, locale())}
+                  {closeParenFor(locale())}
                 </Show>
                 <Show when={step.detail !== undefined}>
                   {" "}
@@ -250,6 +280,7 @@ function Timeline(props: { detail: RunDetailResponse }) {
 export const SENT_PROMPT_LONG_CHARS = 4000;
 
 function SentPromptPart(props: { label: string; text: string }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = createSignal(false);
   const isLong = () => props.text.length > SENT_PROMPT_LONG_CHARS;
   return (
@@ -258,15 +289,15 @@ function SentPromptPart(props: { label: string; text: string }) {
         <strong>{props.label}</strong>
         <Show when={isLong()}>
           <Button variant="ghost" size="sm" onClick={() => setExpanded((value) => !value)}>
-            {expanded() ? "收起" : "展开"}
+            {expanded() ? t("activityDetail.collapse") : t("activityDetail.expand")}
           </Button>
         </Show>
       </div>
-      <Show when={props.text !== ""} fallback={<p class="muted">（无）</p>}>
+      <Show when={props.text !== ""} fallback={<p class="muted">{t("activityDetail.none")}</p>}>
         <Show
           when={!isLong() || expanded()}
           fallback={
-            <p class="muted">内容较长（{props.text.length} 字符），已折叠。点击「展开」查看。</p>
+            <p class="muted">{t("activityDetail.longCollapsed", { count: props.text.length })}</p>
           }
         >
           <CodeBlock code={props.text} wrap />
@@ -281,6 +312,7 @@ function SentPromptPart(props: { label: string; text: string }) {
  * order, with one copy action copying the exact concatenation.
  */
 export function SentPromptDetails(props: { executionId: string; sentPrompt: ExecutionSentPrompt }) {
+  const { t } = useI18n();
   const sent = () =>
     props.sentPrompt.status === "sent"
       ? {
@@ -291,29 +323,27 @@ export function SentPromptDetails(props: { executionId: string; sentPrompt: Exec
       : null;
   return (
     <details class="raw-json" data-testid={`sent-prompt-${props.executionId}`}>
-      <summary>实际发送的提示词 · {props.executionId}</summary>
+      <summary>{t("activityDetail.sentPromptSummary", { executionId: props.executionId })}</summary>
       <Switch>
         <Match when={props.sentPrompt.status === "not_sent"}>
-          <p class="muted">未发送</p>
+          <p class="muted">{t("activityDetail.notSent")}</p>
         </Match>
         <Match when={props.sentPrompt.status === "no_record"}>
-          <p class="muted">无记录（升级前的执行）</p>
+          <p class="muted">{t("activityDetail.noRecord")}</p>
         </Match>
         <Match when={sent() !== null}>
           <div class="stack">
             <div class="section-head">
-              <span class="field-help">
-                以下为实际发给 agent 的完整文本，逐字一致；仅以纯文本显示。
-              </span>
+              <span class="field-help">{t("activityDetail.sentPromptHelp")}</span>
               <CopyButton
                 text={`${sent()!.prefix}${sent()!.step}${sent()!.suffix}`}
-                label="复制完整提示词"
-                copiedLabel="已复制完整提示词"
+                label={t("activityDetail.copyFullPrompt")}
+                copiedLabel={t("activityDetail.copiedFullPrompt")}
               />
             </div>
-            <SentPromptPart label="Hub 附加内容（开头）" text={sent()!.prefix} />
-            <SentPromptPart label="步骤提示词" text={sent()!.step} />
-            <SentPromptPart label="Hub 附加内容（结尾）" text={sent()!.suffix} />
+            <SentPromptPart label={t("activityDetail.hubPrefix")} text={sent()!.prefix} />
+            <SentPromptPart label={t("activityDetail.stepPrompt")} text={sent()!.step} />
+            <SentPromptPart label={t("activityDetail.hubSuffix")} text={sent()!.suffix} />
           </div>
         </Match>
       </Switch>
@@ -322,6 +352,7 @@ export function SentPromptDetails(props: { executionId: string; sentPrompt: Exec
 }
 
 export function ActivityDetailPage() {
+  const { t, locale } = useI18n();
   const params = useParams<{ runId: string }>();
   const runId = () => params.runId ?? "";
   const toast = useToast();
@@ -330,7 +361,7 @@ export function ActivityDetailPage() {
   const [confirmStop, setConfirmStop] = createSignal(false);
   const [stopping, setStopping] = createSignal(false);
 
-  usePageTitle("运行详情");
+  usePageTitle(() => t("activityDetail.title"));
 
   const [detailRes, { refetch, mutate }] = createResource(
     () => runId(),
@@ -387,11 +418,13 @@ export function ActivityDetailPage() {
     setStopping(true);
     try {
       await api.stopRun(runId());
-      toast.success("已停止运行");
+      toast.success(t("activityDetail.stopped"));
       setConfirmStop(false);
       await refetch();
     } catch (error) {
-      toast.error(`停止失败：${errorMessage(error)}`);
+      toast.error(
+        t("activityDetail.stopFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setStopping(false);
     }
@@ -401,11 +434,13 @@ export function ActivityDetailPage() {
     setCancelling(true);
     try {
       await api.cancelRun(runId());
-      toast.success("已取消排队");
+      toast.success(t("activityDetail.cancelled"));
       setConfirmCancel(false);
       void refetch();
     } catch (error) {
-      toast.error(`取消排队失败：${errorMessage(error)}`);
+      toast.error(
+        t("activityDetail.cancelFailed", { message: errorMessage(error, t("error.unknown"), t) }),
+      );
     } finally {
       setCancelling(false);
     }
@@ -414,13 +449,13 @@ export function ActivityDetailPage() {
   return (
     <>
       <PageHeader
-        title="运行详情"
-        description="查看运行进度、路由决策、步骤与执行明细。"
+        title={t("activityDetail.title")}
+        description={t("activityDetail.description")}
         onRefresh={handleRefresh}
         updatedAt={updatedAt()}
         actions={
           <A href="/activity" class={buttonClass({ variant: "ghost" })}>
-            返回活动列表
+            {t("activityDetail.backToActivity")}
           </A>
         }
       />
@@ -430,7 +465,7 @@ export function ActivityDetailPage() {
         </Match>
         <Match when={detailRes.error !== undefined}>
           <ErrorState
-            message={errorMessage(detailRes.error, "未找到该运行")}
+            message={errorMessage(detailRes.error, t("activityDetail.runNotFound"), t)}
             onRetry={() => void refetch()}
           />
         </Match>
@@ -438,7 +473,7 @@ export function ActivityDetailPage() {
           <Show when={detailRes()}>
             {(detail) => (
               <>
-                <Card title="时间线">
+                <Card title={t("activityDetail.timeline")}>
                   <Timeline detail={detail()} />
                   <div class="inline-flex paseo-actions">
                     <Show when={mainPaseoExecution()}>
@@ -448,31 +483,31 @@ export function ActivityDetailPage() {
                           href={paseoHref(execution().paseoLink)!}
                           rel="noreferrer"
                         >
-                          在 Paseo 中打开
+                          {t("activityDetail.paseoOpen")}
                         </a>
                       )}
                     </Show>
                     <Show when={canCancel()}>
                       <Button variant="danger" onClick={() => setConfirmCancel(true)}>
-                        取消排队
+                        {t("activityDetail.cancel")}
                       </Button>
                     </Show>
                     <Show when={canStop()}>
                       <Button variant="danger" onClick={() => setConfirmStop(true)}>
-                        停止
+                        {t("activityDetail.stop")}
                       </Button>
                     </Show>
                   </div>
                   <Show when={mainPaseoExecution()}>
-                    {(execution) => <p class="muted paseo-hint">{paseoOpenHint(execution())}</p>}
+                    {(execution) => <p class="muted paseo-hint">{paseoOpenHint(execution(), t)}</p>}
                   </Show>
                 </Card>
 
-                <Card title="触发来源">
+                <Card title={t("activityDetail.triggerSource")}>
                   <KeyValue
                     items={[
                       {
-                        label: "GitHub 事件",
+                        label: t("activityDetail.githubEvent"),
                         value:
                           detail().trigger.eventName === null
                             ? "—"
@@ -481,7 +516,7 @@ export function ActivityDetailPage() {
                               : `${detail().trigger.eventName} · ${detail().trigger.action}`,
                       },
                       {
-                        label: "Issue / PR",
+                        label: t("activityDetail.issueOrPr"),
                         value: (
                           <Show
                             when={safeHttpsUrl(detail().trigger.url)}
@@ -497,20 +532,23 @@ export function ActivityDetailPage() {
                           </Show>
                         ),
                       },
-                      { label: "标题", value: detail().trigger.title ?? "—" },
                       {
-                        label: "触发者",
+                        label: t("activityDetail.titleField"),
+                        value: detail().trigger.title ?? "—",
+                      },
+                      {
+                        label: t("activityDetail.actor"),
                         value: detail().trigger.actor ?? detail().trigger.senderLogin ?? "—",
                       },
                       {
-                        label: "标签",
+                        label: t("activityDetail.labels"),
                         value:
                           detail().trigger.labels.length > 0
-                            ? detail().trigger.labels.join("、")
+                            ? detail().trigger.labels.join(locale() === "zh-CN" ? "、" : ", ")
                             : "—",
                       },
                       {
-                        label: "Commit",
+                        label: t("activityDetail.commit"),
                         value:
                           detail().trigger.headSha === null ? (
                             "—"
@@ -519,12 +557,12 @@ export function ActivityDetailPage() {
                           ),
                       },
                       {
-                        label: "触发评论 ID",
+                        label: t("activityDetail.triggerCommentId"),
                         value:
                           detail().run.commentId === null ? "—" : String(detail().run.commentId),
                       },
                       {
-                        label: "收到时间",
+                        label: t("activityDetail.receivedAt"),
                         value:
                           detail().trigger.receivedAt === null ? (
                             "—"
@@ -536,15 +574,15 @@ export function ActivityDetailPage() {
                   />
                 </Card>
 
-                <Card title="运行信息">
+                <Card title={t("activityDetail.runInfo")}>
                   <KeyValue
                     items={[
-                      { label: "运行 ID", value: <IdText value={detail().run.id} /> },
+                      { label: t("table.runId"), value: <IdText value={detail().run.id} /> },
                       {
-                        label: "状态",
+                        label: t("table.status"),
                         value:
                           detail().run.debounceUntil != null ? (
-                            <span>等待推送稳定</span>
+                            <span>{t("activityDetail.debounceWaiting")}</span>
                           ) : (
                             <StatusPill value={detail().run.status} />
                           ),
@@ -552,119 +590,143 @@ export function ActivityDetailPage() {
                       ...(detail().run.debounceUntil != null
                         ? [
                             {
-                              label: "预计开始",
+                              label: t("activityDetail.expectedStart"),
                               value: (
                                 <span>
-                                  <RelativeTime time={detail().run.debounceUntil} />（
-                                  {formatDateTime(detail().run.debounceUntil)}）
+                                  <RelativeTime time={detail().run.debounceUntil} />
+                                  {openParenFor(locale())}
+                                  {formatDateTime(detail().run.debounceUntil, locale())}
+                                  {closeParenFor(locale())}
                                 </span>
                               ),
                             },
                           ]
                         : []),
-                      { label: "触发器", value: detail().run.triggerName },
+                      { label: t("table.trigger"), value: detail().run.triggerName },
                       {
-                        label: "仓库 #编号",
+                        label: t("table.repoItem"),
                         value: repoRef(detail().run.repoFullName, detail().run.itemNumber),
                       },
                       {
-                        label: "执行模型",
-                        value: uniqueAgentLabels(detail().executions).join("；") || "—",
+                        label: t("table.agentModel"),
+                        value:
+                          uniqueAgentLabels(detail().executions, t).join(
+                            locale() === "zh-CN" ? "；" : "; ",
+                          ) || "—",
                       },
                       {
-                        label: "项目",
+                        label: t("activityDetail.project"),
                         value: (
                           <span>
                             <A href={`/config/${seg(detail().run.projectId)}`}>
                               {detail().run.repoFullName}
-                            </A>{" "}
-                            （v{detail().run.configVersion}）
+                            </A>
+                            {openParenFor(locale())}v{detail().run.configVersion}
+                            {closeParenFor(locale())}
                           </span>
                         ),
                       },
                       {
-                        label: "错误",
+                        label: t("activityDetail.error"),
                         value:
                           detail().run.error === null
                             ? "—"
-                            : errorCodeLabelFor(detail().run.error!),
+                            : errorCodeLabelFor(detail().run.error!, t),
                       },
                       {
-                        label: "启动截止期",
+                        label: t("activityDetail.startupDeadline"),
                         value: <RelativeTime time={detail().run.startupDeadlineAt} />,
                       },
                       {
-                        label: "总截止期",
+                        label: t("activityDetail.totalDeadline"),
                         value: <RelativeTime time={detail().run.deadlineAt} />,
                       },
                       {
-                        label: "创建时间",
+                        label: t("table.createdAt"),
                         value: <RelativeTime time={detail().run.createdAt} />,
                       },
                       {
-                        label: "更新时间",
+                        label: t("common.updatedAtLabel"),
                         value: <RelativeTime time={detail().run.updatedAt} />,
                       },
                     ]}
                   />
                   <details class="raw-json">
-                    <summary>技术细节</summary>
+                    <summary>{t("activityDetail.technicalDetails")}</summary>
                     <KeyValue
                       items={[
-                        { label: "项目 ID", value: <IdText value={detail().run.projectId} /> },
-                        { label: "回执 ID", value: <IdText value={detail().run.receiptId} /> },
-                        { label: "安装 ID", value: String(detail().run.installationId) },
                         {
-                          label: "评论 ID",
+                          label: t("activityDetail.projectId"),
+                          value: <IdText value={detail().run.projectId} />,
+                        },
+                        {
+                          label: t("activityDetail.receiptId"),
+                          value: <IdText value={detail().run.receiptId} />,
+                        },
+                        {
+                          label: t("activityDetail.installationId"),
+                          value: String(detail().run.installationId),
+                        },
+                        {
+                          label: t("activityDetail.commentId"),
                           value:
                             detail().run.commentId === null ? "—" : String(detail().run.commentId),
                         },
                         {
-                          label: "排队通知已发送",
-                          value: detail().run.queuedNoticeSent ? "是" : "否",
+                          label: t("activityDetail.queuedNoticeSent"),
+                          value: detail().run.queuedNoticeSent
+                            ? t("activityDetail.yes")
+                            : t("activityDetail.no"),
                         },
                       ]}
                     />
                   </details>
                 </Card>
 
-                <Card title="触发内容">
-                  <CodeBlock code={detail().run.prompt} title="触发内容原文" wrap />
+                <Card title={t("activityDetail.prompt")}>
+                  <CodeBlock
+                    code={detail().run.prompt}
+                    title={t("activityDetail.promptRaw")}
+                    wrap
+                  />
                 </Card>
 
-                <Card title="输入">
+                <Card title={t("activityDetail.input")}>
                   <CodeBlock
                     code={stringifyUnknown(detail().run.inputs)}
-                    title="输入 JSON"
+                    title={t("activityDetail.inputJson")}
                     lang="json"
                     wrap
                   />
                 </Card>
 
-                <Card title="上下文">
+                <Card title={t("activityDetail.context")}>
                   <RunContext context={detail().run.context} />
                 </Card>
 
-                <Card title="路由决策">
-                  <Show when={detail().routing} fallback={<p class="muted">暂无路由决策记录</p>}>
+                <Card title={t("activityDetail.routingDecision")}>
+                  <Show
+                    when={detail().routing}
+                    fallback={<p class="muted">{t("activityDetail.noRouting")}</p>}
+                  >
                     {(routing) => (
                       <KeyValue
                         items={[
                           {
-                            label: "路由来源",
+                            label: t("table.routingSource"),
                             value: <RoutingSourcePill value={routing().source} />,
                           },
-                          { label: "设备", value: routing().daemonSlug },
-                          { label: "环境", value: routing().environment },
+                          { label: t("table.device"), value: routing().daemonSlug },
+                          { label: t("common.environment"), value: routing().environment },
                           {
-                            label: "置信度",
+                            label: t("activityDetail.confidence"),
                             value:
                               routing().confidence === null ? "—" : String(routing().confidence),
                           },
-                          { label: "原因", value: routing().reason ?? "—" },
-                          { label: "AI 路由模型", value: routing().model ?? "—" },
+                          { label: t("activityDetail.reason"), value: routing().reason ?? "—" },
+                          { label: t("activityDetail.model"), value: routing().model ?? "—" },
                           {
-                            label: "决策时间",
+                            label: t("activityDetail.decisionTime"),
                             value: <RelativeTime time={routing().createdAt} />,
                           },
                         ]}
@@ -674,21 +736,21 @@ export function ActivityDetailPage() {
                 </Card>
 
                 <section class="stack">
-                  <h2 class="section-title">步骤</h2>
+                  <h2 class="section-title">{t("activityDetail.steps")}</h2>
                   <Table
-                    caption="步骤运行"
+                    caption={t("activityDetail.steps")}
                     empty={detail().stepRuns.length === 0}
-                    emptyTitle="暂无步骤记录"
-                    emptyDescription="运行进入执行阶段后，步骤明细会显示在这里。"
+                    emptyTitle={t("activityDetail.noSteps")}
+                    emptyDescription={t("activityDetail.noStepsDescription")}
                     columns={[
-                      { label: "序号", align: "right" },
-                      { label: "步骤" },
-                      { label: "Agent / 模型" },
-                      { label: "步骤运行 ID" },
-                      { label: "执行 ID" },
-                      { label: "状态" },
-                      { label: "创建" },
-                      { label: "更新" },
+                      { label: t("activityDetail.ordinal"), align: "right" },
+                      { label: t("activityDetail.step") },
+                      { label: t("activityDetail.agentModel") },
+                      { label: t("activityDetail.stepRunId") },
+                      { label: t("activityDetail.executionId") },
+                      { label: t("table.status") },
+                      { label: t("activityDetail.created") },
+                      { label: t("activityDetail.updated") },
                     ]}
                   >
                     <For each={detail().stepRuns}>
@@ -696,7 +758,7 @@ export function ActivityDetailPage() {
                         <tr>
                           <td class="num">{step.ordinal}</td>
                           <td>{step.stepId}</td>
-                          <td>{agentLabel(step.agent)}</td>
+                          <td>{agentLabel(step.agent, t)}</td>
                           <td>
                             <IdText value={step.id} />
                           </td>
@@ -719,21 +781,21 @@ export function ActivityDetailPage() {
                 </section>
 
                 <section class="stack">
-                  <h2 class="section-title">执行记录</h2>
+                  <h2 class="section-title">{t("activityDetail.executions")}</h2>
                   <Table
-                    caption="执行记录"
+                    caption={t("activityDetail.executions")}
                     empty={detail().executions.length === 0}
-                    emptyTitle="暂无执行记录"
-                    emptyDescription="设备开始执行后，执行明细会显示在这里。"
+                    emptyTitle={t("activityDetail.noExecutions")}
+                    emptyDescription={t("activityDetail.noExecutionsDescription")}
                     columns={[
-                      { label: "执行 ID" },
-                      { label: "状态" },
-                      { label: "设备" },
-                      { label: "Agent / 模型" },
-                      { label: "Agent ID / 工作区" },
-                      { label: "截止时间（启动 / 空闲 / 硬截止）" },
-                      { label: "摘要" },
-                      { label: "错误" },
+                      { label: t("activityDetail.executionId") },
+                      { label: t("table.status") },
+                      { label: t("table.device") },
+                      { label: t("activityDetail.agentModel") },
+                      { label: t("activityDetail.agentWorkspace") },
+                      { label: t("activityDetail.deadlines") },
+                      { label: t("common.summary") },
+                      { label: t("activityDetail.error") },
                     ]}
                   >
                     <For each={detail().executions}>
@@ -746,7 +808,7 @@ export function ActivityDetailPage() {
                             <StatusPill value={execution.status} />
                           </td>
                           <td title={execution.daemonId}>{execution.daemonId}</td>
-                          <td>{agentLabel(execution.agent)}</td>
+                          <td>{agentLabel(execution.agent, t)}</td>
                           <td>
                             <span class="cell-stack">
                               <span>
@@ -757,13 +819,14 @@ export function ActivityDetailPage() {
                               <Show when={paseoHref(execution.paseoLink)}>
                                 {(href) => (
                                   <a class="paseo-link-small" href={href()} rel="noreferrer">
-                                    在 Paseo 中打开
+                                    {t("activityDetail.paseoOpen")}
                                   </a>
                                 )}
                               </Show>
                               <Show when={execution.workspaceId !== null}>
                                 <span class="cell-sub">
-                                  工作区 <IdText value={execution.workspaceId!} />
+                                  {t("activityDetail.workspace")}{" "}
+                                  <IdText value={execution.workspaceId!} />
                                 </span>
                               </Show>
                             </span>
@@ -771,17 +834,20 @@ export function ActivityDetailPage() {
                           <td>
                             <span class="cell-stack">
                               <span>
-                                启动 <RelativeTime time={execution.startupDeadlineAt} />
+                                {t("activityDetail.startup")}{" "}
+                                <RelativeTime time={execution.startupDeadlineAt} />
                               </span>
                               <span class="cell-sub">
-                                空闲 <RelativeTime time={execution.idleDeadlineAt} /> · 硬截止{" "}
+                                {t("activityDetail.idle")}{" "}
+                                <RelativeTime time={execution.idleDeadlineAt} /> ·{" "}
+                                {t("activityDetail.hardDeadline")}{" "}
                                 <RelativeTime time={execution.hardDeadlineAt} />
                               </span>
                             </span>
                           </td>
                           <td>{execution.summary ?? "—"}</td>
                           <td>
-                            {execution.error === null ? "—" : errorCodeLabelFor(execution.error)}
+                            {execution.error === null ? "—" : errorCodeLabelFor(execution.error, t)}
                           </td>
                         </tr>
                       )}
@@ -803,44 +869,52 @@ export function ActivityDetailPage() {
 
                 <Dialog
                   open={confirmCancel()}
-                  title="取消排队"
-                  description="取消后该运行不会再被派发到设备执行。"
+                  title={t("activityDetail.cancel")}
+                  description={t("activityDetail.cancelDescription")}
                   onClose={() => setConfirmCancel(false)}
                   footer={
                     <>
                       <Button variant="ghost" onClick={() => setConfirmCancel(false)}>
-                        返回
+                        {t("activityDetail.return")}
                       </Button>
                       <Button
                         variant="danger"
                         loading={cancelling()}
                         onClick={() => void doCancel()}
                       >
-                        确认取消排队
+                        {t("activityDetail.cancelConfirm")}
                       </Button>
                     </>
                   }
                 >
-                  <p class="muted">运行 ID：{detail().run.id}</p>
+                  <p class="muted">
+                    {t("table.runId")}
+                    {colonFor(locale())}
+                    {detail().run.id}
+                  </p>
                 </Dialog>
 
                 <Dialog
                   open={confirmStop()}
-                  title="停止运行"
-                  description="停止后 Agent 会被中断，未完成的工作会保留在工作区，后续步骤不会再启动。"
+                  title={t("activityDetail.stopTitle")}
+                  description={t("activityDetail.stopDescription")}
                   onClose={() => setConfirmStop(false)}
                   footer={
                     <>
                       <Button variant="ghost" onClick={() => setConfirmStop(false)}>
-                        返回
+                        {t("activityDetail.return")}
                       </Button>
                       <Button variant="danger" loading={stopping()} onClick={() => void doStop()}>
-                        确认停止
+                        {t("activityDetail.stopConfirm")}
                       </Button>
                     </>
                   }
                 >
-                  <p class="muted">运行 ID：{detail().run.id}</p>
+                  <p class="muted">
+                    {t("table.runId")}
+                    {colonFor(locale())}
+                    {detail().run.id}
+                  </p>
                 </Dialog>
               </>
             )}

@@ -407,7 +407,7 @@ describe("processReceipt: happy path and drops", () => {
     expect(bodies[0]).toContain("input device must be one of the declared choices");
     expect(bodies[0]).toContain("linux");
     expect(bodies[0]).toContain("win");
-    expect(bodies[0]).toContain("⚙️ 系统通知");
+    expect(bodies[0]).toContain("⚙️ System notice");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
     expect(githubCalls(ctx, "addReaction")).toHaveLength(0);
   });
@@ -493,7 +493,7 @@ describe("processReceipt: routing chain", () => {
     expect(bodies[0]).toContain("PowerShell mentioned");
     expect(bodies[0]).toContain("0.9");
     expect(bodies[0]).toContain("device=<name>");
-    expect(bodies[0]).toContain("⚙️ 系统通知");
+    expect(bodies[0]).toContain("⚙️ System notice");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
   });
 
@@ -518,7 +518,7 @@ describe("processReceipt: routing chain", () => {
     });
     expect(decision.reason).toContain("fallback");
     expect(commentBodies(ctx)).toHaveLength(1);
-    expect(commentBodies(ctx)[0]).toContain("默认");
+    expect(commentBodies(ctx)[0]).toContain("default");
   });
 
   it("AI unsure falls back to the default device", async () => {
@@ -665,7 +665,7 @@ describe("processReceipt: explicit reroute cancels a never-dispatched run (R1)",
     const bodies = commentBodies(ctx);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toContain("cancelled");
-    expect(bodies[0]).toContain("已取消");
+    expect(bodies[0]).toContain("rerouted as requested");
     expect(bodies[0]!.endsWith(HUB_REPLY_MARKER)).toBe(true);
 
     // Reaction lifecycle for the superseded (rejected) run: its 👀 (first

@@ -14,7 +14,7 @@ export function parseGuiConfig(yamlText: string): ParseGuiConfigResult {
   try {
     const parsed: unknown = parse(yamlText);
     if (!isRecord(parsed)) {
-      return { ok: false, error: "配置必须是一个 YAML 对象" };
+      return { ok: false, error: "config_not_object" };
     }
     return { ok: true, doc: parsed };
   } catch (error) {

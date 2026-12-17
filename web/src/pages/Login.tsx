@@ -4,8 +4,10 @@ import { KeyRound, ShieldCheck, Zap } from "lucide-solid";
 import { api as defaultApi } from "../api/client";
 import type { ApiClient } from "../api/client";
 import { authErrorMessage, normalizeTotpCode } from "../auth/helpers";
+import { AuthLocaleSelect } from "../auth/AuthLocaleSelect";
 import { useAuth } from "../auth/context";
 import { nextToInternalPath } from "../auth/returnPath";
+import { useI18n } from "../i18n";
 import { Button } from "../ui/Button";
 import { Field, Input } from "../ui/Form";
 import { usePageTitle } from "./format";
@@ -20,7 +22,8 @@ type LoginStep = "password" | "mfa";
 type MfaMode = "totp" | "recovery";
 
 export function LoginPage(props: { client?: ApiClient }) {
-  usePageTitle("登录");
+  const { t, locale } = useI18n();
+  usePageTitle(() => t("login.title"));
   const client = props.client ?? defaultApi;
   const auth = useAuth();
   const navigate = useNavigate();
@@ -59,7 +62,7 @@ export function LoginPage(props: { client?: ApiClient }) {
       setPassword("");
       setStep("mfa");
     } catch (caught) {
-      setError(authErrorMessage(caught, "登录失败，请稍后重试"));
+      setError(authErrorMessage(caught, t("auth.loginFailed"), t, locale()));
     } finally {
       setPending(false);
     }
@@ -81,7 +84,7 @@ export function LoginPage(props: { client?: ApiClient }) {
       const next = Array.isArray(nextRaw) ? nextRaw[0] : nextRaw;
       navigate(nextToInternalPath(next), { replace: true });
     } catch (caught) {
-      setError(authErrorMessage(caught, "验证失败，请稍后重试"));
+      setError(authErrorMessage(caught, t("auth.mfaFailed"), t, locale()));
     } finally {
       setPending(false);
     }
@@ -106,7 +109,7 @@ export function LoginPage(props: { client?: ApiClient }) {
           </span>
           <span class="brand-text">
             <span class="brand-name">ForgeRelay</span>
-            <span class="brand-sub">Paseo Hub 管理面板</span>
+            <span class="brand-sub">{t("nav.brandSubtitle")}</span>
           </span>
         </div>
 
@@ -116,12 +119,13 @@ export function LoginPage(props: { client?: ApiClient }) {
             <div class="stack">
               <h1 class="auth-title">
                 <span class="inline-flex">
-                  <ShieldCheck size={20} aria-hidden="true" /> 双因素验证
+                  <ShieldCheck size={20} aria-hidden="true" /> {t("login.mfaTitle")}
                 </span>
               </h1>
               <p class="page-desc">
-                输入验证器 App 中的 6 位验证码
-                {mfaMode() === "recovery" ? "，或使用恢复码" : ""}，完成登录。
+                {mfaMode() === "recovery"
+                  ? t("login.mfaDescriptionRecovery")
+                  : t("login.mfaDescriptionTotp")}
               </p>
               <Show when={error() !== null}>
                 <p class="banner banner-error" role="alert">
@@ -138,14 +142,14 @@ export function LoginPage(props: { client?: ApiClient }) {
                 <Show
                   when={mfaMode() === "totp"}
                   fallback={
-                    <Field label="恢复码" id="login-recovery-code" required>
+                    <Field label={t("auth.recoveryCode")} id="login-recovery-code" required>
                       <Input
                         ref={codeInputRef}
                         id="login-recovery-code"
                         name="recoveryCode"
                         type="text"
                         value={recoveryCode()}
-                        placeholder="输入一次性恢复码"
+                        placeholder={t("login.recoveryPlaceholder")}
                         autocomplete="off"
                         maxLength={128}
                         disabled={pending()}
@@ -155,10 +159,10 @@ export function LoginPage(props: { client?: ApiClient }) {
                   }
                 >
                   <Field
-                    label="验证码"
+                    label={t("auth.verificationCode")}
                     id="login-totp-code"
                     required
-                    help="验证码每 30 秒刷新一次。"
+                    help={t("login.totpHelp")}
                   >
                     <Input
                       ref={codeInputRef}
@@ -166,7 +170,7 @@ export function LoginPage(props: { client?: ApiClient }) {
                       name="code"
                       type="text"
                       value={code()}
-                      placeholder="6 位验证码"
+                      placeholder={t("login.totpPlaceholder")}
                       autocomplete="one-time-code"
                       inputMode="numeric"
                       pattern="[0-9]*"
@@ -177,7 +181,7 @@ export function LoginPage(props: { client?: ApiClient }) {
                   </Field>
                 </Show>
                 <Button type="submit" loading={pending()} disabled={pending()}>
-                  验证并登录
+                  {t("login.submitMfa")}
                 </Button>
               </form>
               <div class="inline-flex">
@@ -190,7 +194,7 @@ export function LoginPage(props: { client?: ApiClient }) {
                     setMfaMode((mode) => (mode === "totp" ? "recovery" : "totp"));
                   }}
                 >
-                  {mfaMode() === "totp" ? "使用恢复码代替验证码" : "使用验证码登录"}
+                  {mfaMode() === "totp" ? t("login.useRecovery") : t("login.useTotp")}
                 </Button>
                 <Button
                   variant="ghost"
@@ -201,7 +205,7 @@ export function LoginPage(props: { client?: ApiClient }) {
                     setStep("password");
                   }}
                 >
-                  返回上一步
+                  {t("login.backStep")}
                 </Button>
               </div>
             </div>
@@ -210,10 +214,10 @@ export function LoginPage(props: { client?: ApiClient }) {
           <div class="stack">
             <h1 class="auth-title">
               <span class="inline-flex">
-                <KeyRound size={20} aria-hidden="true" /> 登录
+                <KeyRound size={20} aria-hidden="true" /> {t("login.title")}
               </span>
             </h1>
-            <p class="page-desc">使用您的 ForgeRelay 账户登录管理面板。</p>
+            <p class="page-desc">{t("login.description")}</p>
             <Show when={error() !== null}>
               <p class="banner banner-error" role="alert">
                 {error()}
@@ -226,7 +230,7 @@ export function LoginPage(props: { client?: ApiClient }) {
                 void submitPassword();
               }}
             >
-              <Field label="用户名" id="login-username" required>
+              <Field label={t("auth.username")} id="login-username" required>
                 <Input
                   id="login-username"
                   name="username"
@@ -238,7 +242,7 @@ export function LoginPage(props: { client?: ApiClient }) {
                   onInput={(event) => setUsername(event.currentTarget.value)}
                 />
               </Field>
-              <Field label="密码" id="login-password" required>
+              <Field label={t("auth.password")} id="login-password" required>
                 <Input
                   id="login-password"
                   name="password"
@@ -251,11 +255,12 @@ export function LoginPage(props: { client?: ApiClient }) {
                 />
               </Field>
               <Button type="submit" loading={pending()} disabled={pending()}>
-                继续
+                {t("login.continue")}
               </Button>
             </form>
           </div>
         </Show>
+        <AuthLocaleSelect id="login-locale" />
       </div>
     </main>
   );

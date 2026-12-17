@@ -1,3 +1,4 @@
+import { translateForLocale, type TranslationKey } from "../i18n";
 import type { DeviceProviderEntry, DeviceProviderModel } from "../../../src/panel/api/types";
 
 // Pure helpers for the config form's provider/model/mode/thinking pickers,
@@ -49,6 +50,7 @@ export function selectableProviders(
 export function providerCatalogFailure(
   entries: readonly DeviceProviderEntry[],
   provider: string,
+  t: (key: TranslationKey) => string = (key) => translateForLocale("zh-CN", key),
 ): string | undefined {
   const selected = findEntry(entries, provider);
   let failed: DeviceProviderEntry[];
@@ -57,7 +59,10 @@ export function providerCatalogFailure(
   else failed = entries.filter((entry) => entry.status === "error");
   if (failed.length === 0) return undefined;
   return failed
-    .map((entry) => `${entry.label ?? entry.provider}: ${entry.error ?? "unavailable"}`)
+    .map(
+      (entry) =>
+        `${entry.label ?? entry.provider}: ${entry.error ?? t("agent.providerUnavailable")}`,
+    )
     .join(" ");
 }
 
@@ -109,15 +114,18 @@ export function changeAgentSelection(
 }
 
 /** Plain-language hint for why the editor has no provider suggestions. */
-export function providersUnavailableText(reason: string | null): string {
+export function providersUnavailableText(
+  reason: string | null,
+  t: (key: TranslationKey) => string,
+): string {
   switch (reason) {
     case "offline":
-      return "设备离线，无法加载 provider 列表；仍可手动填写";
+      return t("agent.unavailableOffline");
     case "unsupported":
-      return "该设备的 Paseo 版本不支持 provider 列表（请升级）；仍可手动填写";
+      return t("agent.unavailableUnsupported");
     case "timeout":
-      return "设备响应超时，未加载 provider 列表；仍可手动填写";
+      return t("agent.unavailableTimeout");
     default:
-      return "未能从设备加载 provider 列表；仍可手动填写";
+      return t("agent.unavailableUnknown");
   }
 }

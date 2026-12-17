@@ -106,7 +106,7 @@ describe("handlePanel routing (own-auth era)", () => {
 
     const authMe = await panel(get("/panel/api/auth/me"), deps);
     expect(authMe.status).toBe(401);
-    expect(await authMe.json()).toEqual({ username: null, setupRequired: true });
+    expect(await authMe.json()).toMatchObject({ username: null, setupRequired: true });
 
     const overview = await panel(get("/panel/api/overview"), deps);
     expect(overview.status).toBe(401);

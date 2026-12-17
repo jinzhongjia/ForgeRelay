@@ -37,7 +37,3 @@ export function parsePermissions(text: string | null | undefined): string[] {
 export function hasExecutePermission(text: string | null | undefined): boolean {
   return parsePermissions(text).includes("hub.execute");
 }
-
-export function setText(pass: boolean): string {
-  return pass ? "已设置" : "未设置";
-}

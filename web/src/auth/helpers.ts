@@ -1,4 +1,8 @@
 import { ApiError } from "../api/client";
+import type { SupportedLocale } from "../../../src/i18n/core/locales";
+import { closeParenFor, openParenFor } from "../i18n/format";
+import type { TranslationKey } from "../i18n";
+import type { MessageParams } from "../../../src/i18n/core/messages";
 
 // Small pure helpers shared by the auth pages. Nothing here sends or stores
 // anything: the password hint is computed locally from the typed password
@@ -18,24 +22,34 @@ export function formatBase32Secret(secret: string): string {
  * entirely client-side; the server remains authoritative (it additionally
  * rejects a built-in common-password list).
  */
-export function passwordHint(password: string, username = "jinzhongjia"): string {
+export function passwordHint(
+  password: string,
+  username = "jinzhongjia",
+  t: (key: TranslationKey, params?: MessageParams) => string,
+): string {
   if (password === "") return "";
-  if (password.length < 12) return `密码太短：至少需要 12 个字符（当前 ${password.length} 个）`;
-  if (password.length > 256) return "密码太长：最多 256 个字符";
-  if (password.toLowerCase() === username.toLowerCase()) return "密码不能与用户名相同";
+  if (password.length < 12) {
+    return t("password.tooShort", { min: 12, count: password.length });
+  }
+  if (password.length > 256) return t("password.tooLong", { max: 256 });
+  if (password.toLowerCase() === username.toLowerCase()) return t("password.sameAsUsername");
   const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((re) =>
     re.test(password),
   ).length;
-  if (password.length >= 20 && classes >= 3) return "密码强度较好";
-  if (classes >= 3) return "密码长度达标；混合大小写、数字与符号会更强";
-  return "密码长度达标；建议加入大小写、数字或符号";
+  if (password.length >= 20 && classes >= 3) return t("password.strengthGood");
+  if (classes >= 3) return t("password.lengthOkMixed");
+  return t("password.lengthOkSuggest");
 }
 
 /** Client-side policy check used to enable/disable submit (server validates too). */
-export function passwordPolicyProblem(password: string, username = "jinzhongjia"): string | null {
-  if (password.length < 12) return "密码至少需要 12 个字符";
-  if (password.length > 256) return "密码最多 256 个字符";
-  if (password.toLowerCase() === username.toLowerCase()) return "密码不能与用户名相同";
+export function passwordPolicyProblem(
+  password: string,
+  username = "jinzhongjia",
+  t: (key: TranslationKey, params?: MessageParams) => string,
+): string | null {
+  if (password.length < 12) return t("password.minLength", { min: 12 });
+  if (password.length > 256) return t("password.maxLength", { max: 256 });
+  if (password.toLowerCase() === username.toLowerCase()) return t("password.sameAsUsername");
   return null;
 }
 
@@ -44,11 +58,34 @@ export function normalizeTotpCode(value: string): string {
   return value.replace(/\D/g, "").slice(0, 6);
 }
 
-/** "约 2 分钟" / "约 45 秒" label for a Retry-After delay. */
-export function retryDelayText(seconds: number): string {
-  if (seconds < 60) return `约 ${seconds} 秒`;
-  const minutes = Math.ceil(seconds / 60);
-  return `约 ${minutes} 分钟`;
+/** Label for a Retry-After delay (seconds or minutes). */
+export function retryDelayText(seconds: number, locale: SupportedLocale): string {
+  const unit = seconds < 60 ? "second" : "minute";
+  const value = seconds < 60 ? seconds : Math.ceil(seconds / 60);
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(value);
+}
+
+function passwordPolicyIssueMessage(
+  details: unknown,
+  t: (key: TranslationKey, params?: MessageParams) => string,
+): string | null {
+  if (details === null || typeof details !== "object" || !("issues" in details)) return null;
+  const raw = (details as { issues?: unknown }).issues;
+  if (!Array.isArray(raw)) return null;
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== "object" || !("code" in entry)) continue;
+    switch ((entry as { code?: unknown }).code) {
+      case "too_short":
+        return t("password.minLength", { min: 12 });
+      case "too_long":
+        return t("password.maxLength", { max: 256 });
+      case "same_as_username":
+        return t("password.sameAsUsername");
+      case "common_password":
+        return t("password.common");
+    }
+  }
+  return null;
 }
 
 /**
@@ -56,13 +93,26 @@ export function retryDelayText(seconds: number): string {
  * plus the retry delay for 429 rate-limit/lockout responses when the
  * server provided one via the Retry-After header.
  */
-export function authErrorMessage(error: unknown, fallback = "操作失败，请稍后重试"): string {
+export function authErrorMessage(
+  error: unknown,
+  fallback: string,
+  t: (key: TranslationKey, params?: MessageParams) => string,
+  locale: SupportedLocale,
+): string {
   if (error instanceof ApiError) {
     if (error.status === 429) {
-      const base = error.message !== "" ? error.message : "请求过于频繁，请稍后再试";
+      const base = t("error.rateLimited");
       return error.retryAfterSeconds !== undefined
-        ? `${base}（请在 ${retryDelayText(error.retryAfterSeconds)} 后重试）`
+        ? `${base}${openParenFor(locale)}${t("auth.retryAfter", { delay: retryDelayText(error.retryAfterSeconds, locale) })}${closeParenFor(locale)}`
         : base;
+    }
+    if (t !== undefined) {
+      if (error.code === "invalid_credentials") return t("error.invalidCredentials");
+      if (error.code === "invalid_totp") return t("error.invalidTotp");
+      if (error.code === "network_error") return t("error.networkError");
+      if (error.code === "validation_failed") {
+        return passwordPolicyIssueMessage(error.details, t) ?? t("error.validationFailed");
+      }
     }
     return error.message !== "" ? error.message : fallback;
   }

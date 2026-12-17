@@ -62,6 +62,7 @@ const SPEC: Record<string, RouteSpec> = {
   "/panel/api/auth/mfa": { access: "public", methods: ["POST"], allow: [400] },
   "/panel/api/auth/reset": { access: "public", methods: ["POST"], allow: [400] },
   "/panel/api/auth/logout": { access: "session", methods: ["POST"], allow: [200] },
+  "/panel/api/account/locale": { access: "session", methods: ["POST"], allow: [400] },
   "/panel/api/account/sessions": { access: "session", methods: ["GET"], allow: [200] },
   "/panel/api/account/sessions/revoke-others": {
     access: "session",
