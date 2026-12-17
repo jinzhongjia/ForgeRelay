@@ -1,6 +1,14 @@
 import type { RunDetailResponse } from "../../../src/panel/api/types";
+import { render } from "solid-js/web";
 import { describe, expect, it } from "vitest";
-import { agentLabel, buildTimeline, triggerItemText, uniqueAgentLabels } from "./ActivityDetail";
+import {
+  agentLabel,
+  buildTimeline,
+  parseRunContext,
+  RunContext,
+  triggerItemText,
+  uniqueAgentLabels,
+} from "./ActivityDetail";
 
 // S2 (web side): the timeline must not mark stages done before they
 // happened, and the final step shows the real terminal status only.
@@ -182,5 +190,38 @@ describe("buildTimeline (S2)", () => {
     const last = steps[steps.length - 1]!;
     expect(last.detail).toBe("failed");
     expect(last.detail).not.toBe("accepted");
+  });
+});
+
+describe("run context", () => {
+  const stored = JSON.stringify({
+    number: 593,
+    body: "line 1\nline 2",
+    contextText: 'Title: t\n\nline 1\n<img src="x">',
+  });
+
+  it("separates the readable text from the indented record", () => {
+    const view = parseRunContext(stored);
+    expect(view.text).toBe('Title: t\n\nline 1\n<img src="x">');
+    expect(view.isJson).toBe(true);
+    expect(view.raw).toContain('\n  "number": 593,');
+  });
+
+  it("keeps contexts without readable text intact", () => {
+    expect(parseRunContext("plain")).toEqual({ text: null, raw: "plain", isJson: false });
+    expect(parseRunContext("")).toEqual({ text: null, raw: "", isJson: false });
+    for (const value of ["{}", "null", '{"contextText":" "}', '{"contextText":1}']) {
+      expect(parseRunContext(value).text).toBeNull();
+    }
+  });
+
+  it("shows the text with real line breaks, as text only, and folds the record", () => {
+    const root = document.createElement("div");
+    const dispose = render(() => <RunContext context={stored} />, root);
+    expect(root.querySelector("pre")?.textContent).toBe('Title: t\n\nline 1\n<img src="x">');
+    expect(root.querySelector("img")).toBeNull();
+    expect(root.querySelector("details")?.open).toBe(false);
+    expect(root.querySelector("details pre")?.textContent).toContain('"number": 593');
+    dispose();
   });
 });

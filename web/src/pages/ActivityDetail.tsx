@@ -125,6 +125,55 @@ export function triggerItemText(trigger: RunTriggerInfo, repoFullName: string): 
   return ref;
 }
 
+export interface RunContextView {
+  /** `contextText`: the readable text behind `${{ paseo.context }}`. */
+  text: string | null;
+  /** Stored context, indented when it is JSON and verbatim otherwise. */
+  raw: string;
+  isJson: boolean;
+}
+
+/** Split the stored context into its readable text and the full record. */
+export function parseRunContext(context: string): RunContextView {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(context) as unknown;
+  } catch {
+    return { text: null, raw: context, isJson: false };
+  }
+  const text =
+    typeof parsed === "object" && parsed !== null
+      ? (parsed as Record<string, unknown>)["contextText"]
+      : undefined;
+  return {
+    text: typeof text === "string" && text.trim() !== "" ? text : null,
+    raw: JSON.stringify(parsed, null, 2),
+    isJson: true,
+  };
+}
+
+export function RunContext(props: { context: string }) {
+  const view = createMemo(() => parseRunContext(props.context));
+  return (
+    <>
+      <Show when={view().text} fallback={<p class="muted">没有上下文正文</p>}>
+        {(text) => <CodeBlock code={text()} title="上下文正文" wrap />}
+      </Show>
+      <Show when={view().raw !== ""}>
+        <details class="raw-json">
+          <summary>查看完整数据</summary>
+          <CodeBlock
+            code={view().raw}
+            title={view().isJson ? "上下文 JSON" : "上下文原文"}
+            lang={view().isJson ? "json" : undefined}
+            wrap
+          />
+        </details>
+      </Show>
+    </>
+  );
+}
+
 function Timeline(props: { detail: RunDetailResponse }) {
   const steps = createMemo(() => buildTimeline(props.detail));
   return (
@@ -389,10 +438,7 @@ export function ActivityDetailPage() {
                 </Card>
 
                 <Card title="上下文">
-                  <details class="raw-json">
-                    <summary>展开上下文原文</summary>
-                    <CodeBlock code={detail().run.context} title="context 原文" wrap />
-                  </details>
+                  <RunContext context={detail().run.context} />
                 </Card>
 
                 <Card title="路由决策">
