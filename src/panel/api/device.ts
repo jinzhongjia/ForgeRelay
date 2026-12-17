@@ -8,6 +8,9 @@ import {
   findPendingByUserCodeHash,
   hashUserCode,
   normalizeUserCode,
+  DEVICE_TOKEN_DEFAULT_EXPIRY_SECONDS,
+  DEVICE_TOKEN_EXPIRY_SECONDS,
+  isAllowedDeviceTokenExpirySeconds,
   type DeviceAuthorizationRow,
 } from "../../auth/device";
 import { audit } from "../../hub/audit";
@@ -30,6 +33,13 @@ const lookupSchema = z.strictObject({
 const approveSchema = z.strictObject({
   userCode: z.string().min(1).max(64),
   totpCode: z.string().min(1).max(64),
+  expiresInSeconds: z
+    .number()
+    .int()
+    .refine(isAllowedDeviceTokenExpirySeconds, {
+      message: `expiresInSeconds must be one of ${DEVICE_TOKEN_EXPIRY_SECONDS.join(", ")}`,
+    })
+    .optional(),
 });
 
 const denySchema = z.strictObject({
@@ -78,11 +88,13 @@ function auditDevice(
   username: string,
   action: string,
   row: DeviceAuthorizationRow,
+  tokenLifetimeSeconds?: number,
 ): void {
   audit(ac.ctx, username, action, row.id, {
     clientName: row.client_name,
     scopes: parseScopes(row.scopes),
     ip: clientIp(ac.request),
+    ...(tokenLifetimeSeconds === undefined ? {} : { tokenLifetimeSeconds }),
   });
 }
 
@@ -107,6 +119,7 @@ export async function handleDeviceApprove(
   const { accountId, username } = requireSessionAccount(ac);
   checkDeviceRateLimit(ac, accountId);
   const input = parseWith(approveSchema, rawBody);
+  const tokenLifetimeSeconds = input.expiresInSeconds ?? DEVICE_TOKEN_DEFAULT_EXPIRY_SECONDS;
   const row = await pendingRowFor(ac, input.userCode);
   const account = getAccountById(ac.ctx.sql, accountId);
   if (account === undefined) throw notFound("account not found");
@@ -117,15 +130,22 @@ export async function handleDeviceApprove(
   }
   const now = ac.ctx.now();
   const approved = ac.ctx.sql.transaction(() =>
-    approveDeviceAuthorization(ac.ctx.sql, row.id, accountId, now),
+    approveDeviceAuthorization(ac.ctx.sql, row.id, accountId, now, tokenLifetimeSeconds),
   );
   if (!approved) throw notFound("device authorization not found");
   resetAuthFailures(ac.ctx.sql, accountId);
-  auditDevice(ac, username, "device.approve", {
-    ...row,
-    status: "approved",
-    account_id: accountId,
-  });
+  auditDevice(
+    ac,
+    username,
+    "device.approve",
+    {
+      ...row,
+      status: "approved",
+      account_id: accountId,
+      token_lifetime_seconds: tokenLifetimeSeconds,
+    },
+    tokenLifetimeSeconds,
+  );
   return jsonResponse({ ok: true });
 }
 

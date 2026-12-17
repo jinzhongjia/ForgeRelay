@@ -50,14 +50,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 17 (v2..v17)", () => {
+  it("migrate() is idempotent and records schema_version = 18 (v2..v18)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("17");
+    expect(meta?.value).toBe("18");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -157,6 +157,7 @@ describe("schema", () => {
         "created_at",
         "expires_at",
         "decided_at",
+        "token_lifetime_seconds",
       ]),
     );
     const deviceIndexes = sql.all<{ name: string }>(
@@ -498,9 +499,25 @@ describe("schema", () => {
     });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "17" });
+    ).toEqual({ value: "18" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));
+  });
+  it("v18 adds token_lifetime_seconds to device_authorizations and keeps existing rows NULL", () => {
+    const sql = nodeSql();
+    migrate(sql);
+    sql.run(
+      "INSERT INTO device_authorizations (id, device_code_hash, user_code_hash, client_name, scopes, status, interval_ms, created_at, expires_at) " +
+        "VALUES ('pre-v18', 'h', 'u', 'agent', '[\"config:read\"]', 'approved', 5000, 1000, 601000)",
+    );
+    migrate(sql);
+    expect(
+      sql.one("SELECT token_lifetime_seconds FROM device_authorizations WHERE id = 'pre-v18'"),
+    ).toEqual({ token_lifetime_seconds: null });
+    const columns = sql
+      .all<{ name: string }>("PRAGMA table_info(device_authorizations)")
+      .map((row) => row.name);
+    expect(columns).toContain("token_lifetime_seconds");
   });
 });

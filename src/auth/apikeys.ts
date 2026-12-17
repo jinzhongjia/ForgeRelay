@@ -1,10 +1,17 @@
 import { base64urlEncode, hmacSha256Hex } from "../security/crypto";
 import type { Sql } from "../db/sql";
+import {
+  API_KEY_DEFAULT_EXPIRY_SECONDS,
+  API_KEY_EXPIRY_SECONDS,
+  isAllowedApiKeyExpirySeconds,
+} from "./expiry";
+
+export { API_KEY_DEFAULT_EXPIRY_SECONDS, API_KEY_EXPIRY_SECONDS, isAllowedApiKeyExpirySeconds };
 
 // Per-account API keys (docs/auth-plan.md §3): `frk_` + 32 random bytes
 // base64url, stored as HMAC-SHA256(pepper, key). `prefix` (first 12
 // chars) is display-only. Scopes are a fixed enum and expiry is required
-// (1–90 days, default 30). `debug:read` keys are accepted ONLY as
+// (selectable lifetimes: 1h/8h/1d/7d/30d/90d, default 30d). `debug:read` keys are accepted ONLY as
 // Authorization: Bearer on GET /panel/api/debug/* (enforced by the panel
 // router); `config:read`/`config:write` keys are minted ONLY by the
 // device authorization flow and accepted on /api/v1/* — the account-page
@@ -17,10 +24,7 @@ export const API_KEY_SCOPES = ["debug:read", "config:read", "config:write"] as c
 /** Scopes minted by the account-page create path (debug pull only). */
 export const ACCOUNT_API_KEY_SCOPES: readonly ApiKeyScope[] = ["debug:read"];
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
-export const API_KEY_DEFAULT_EXPIRY_DAYS = 30;
-export const API_KEY_MIN_EXPIRY_DAYS = 1;
-export const API_KEY_MAX_EXPIRY_DAYS = 90;
-const DAY_MS = 24 * 60 * 60 * 1000;
+const SECOND_MS = 1000;
 
 export interface ApiKeyRow {
   id: string;
@@ -60,7 +64,7 @@ export interface CreatedApiKey {
 export interface MintApiKeyInput {
   accountId: string;
   name: string;
-  expiresInDays: number;
+  expiresInSeconds: number;
   nowMs: number;
   pepper: string;
   uuid: () => string;
@@ -104,7 +108,7 @@ export async function mintApiKey(input: MintApiKeyInput): Promise<CreatedApiKey>
     prefix: key.slice(0, API_KEY_PREFIX_CHARS),
     key_hash: keyHash,
     scopes: JSON.stringify(scopes),
-    expires_at: input.nowMs + input.expiresInDays * DAY_MS,
+    expires_at: input.nowMs + input.expiresInSeconds * SECOND_MS,
     last_used_at: null,
     last_used_ip: null,
     created_at: input.nowMs,

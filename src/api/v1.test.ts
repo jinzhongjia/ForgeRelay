@@ -65,7 +65,7 @@ async function mint(
   const created = await createApiKey(ctx.sql, {
     accountId,
     name,
-    expiresInDays: 30,
+    expiresInSeconds: 2_592_000,
     nowMs: ctx.now(),
     pepper: ctx.secrets.pepper,
     uuid: () => ctx.uuid(),

@@ -4,7 +4,7 @@ import type { ApiClient, DeviceLookupResponse } from "../api/client";
 import { normalizeTotpCode, retryDelayText } from "../auth/helpers";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
-import { Field, Input } from "../ui/Form";
+import { Field, Input, Select } from "../ui/Form";
 import { KeyValue } from "../ui/KeyValue";
 import { PageHeader } from "../ui/PageHeader";
 import { formatDateTime } from "../ui/time";
@@ -51,6 +51,15 @@ export function deviceApprovalErrorMessage(error: unknown): string {
   return "操作失败，请稍后重试";
 }
 
+const DEVICE_TOKEN_LIFETIME_OPTIONS = [
+  { value: "3600", label: "1 小时" },
+  { value: "28800", label: "8 小时" },
+  { value: "86400", label: "1 天" },
+  { value: "604800", label: "7 天" },
+  { value: "2592000", label: "30 天" },
+] as const;
+const DEFAULT_DEVICE_TOKEN_LIFETIME = "604800";
+
 function scopePillClass(scope: string): string {
   return scope === "config:write" ? "pill pill-danger" : "pill pill-info";
 }
@@ -65,6 +74,9 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
 
   const [userCode, setUserCode] = createSignal("");
   const [totpCode, setTotpCode] = createSignal("");
+  const [tokenLifetimeSeconds, setTokenLifetimeSeconds] = createSignal(
+    DEFAULT_DEVICE_TOKEN_LIFETIME,
+  );
   const [lookup, setLookup] = createSignal<DeviceLookupResponse | null>(null);
   const [outcome, setOutcome] = createSignal<"approved" | "denied" | null>(null);
   const [error, setError] = createSignal<string | null>(null);
@@ -80,9 +92,14 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
 
   const hasConfigWrite = () => lookup()?.scopes.includes("config:write") ?? false;
 
+  const resetTokenLifetime = () => {
+    setTokenLifetimeSeconds(DEFAULT_DEVICE_TOKEN_LIFETIME);
+  };
+
   const resetAll = () => {
     setUserCode("");
     setTotpCode("");
+    setTokenLifetimeSeconds(DEFAULT_DEVICE_TOKEN_LIFETIME);
     setLookup(null);
     setOutcome(null);
     setError(null);
@@ -94,6 +111,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     if (lookup() !== null) {
       setLookup(null);
       setTotpCode("");
+      resetTokenLifetime();
     }
     setOutcome(null);
     setError(null);
@@ -103,6 +121,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     if (lookupPending()) return;
     setError(null);
     setOutcome(null);
+    resetTokenLifetime();
     if (userCodeDigits(userCode()).length !== 8) {
       setLookup(null);
       setTotpCode("");
@@ -132,7 +151,7 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
     }
     setApprovePending(true);
     try {
-      await client.approveDevice(userCode(), totpCode());
+      await client.approveDevice(userCode(), totpCode(), Number(tokenLifetimeSeconds()));
       setTotpCode("");
       setOutcome("approved");
     } catch (caught) {
@@ -249,6 +268,24 @@ export function DeviceApprovePage(props: { client?: ApiClient }) {
                 void submitApprove();
               }}
             >
+              <Field
+                label="令牌有效期"
+                id="device-token-lifetime"
+                required
+                help="到期后自动失效，需要重新授权。"
+              >
+                <Select
+                  id="device-token-lifetime"
+                  name="expiresInSeconds"
+                  value={tokenLifetimeSeconds()}
+                  disabled={pending()}
+                  onChange={(event) => setTokenLifetimeSeconds(event.currentTarget.value)}
+                >
+                  <For each={DEVICE_TOKEN_LIFETIME_OPTIONS}>
+                    {(option) => <option value={option.value}>{option.label}</option>}
+                  </For>
+                </Select>
+              </Field>
               <Field
                 label="动态验证码"
                 id="device-totp-code"

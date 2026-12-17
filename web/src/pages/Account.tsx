@@ -14,7 +14,7 @@ import {
 import { useAuth } from "../auth/context";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
-import { Checkbox, Field, Input } from "../ui/Form";
+import { Checkbox, Field, Input, Select } from "../ui/Form";
 import { CodeBlock } from "../ui/CodeBlock";
 import { Dialog } from "../ui/Dialog";
 import { ErrorState } from "../ui/ErrorState";
@@ -81,6 +81,16 @@ function ConfirmDialog(props: {
 export const KEYCHAIN_COMMAND_PREFIX =
   "security add-generic-password -U -s forge-relay -a debug-api-key -w";
 
+const API_KEY_EXPIRY_OPTIONS = [
+  { value: "3600", label: "1 小时" },
+  { value: "28800", label: "8 小时" },
+  { value: "86400", label: "1 天" },
+  { value: "604800", label: "7 天" },
+  { value: "2592000", label: "30 天" },
+  { value: "7776000", label: "90 天" },
+] as const;
+const DEFAULT_API_KEY_EXPIRY_SECONDS = "2592000";
+
 export function keychainCommandFor(apiKey: string): string {
   return `${KEYCHAIN_COMMAND_PREFIX} '${apiKey}'`;
 }
@@ -94,7 +104,7 @@ export function CreateApiKeyDialog(props: {
   const client = props.client ?? defaultApi;
   const toast = useToast();
   const [name, setName] = createSignal("");
-  const [expiresDays, setExpiresDays] = createSignal("30");
+  const [expiresSeconds, setExpiresSeconds] = createSignal(DEFAULT_API_KEY_EXPIRY_SECONDS);
   const [code, setCode] = createSignal("");
   const [debugScope, setDebugScope] = createSignal(true);
   const [pending, setPending] = createSignal(false);
@@ -123,9 +133,8 @@ export function CreateApiKeyDialog(props: {
       setError("请输入密钥名称");
       return;
     }
-    const days = Number(expiresDays());
-    if (!Number.isInteger(days) || days < 1 || days > 90) {
-      setError("有效期必须是 1–90 天之间的整数");
+    if (!API_KEY_EXPIRY_OPTIONS.some((option) => option.value === expiresSeconds())) {
+      setError("请选择有效期");
       return;
     }
     if (!debugScope()) {
@@ -142,7 +151,7 @@ export function CreateApiKeyDialog(props: {
       const created = await client.createApiKey({
         name: trimmedName,
         code: code(),
-        expiresInDays: days,
+        expiresInSeconds: Number(expiresSeconds()),
       });
       setResult(created);
       setCode("");
@@ -216,23 +225,18 @@ export function CreateApiKeyDialog(props: {
                 />
               </span>
             </Field>
-            <Field
-              label="有效期（天）"
-              id="api-key-expiry"
-              required
-              help="1–90 天，默认 30 天；到期后自动失效。"
-            >
-              <Input
+            <Field label="有效期" id="api-key-expiry" required help="到期后自动失效。">
+              <Select
                 id="api-key-expiry"
-                name="expiresInDays"
-                type="number"
-                min={1}
-                max={90}
-                step={1}
-                value={expiresDays()}
+                name="expiresInSeconds"
+                value={expiresSeconds()}
                 disabled={pending()}
-                onInput={(event) => setExpiresDays(event.currentTarget.value)}
-              />
+                onChange={(event) => setExpiresSeconds(event.currentTarget.value)}
+              >
+                <For each={API_KEY_EXPIRY_OPTIONS}>
+                  {(option) => <option value={option.value}>{option.label}</option>}
+                </For>
+              </Select>
             </Field>
             <Field
               label="验证器验证码"
@@ -1015,7 +1019,14 @@ export function AccountPage(props: { client?: ApiClient }) {
                     <td>
                       <Show
                         when={key.revokedAt !== null}
-                        fallback={<span class="pill pill-success">有效</span>}
+                        fallback={
+                          <Show
+                            when={key.expiresAt <= Date.now()}
+                            fallback={<span class="pill pill-success">有效</span>}
+                          >
+                            <span class="pill pill-warning">已过期</span>
+                          </Show>
+                        }
                       >
                         <span class="pill pill-danger">已吊销</span>
                       </Show>

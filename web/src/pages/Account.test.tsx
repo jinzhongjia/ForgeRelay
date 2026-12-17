@@ -61,7 +61,16 @@ describe("CreateApiKeyDialog", () => {
     // Scope checkbox is checked by default; expiry defaults to 30 days.
     const scope = screen.getByLabelText(/debug:read/) as HTMLInputElement;
     expect(scope.checked).toBe(true);
-    expect(inputById("api-key-expiry").value).toBe("30");
+    const expiry = inputById("api-key-expiry") as unknown as HTMLSelectElement;
+    expect(expiry.value).toBe("2592000");
+    expect(Array.from(expiry.options).map((option) => option.textContent)).toEqual([
+      "1 小时",
+      "8 小时",
+      "1 天",
+      "7 天",
+      "30 天",
+      "90 天",
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: /创建密钥/ }));
 
@@ -71,13 +80,51 @@ describe("CreateApiKeyDialog", () => {
     expect(document.body.textContent).toContain(
       `security add-generic-password -U -s forge-relay -a debug-api-key -w '${API_KEY}'`,
     );
-    expect(calls[0]!.body).toEqual({ name: "本机调试", code: "123456", expiresInDays: 30 });
+    expect(calls[0]!.body).toEqual({ name: "本机调试", code: "123456", expiresInSeconds: 2592000 });
     expect(onCreated).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).not.toContain(API_KEY);
     expect(document.body.textContent).not.toContain("security add-generic-password");
+  });
+
+  it("sends the selected Select lifetime in seconds", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({
+          url,
+          body: init?.body !== undefined ? JSON.parse(String(init.body)) : null,
+        });
+        if (url === "/panel/api/account/api-keys") {
+          return fakeResponse(200, {
+            ok: true,
+            apiKey: API_KEY,
+            id: "key-1",
+            prefix: API_KEY.slice(0, 12),
+            name: "short",
+            scopes: ["debug:read"],
+            expiresAt: now + 3_600_000,
+            createdAt: now,
+          });
+        }
+        return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
+      }),
+    );
+    render(() => <CreateApiKeyDialog open={true} onClose={() => undefined} />);
+    fireEvent.input(inputById("api-key-name"), { target: { value: "short" } });
+    fireEvent.input(inputById("api-key-code"), { target: { value: "123456" } });
+    const expiry = inputById("api-key-expiry") as unknown as HTMLSelectElement;
+    fireEvent.change(expiry, { target: { value: "3600" } });
+    expect(expiry.value).toBe("3600");
+    fireEvent.click(screen.getByRole("button", { name: /创建密钥/ }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === "/panel/api/account/api-keys")).toBe(true);
+    });
+    expect(calls[0]!.body).toEqual({ name: "short", code: "123456", expiresInSeconds: 3600 });
   });
 });
 
@@ -151,6 +198,56 @@ describe("AccountPage data sections", () => {
     expect(document.body.textContent).toContain("frk_test_sec");
     expect(document.body.textContent).toContain("从未使用");
     expect(screen.getByText("退出其他所有会话")).not.toBeNull();
+  });
+});
+
+describe("AccountPage API key expiry display", () => {
+  it("shows sub-day lifetimes in hours/minutes and marks expired keys as expired", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/panel/api/account/sessions") return fakeResponse(200, { sessions: [] });
+        if (url === "/panel/api/account/api-keys") {
+          return fakeResponse(200, {
+            apiKeys: [
+              {
+                id: "key-hour",
+                name: "one-hour",
+                prefix: "frk_hour_sec",
+                scopes: ["debug:read"],
+                expiresAt: Date.now() + 3_600_000,
+                lastUsedAt: null,
+                lastUsedIp: null,
+                createdAt: Date.now() - 60_000,
+                revokedAt: null,
+              },
+              {
+                id: "key-expired",
+                name: "expired-key",
+                prefix: "frk_expired_",
+                scopes: ["config:read"],
+                expiresAt: Date.now() - 3_600_000,
+                lastUsedAt: null,
+                lastUsedIp: null,
+                createdAt: Date.now() - 2 * 86_400_000,
+                revokedAt: null,
+              },
+            ],
+          });
+        }
+        return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
+      }),
+    );
+    render(() => <AccountPage />);
+    await waitFor(() => {
+      expect(screen.getByText("one-hour")).not.toBeNull();
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("已过期");
+    expect(text).not.toContain("0 天");
+    expect(/分钟前|分钟后|小时前|小时后/.test(text)).toBe(true);
+    expect(screen.getByText("已过期").className).toContain("pill-warning");
   });
 });
 

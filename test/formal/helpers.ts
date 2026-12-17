@@ -314,7 +314,7 @@ export async function makePrincipals(
     const created = await createApiKey(ctx.sql, {
       accountId,
       name: `formal-${ctx.uuid()}`,
-      expiresInDays: 30,
+      expiresInSeconds: 2_592_000,
       nowMs: now,
       pepper: ctx.secrets.pepper,
       uuid: () => ctx.uuid(),

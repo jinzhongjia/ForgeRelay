@@ -6,7 +6,7 @@ description: Read, validate and save ForgeRelay Hub project configs (GitHub trig
 # ForgeRelay config via the agent API
 
 Hub base URL: `$FORGERELAY_URL` (default `https://paseo-forge-relay.nvimer.org`).
-Token file: `~/.config/forgerelay/token` (a `frk_...` Bearer token, mode 600, valid 30 days). Never print the token.
+Token file: `~/.config/forgerelay/token` (a `frk_...` Bearer token, mode 600). Its lifetime is chosen by the human at approval (1 h / 8 h / 1 d / 7 d / 30 d, default 7 days) and reported as `expires_in` seconds; never assume a fixed lifetime — rely on `expires_in` and re-authorize when an API call returns HTTP 401. Never print the token.
 
 ```bash
 BASE=${FORGERELAY_URL:-https://paseo-forge-relay.nvimer.org}
@@ -28,7 +28,10 @@ curl -sS -X POST "$BASE/api/device/token" -H 'content-type: application/json' -d
 ```
 
 `authorization_pending`: keep polling. `slow_down`: add 5 s. `access_denied` / `expired_token`: stop and tell the user.
-On success: `umask 077; mkdir -p ~/.config/forgerelay; printf %s "$TOKEN" > ~/.config/forgerelay/token`.
+On success: save `access_token` and note `expires_in` seconds from the response
+(the lifetime was selected by the human at approval; it varies). Write the token with
+`umask 077; mkdir -p ~/.config/forgerelay; printf %s "$TOKEN" > ~/.config/forgerelay/token`.
+If any later `/api/v1` call returns HTTP 401 (expired or revoked), repeat this section to get a new token.
 
 ## 2. Gather facts before writing anything
 

@@ -618,6 +618,7 @@ const EXPECTED: Record<string, TableSpec> = {
       "created_at",
       "expires_at",
       "decided_at",
+      "token_lifetime_seconds",
     ],
     api: ["client_name", "scopes", "client_ip", "created_at", "expires_at"],
     debug: [],
@@ -873,6 +874,7 @@ async function seedCanaries(ctx: TestContext): Promise<{
     created_at: now - 5000,
     expires_at: now + 600_000,
     decided_at: N("device_authorizations", "decided_at"),
+    token_lifetime_seconds: N("device_authorizations", "token_lifetime_seconds"),
   });
   canaryStrings.set("device_authorizations.created_at", String(now - 5000));
   canaryStrings.set("device_authorizations.expires_at", String(now + 600_000));

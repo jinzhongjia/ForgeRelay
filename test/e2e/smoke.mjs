@@ -1182,7 +1182,7 @@ async function main() {
         const createRes = await panelPostJson(
           base,
           "/panel/api/account/api-keys",
-          { name: "e2e-debug-pull", code: await nextTotpCode(), expiresInDays: 7 },
+          { name: "e2e-debug-pull", code: await nextTotpCode(), expiresInSeconds: 604800 },
           { cookie: sessionCookie },
         );
         const createText = await createRes.text();
@@ -1310,7 +1310,7 @@ async function main() {
         const createRes = await panelPostJson(
           base,
           "/panel/api/account/api-keys",
-          { name: "e2e-data-pull", code: await nextTotpCode(), expiresInDays: 7 },
+          { name: "e2e-data-pull", code: await nextTotpCode(), expiresInSeconds: 604800 },
           { cookie: sessionCookie },
         );
         const createText = await createRes.text();

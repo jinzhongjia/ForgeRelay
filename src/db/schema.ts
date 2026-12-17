@@ -75,6 +75,10 @@ import type { Sql } from "./sql";
 // debounce_started_at (first push of the burst), push_updated_at
 // (pull_request.updated_at epoch ms), push_before_sha, push_head_sha (all
 // validated 40/64-hex payload SHAs; invalid payload values are stored NULL).
+// Schema v18 (additive, nullable): device_authorizations.token_lifetime_seconds
+// — the human-chosen device-token lifetime (seconds, exact allowlist) stored
+// on the authorization row when approved. NULL means a row approved before
+// this migration (or a tampered value) and falls back to 7 days, never longer.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -287,7 +291,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -807,6 +811,16 @@ function migrateV17(sql: Sql): void {
   }
 }
 
+/**
+ * v18 migration (additive only, idempotent): chosen device-token lifetime on
+ * device_authorizations. Existing rows keep NULL (callers fall back to 7d).
+ */
+function migrateV18(sql: Sql): void {
+  if (!columnNames(sql, "device_authorizations").has("token_lifetime_seconds")) {
+    sql.run("ALTER TABLE device_authorizations ADD COLUMN token_lifetime_seconds INTEGER");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -825,6 +839,7 @@ export function migrate(sql: Sql): void {
   migrateV15(sql);
   migrateV16(sql);
   migrateV17(sql);
+  migrateV18(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

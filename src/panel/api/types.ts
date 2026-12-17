@@ -248,8 +248,8 @@ export interface CreateApiKeyRequest {
   name: string;
   /** Fresh TOTP code (required). */
   code: string;
-  /** 1–90 days; defaults to 30 server-side. */
-  expiresInDays?: number;
+  /** Allowed lifetimes in seconds: 3600, 28800, 86400, 604800, 2592000, 7776000; defaults to 30d. */
+  expiresInSeconds?: number;
 }
 
 /**

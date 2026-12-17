@@ -1139,7 +1139,7 @@ describe("auth: API keys", () => {
     ctx.clock.advance(30_000);
     const createdRes = await client.post(
       "/panel/api/account/api-keys",
-      { name: "debug-pull", code: await totpFor(secret, ctx.now()), expiresInDays: 7 },
+      { name: "debug-pull", code: await totpFor(secret, ctx.now()), expiresInSeconds: 604_800 },
       { cookie: sessionCookie, ip: "203.0.113.5" },
     );
     expect(createdRes.status).toBe(200);
@@ -1251,7 +1251,7 @@ describe("auth: API keys", () => {
     ctx.clock.advance(30_000);
     const createdRes = await client.post(
       "/panel/api/account/api-keys",
-      { name: "short-lived", code: await totpFor(secret, ctx.now()), expiresInDays: 1 },
+      { name: "short-lived", code: await totpFor(secret, ctx.now()), expiresInSeconds: 86_400 },
       { cookie: sessionCookie },
     );
     expect(createdRes.status).toBe(200);
@@ -1272,6 +1272,96 @@ describe("auth: API keys", () => {
     });
     expect(expired.status).toBe(401);
     await readBody(expired, "apikey/expiry-rejected");
+  });
+
+  it("supports each allowed lifetime, defaults to 30d by omission, and rejects invalid values or the old field", async () => {
+    const ctx = makeTestContext();
+    const { client } = setupClient(ctx);
+    const { secret, sessionCookie } = await runSetupFlow(client, ctx);
+
+    const create = async (
+      label: string,
+      extra: Record<string, unknown>,
+    ): Promise<Record<string, unknown> | { status: number; body: any }> => {
+      ctx.clock.advance(30_000);
+      const res = await client.post(
+        "/panel/api/account/api-keys",
+        { name: label, code: await totpFor(secret, ctx.now()), ...extra },
+        { cookie: sessionCookie },
+      );
+      const body = (await readBody<any>(res, `apikey/lifetime-${label}`)).json;
+      if (res.status === 200 && typeof body.apiKey === "string") {
+        registerSecret(body.apiKey);
+        responseRegistry[responseRegistry.length - 1]?.allowed.add(body.apiKey);
+      }
+      return res.status === 200 ? body : { status: res.status, body };
+    };
+
+    const defaultKey = (await create("default", {})) as Record<string, unknown>;
+    expect(defaultKey.expiresAt).toBe(ctx.now() + 2_592_000_000);
+
+    for (const seconds of [3_600, 28_800, 86_400, 604_800, 2_592_000, 7_776_000]) {
+      const created = (await create(`ok-${seconds}`, { expiresInSeconds: seconds })) as Record<
+        string,
+        unknown
+      >;
+      expect(created.expiresAt, `lifetime ${seconds}`).toBe(ctx.now() + seconds * 1000);
+    }
+
+    const countBefore = ctx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM api_keys")?.n ?? 0;
+    const invalid: Record<string, unknown>[] = [
+      { expiresInSeconds: 0 },
+      { expiresInSeconds: -3_600 },
+      { expiresInSeconds: 3_601 },
+      { expiresInSeconds: 3_600.5 },
+      { expiresInSeconds: "3600" },
+      { expiresInDays: 7 },
+    ];
+    for (const extra of invalid) {
+      ctx.clock.advance(30_000);
+      const res = await client.post(
+        "/panel/api/account/api-keys",
+        { name: "invalid", code: await totpFor(secret, ctx.now()), ...extra },
+        { cookie: sessionCookie },
+      );
+      expect(res.status, JSON.stringify(extra)).toBe(400);
+      const body = (await readBody<any>(res, "apikey/lifetime-invalid")).json;
+      expect(body.error.code).toBe("validation_failed");
+    }
+    expect(ctx.sql.one("SELECT COUNT(*) AS n FROM api_keys")).toMatchObject({ n: countBefore });
+  });
+
+  it("a 1h API key stops working exactly at expires_at", async () => {
+    const ctx = makeTestContext();
+    const { client } = setupClient(ctx);
+    const { secret, sessionCookie } = await runSetupFlow(client, ctx);
+    ctx.clock.advance(30_000);
+    const createdRes = await client.post(
+      "/panel/api/account/api-keys",
+      { name: "one-hour", code: await totpFor(secret, ctx.now()), expiresInSeconds: 3_600 },
+      { cookie: sessionCookie },
+    );
+    expect(createdRes.status).toBe(200);
+    const created = (await readBody<any>(createdRes, "apikey/one-hour-create")).json;
+    const key = created.apiKey as string;
+    registerSecret(key);
+    responseRegistry[responseRegistry.length - 1]?.allowed.add(key);
+    const expiresAt = ctx.now() + 3_600_000;
+    expect(created.expiresAt).toBe(expiresAt);
+
+    ctx.clock.set(expiresAt - 1);
+    const before = await client.get("/panel/api/debug/tables", {
+      headers: { authorization: `Bearer ${key}` },
+    });
+    expect(before.status).toBe(200);
+    await readBody(before, "apikey/one-hour-before");
+
+    ctx.clock.set(expiresAt);
+    const atExpiry = await client.get("/panel/api/debug/tables", {
+      headers: { authorization: `Bearer ${key}` },
+    });
+    expect(atExpiry.status).toBe(401);
+    await readBody(atExpiry, "apikey/one-hour-at-expiry");
   });
 });
 

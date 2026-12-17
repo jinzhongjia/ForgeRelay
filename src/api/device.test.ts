@@ -118,6 +118,23 @@ describe("POST /api/device/code", () => {
     expect(ctx.sql.one("SELECT COUNT(*) AS n FROM device_authorizations")).toMatchObject({ n: 0 });
   });
 
+  it("refuses any lifetime hint from the requesting client (strict schema)", async () => {
+    const ctx = makeTestContext();
+    const bodies: unknown[] = [
+      { client_name: "ok", scopes: ["config:read"], expires_in: 604_800 },
+      { client_name: "ok", scopes: ["config:read"], expiresInSeconds: 86_400 },
+      { client_name: "ok", scopes: ["config:read"], token_lifetime_seconds: 28_800 },
+    ];
+    let i = 0;
+    for (const body of bodies) {
+      i += 1;
+      const res = await handleDeviceRequest(ctx, codeRequest(body, `203.0.113.${80 + i}`));
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(((await res.json()) as Record<string, unknown>).error).toBe("invalid_request");
+    }
+    expect(ctx.sql.one("SELECT COUNT(*) AS n FROM device_authorizations")).toMatchObject({ n: 0 });
+  });
+
   it("requires JSON content type and enforces the 4 KiB body limit", async () => {
     const ctx = makeTestContext();
     const form = new Request("https://hub.test/api/device/code", {
@@ -238,7 +255,7 @@ describe("POST /api/device/token poll", () => {
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.access_token).toMatch(/^frk_[A-Za-z0-9_-]{43}$/);
     expect(body.token_type).toBe("Bearer");
-    expect(body.expires_in).toBe(2_592_000);
+    expect(body.expires_in).toBe(604_800);
     expect(body.scope).toBe("config:read config:write");
 
     const keys = ctx.sql.all<{
@@ -252,7 +269,7 @@ describe("POST /api/device/token poll", () => {
     expect(keys[0]?.name).toBe("device: test-agent");
     expect(keys[0]?.account_id).toBe(accountId);
     expect(parseScopes(keys[0]?.scopes ?? "[]")).toEqual(["config:read", "config:write"]);
-    expect(keys[0]?.expires_at).toBe(ctx.now() + 30 * 24 * 60 * 60_000);
+    expect(keys[0]?.expires_at).toBe(ctx.now() + 604_800 * 1000);
     // Device row consumed in the same exchange.
     expect(ctx.sql.one("SELECT COUNT(*) AS n FROM device_authorizations")).toMatchObject({ n: 0 });
 
@@ -267,6 +284,8 @@ describe("POST /api/device/token poll", () => {
     expect(auditRows).toHaveLength(1);
     expect(auditRows[0]?.actor).toBe(`token:${prefix}`);
     expect(auditRows[0]?.detail).toContain(prefix);
+    const detail = JSON.parse(String(auditRows[0]?.detail)) as Record<string, unknown>;
+    expect(detail.expiresAt).toBe(keys[0]?.expires_at);
     const dump = dumpSecrets(ctx);
     expect(dump).not.toContain(token);
     expect(dump).not.toContain(device_code);
@@ -306,6 +325,145 @@ describe("POST /api/device/token poll", () => {
     expect(((await expiredRes.json()) as Record<string, unknown>).error).toBe("expired_token");
     expect(ctx.sql.one("SELECT COUNT(*) AS n FROM device_authorizations")).toMatchObject({ n: 0 });
     expect(ctx.sql.one("SELECT COUNT(*) AS n FROM api_keys")).toMatchObject({ n: 0 });
+  });
+
+  it("uses the approved row lifetime for every allowed value (expires_in, expires_at, audit agree)", async () => {
+    for (const lifetime of [3_600, 28_800, 86_400, 604_800, 2_592_000]) {
+      const ctx = makeTestContext();
+      const accountId = seedAccount(ctx);
+      const { device_code } = await issueCode(
+        ctx,
+        ["config:read"],
+        `203.0.113.${100 + (lifetime % 50)}`,
+      );
+      ctx.sql.run(
+        "UPDATE device_authorizations SET status = 'approved', account_id = ?, decided_at = ?, token_lifetime_seconds = ?",
+        accountId,
+        ctx.now(),
+        lifetime,
+      );
+      const res = await handleDeviceRequest(ctx, tokenRequest(device_code, "203.0.113.10"));
+      expect(res.status, `lifetime ${lifetime}`).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.expires_in, `lifetime ${lifetime}`).toBe(lifetime);
+      const key = ctx.sql.one<{ expires_at: number }>(
+        "SELECT expires_at FROM api_keys WHERE account_id = ?",
+        accountId,
+      );
+      expect(key?.expires_at, `stored expires_at ${lifetime}`).toBe(ctx.now() + lifetime * 1000);
+      const audit = ctx.sql.one<{ detail: string }>(
+        "SELECT detail FROM audit_log WHERE action = 'device.token_issued'",
+      );
+      const detail = JSON.parse(String(audit?.detail)) as Record<string, unknown>;
+      expect(detail.expiresAt, `audit expiry ${lifetime}`).toBe(key?.expires_at);
+      expect(detail.expiresInSeconds, `audit lifetime ${lifetime}`).toBe(lifetime);
+    }
+  });
+
+  it("NULL or tampered row lifetimes fall back to 7 days, never longer", async () => {
+    const tampered: Array<number | string | null> = [
+      null,
+      7_776_000,
+      0,
+      -3_600,
+      3_601,
+      3_600.5,
+      "not-a-number",
+    ];
+    for (const raw of tampered) {
+      const ctx = makeTestContext();
+      const accountId = seedAccount(ctx);
+      const { device_code } = await issueCode(
+        ctx,
+        ["config:read"],
+        `203.0.113.${150 + tampered.indexOf(raw)}`,
+      );
+      ctx.sql.run(
+        "UPDATE device_authorizations SET status = 'approved', account_id = ?, decided_at = ?, token_lifetime_seconds = ?",
+        accountId,
+        ctx.now(),
+        raw,
+      );
+      const res = await handleDeviceRequest(ctx, tokenRequest(device_code, "203.0.113.10"));
+      expect(res.status, `raw ${String(raw)}`).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.expires_in, `fallback ${String(raw)}`).toBe(604_800);
+      const key = ctx.sql.one<{ expires_at: number }>(
+        "SELECT expires_at FROM api_keys WHERE account_id = ?",
+        accountId,
+      );
+      expect(key?.expires_at, `fallback expires_at ${String(raw)}`).toBe(
+        ctx.now() + 604_800 * 1000,
+      );
+    }
+  });
+
+  it("a 1h device token stops working exactly at expires_at", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const { device_code } = await issueCode(ctx, ["config:read"], "203.0.113.190");
+    ctx.sql.run(
+      "UPDATE device_authorizations SET status = 'approved', account_id = ?, decided_at = ?, token_lifetime_seconds = 3600",
+      accountId,
+      ctx.now(),
+    );
+    const issuedAt = ctx.now();
+    const res = await handleDeviceRequest(ctx, tokenRequest(device_code, "203.0.113.10"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.expires_in).toBe(3_600);
+    const key = ctx.sql.one<{ expires_at: number }>(
+      "SELECT expires_at FROM api_keys WHERE account_id = ?",
+      accountId,
+    );
+    expect(key?.expires_at).toBe(issuedAt + 3_600_000);
+
+    const { handleV1Request } = await import("./v1");
+    const callWhoami = (nowMs: number) => {
+      ctx.clock.set(nowMs);
+      return handleV1Request(
+        ctx,
+        new Request("https://hub.test/api/v1/whoami", {
+          headers: { authorization: `Bearer ${String(body.access_token)}` },
+        }),
+      );
+    };
+    expect((await callWhoami(issuedAt + 3_599_999)).status).toBe(200);
+    expect((await callWhoami(issuedAt + 3_600_000)).status).toBe(401);
+  });
+
+  it("re-reads the row in the issuing transaction and never issues a stale lifetime", async () => {
+    const ctx = makeTestContext();
+    const accountId = seedAccount(ctx);
+    const { device_code } = await issueCode(ctx, ["config:read"], "203.0.113.191");
+    // Peek sees 30d, then the row is changed to 1h before the transaction body runs.
+    ctx.sql.run(
+      "UPDATE device_authorizations SET status = 'approved', account_id = ?, decided_at = ?, token_lifetime_seconds = ?",
+      accountId,
+      ctx.now(),
+      2_592_000,
+    );
+    const baseSql = ctx.sql;
+    let mutated = false;
+    ctx.sql = {
+      ...baseSql,
+      transaction<T>(fn: () => T): T {
+        if (!mutated) {
+          mutated = true;
+          baseSql.run("UPDATE device_authorizations SET token_lifetime_seconds = 3600");
+        }
+        return baseSql.transaction(fn);
+      },
+    };
+    const res = await handleDeviceRequest(ctx, tokenRequest(device_code, "203.0.113.10"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.expires_in).toBe(3_600);
+    const key = ctx.sql.one<{ expires_at: number }>(
+      "SELECT expires_at FROM api_keys WHERE account_id = ?",
+      accountId,
+    );
+    expect(key?.expires_at).toBe(ctx.now() + 3_600_000);
   });
 
   it("rate-limits token polls at 60/min per IP", async () => {

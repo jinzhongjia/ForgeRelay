@@ -7,6 +7,7 @@ import {
   createDeviceAuthorization,
   deleteDeviceAuthorization,
   deviceRowScopes,
+  effectiveDeviceTokenLifetimeSeconds,
   evaluateDevicePoll,
   formatUserCode,
   getDeviceAuthorizationByDeviceCodeHash,
@@ -16,7 +17,6 @@ import {
   recordDevicePoll,
   validateClientName,
   DEVICE_POLL_INTERVAL_MS,
-  DEVICE_TOKEN_EXPIRY_DAYS,
   type DevicePollDecision,
 } from "../auth/device";
 import { apiErrorResponse, apiJsonResponse, readBoundedJsonBody } from "./http";
@@ -152,7 +152,12 @@ type TokenOutcome =
   | { kind: "access_denied" }
   | { kind: "slow_down" }
   | { kind: "authorization_pending" }
-  | { kind: "approved"; minted: CreatedApiKey; scopes: string[] };
+  | {
+      kind: "approved";
+      minted: CreatedApiKey;
+      scopes: string[];
+      expiresInSeconds: number;
+    };
 
 export async function handleDeviceToken(ctx: HubContext, request: Request): Promise<Response> {
   const secrets = hubSecretsUnconfigured(ctx);
@@ -181,13 +186,16 @@ export async function handleDeviceToken(ctx: HubContext, request: Request): Prom
   // in-transaction re-read still says "approved". A lost race discards
   // the minted key unreturned, so issuance stays exactly-once.
   let minted: CreatedApiKey | undefined;
+  let mintedLifetimeSeconds: number | undefined;
   if (peekDecision.kind === "approved" && peek !== undefined && peek.account_id !== null) {
     const scopes = deviceRowScopes(peek);
     if (scopes.length > 0) {
+      const lifetimeSeconds = effectiveDeviceTokenLifetimeSeconds(peek.token_lifetime_seconds);
+      mintedLifetimeSeconds = lifetimeSeconds;
       minted = await mintApiKey({
         accountId: peek.account_id,
         name: `device: ${peek.client_name}`,
-        expiresInDays: DEVICE_TOKEN_EXPIRY_DAYS,
+        expiresInSeconds: lifetimeSeconds,
         nowMs: ctx.now(),
         pepper,
         uuid: () => ctx.uuid(),
@@ -220,10 +228,22 @@ export async function handleDeviceToken(ctx: HubContext, request: Request): Prom
         recordDevicePoll(ctx.sql, fresh!.id, { lastPollAt: decision.lastPollAt });
         return { kind: "authorization_pending" };
       case "approved": {
-        if (minted === undefined || fresh!.account_id === null) {
+        if (
+          minted === undefined ||
+          fresh!.account_id === null ||
+          mintedLifetimeSeconds === undefined
+        ) {
           return { kind: "invalid_grant" };
         }
         const scopes = deviceRowScopes(fresh!);
+        // The freshly re-read row is authoritative. If its lifetime changed
+        // between the peek and this transaction, never issue the pre-minted
+        // row with the stale expiry: re-anchor it to the fresh lifetime.
+        const expiresInSeconds = effectiveDeviceTokenLifetimeSeconds(fresh!.token_lifetime_seconds);
+        if (expiresInSeconds !== mintedLifetimeSeconds) {
+          minted.row.created_at = now;
+          minted.row.expires_at = now + expiresInSeconds * 1000;
+        }
         insertApiKeyRow(ctx.sql, minted.row);
         deleteDeviceAuthorization(ctx.sql, fresh!.id);
         // Audit carries the display prefix only — never the token.
@@ -231,10 +251,11 @@ export async function handleDeviceToken(ctx: HubContext, request: Request): Prom
           prefix: minted.row.prefix,
           clientName: fresh!.client_name,
           scopes,
+          expiresInSeconds,
           expiresAt: minted.row.expires_at,
           ip,
         });
-        return { kind: "approved", minted, scopes };
+        return { kind: "approved", minted, scopes, expiresInSeconds };
       }
     }
   });
@@ -244,7 +265,7 @@ export async function handleDeviceToken(ctx: HubContext, request: Request): Prom
       return apiJsonResponse({
         access_token: outcome.minted.key,
         token_type: "Bearer",
-        expires_in: DEVICE_TOKEN_EXPIRY_DAYS * 24 * 60 * 60,
+        expires_in: outcome.expiresInSeconds,
         scope: outcome.scopes.join(" "),
       });
     case "authorization_pending":

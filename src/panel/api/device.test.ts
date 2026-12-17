@@ -63,7 +63,11 @@ function rowById(ctx: TestContext, id: string) {
     status: string;
     account_id: string | null;
     decided_at: number | null;
-  }>("SELECT status, account_id, decided_at FROM device_authorizations WHERE id = ?", id);
+    token_lifetime_seconds: number | null;
+  }>(
+    "SELECT status, account_id, decided_at, token_lifetime_seconds FROM device_authorizations WHERE id = ?",
+    id,
+  );
 }
 
 describe("panel device approval: auth gates", () => {
@@ -90,7 +94,7 @@ describe("panel device approval: auth gates", () => {
     const created = await createApiKey(ctx.sql, {
       accountId: ctx.sql.one<{ id: string }>("SELECT id FROM accounts LIMIT 1")!.id,
       name: "debug-pull",
-      expiresInDays: 30,
+      expiresInSeconds: 2_592_000,
       nowMs: ctx.now(),
       pepper: ctx.secrets.pepper,
       uuid: () => ctx.uuid(),
@@ -223,12 +227,14 @@ describe("panel device approval: approve/deny", () => {
     expect(approved?.status).toBe("approved");
     expect(approved?.account_id).toBe(accountId);
     expect(approved?.decided_at).toBe(ctx.now());
+    expect(approved?.token_lifetime_seconds).toBe(604_800);
 
     const audits = auditRows(ctx).filter((r) => r.action === "device.approve");
     expect(audits).toHaveLength(1);
     const detail = JSON.parse(String(audits[0]?.detail)) as Record<string, unknown>;
     expect(detail.clientName).toBe("agent-one");
     expect(detail.scopes).toEqual(["config:read", "config:write"]);
+    expect(detail.tokenLifetimeSeconds).toBe(604_800);
     expect(typeof detail.ip).toBe("string");
     // (The 6-digit TOTP code is not substring-checked: it false-positives
     // inside uuids/timestamps — see test/auth-panel readBody note.)
@@ -259,6 +265,64 @@ describe("panel device approval: approve/deny", () => {
       "invalid_totp",
     );
     expect(rowById(ctx, second.id)?.status).toBe("pending");
+  });
+
+  it("stores every allowed device lifetime and audits it; rejects 90d and other invalid values before consuming TOTP", async () => {
+    for (const lifetime of [3_600, 28_800, 86_400, 604_800, 2_592_000]) {
+      const { ctx, client, cookie, secret, accountId } = await setupPanel();
+      const issued = await issueDevice(ctx, { clientName: `agent-${lifetime}` });
+      ctx.clock.advance(30_000);
+      const res = await client.post(
+        "/panel/api/device/approve",
+        {
+          userCode: issued.userCode,
+          totpCode: await totpFor(secret, ctx.now()),
+          expiresInSeconds: lifetime,
+        },
+        { cookie },
+      );
+      expect(res.status, `lifetime ${lifetime}`).toBe(200);
+      await readBody(res, `device-approve-lifetime-${lifetime}`);
+      const approved = rowById(ctx, issued.id);
+      expect(approved?.status).toBe("approved");
+      expect(approved?.account_id).toBe(accountId);
+      expect(approved?.token_lifetime_seconds).toBe(lifetime);
+      const audits = auditRows(ctx).filter((r) => r.action === "device.approve");
+      const detail = JSON.parse(String(audits[0]?.detail)) as Record<string, unknown>;
+      expect(detail.tokenLifetimeSeconds).toBe(lifetime);
+    }
+
+    const { ctx, client, cookie, secret } = await setupPanel();
+    const issued = await issueDevice(ctx, { clientName: "agent-invalid" });
+    ctx.clock.advance(30_000);
+    const code = await totpFor(secret, ctx.now());
+    const invalidPayloads: unknown[] = [
+      { userCode: issued.userCode, totpCode: code, expiresInSeconds: 7_776_000 },
+      { userCode: issued.userCode, totpCode: code, expiresInSeconds: 0 },
+      { userCode: issued.userCode, totpCode: code, expiresInSeconds: -3_600 },
+      { userCode: issued.userCode, totpCode: code, expiresInSeconds: 3_601 },
+      { userCode: issued.userCode, totpCode: code, expiresInSeconds: 3_600.5 },
+      { userCode: issued.userCode, totpCode: code, expiresInSeconds: "3600" },
+      { userCode: issued.userCode, totpCode: code, expiresInDays: 7 },
+    ];
+    for (const payload of invalidPayloads) {
+      const res = await client.post("/panel/api/device/approve", payload, { cookie });
+      expect(res.status, JSON.stringify(payload)).toBe(400);
+      const body = (await readBody<any>(res, "device-approve-invalid-lifetime")).json;
+      expect(body.error.code).toBe("validation_failed");
+      expect(rowById(ctx, issued.id)?.status).toBe("pending");
+      expect(rowById(ctx, issued.id)?.token_lifetime_seconds).toBeNull();
+    }
+    // Invalid lifetimes are rejected before TOTP verification, so the same
+    // fresh code still approves the request afterwards.
+    const ok = await client.post(
+      "/panel/api/device/approve",
+      { userCode: issued.userCode, totpCode: code, expiresInSeconds: 3_600 },
+      { cookie },
+    );
+    expect(ok.status).toBe(200);
+    await readBody(ok, "device-approve-after-invalid");
+    expect(rowById(ctx, issued.id)?.token_lifetime_seconds).toBe(3_600);
   });
 
   it("deny settles the row without TOTP; later lookup/approve are 404", async () => {

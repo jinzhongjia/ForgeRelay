@@ -1,6 +1,19 @@
 import { parseScopes } from "./apikeys";
 import type { Sql } from "../db/sql";
 import { base64urlEncode, hmacSha256Hex } from "../security/crypto";
+import {
+  DEVICE_TOKEN_DEFAULT_EXPIRY_SECONDS,
+  DEVICE_TOKEN_EXPIRY_SECONDS,
+  effectiveDeviceTokenLifetimeSeconds,
+  isAllowedDeviceTokenExpirySeconds,
+} from "./expiry";
+
+export {
+  DEVICE_TOKEN_DEFAULT_EXPIRY_SECONDS,
+  DEVICE_TOKEN_EXPIRY_SECONDS,
+  effectiveDeviceTokenLifetimeSeconds,
+  isAllowedDeviceTokenExpirySeconds,
+};
 
 // Device authorization storage + pure logic (spec §1/§2, RFC 8628 style).
 // An unenrolled agent calls POST /api/device/code, shows the user_code to
@@ -22,7 +35,6 @@ export const DEVICE_AUTHORIZATION_TTL_MS = 600_000; // expires_in: 600
 export const DEVICE_POLL_INTERVAL_MS = 5_000; // interval: 5
 export const DEVICE_SLOW_DOWN_INCREMENT_MS = 5_000;
 export const DEVICE_MAX_PENDING = 20;
-export const DEVICE_TOKEN_EXPIRY_DAYS = 30; // expires_in: 2592000
 
 export const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
 export const USER_CODE_LENGTH = 8;
@@ -43,11 +55,13 @@ export interface DeviceAuthorizationRow {
   created_at: number;
   expires_at: number;
   decided_at: number | null;
+  token_lifetime_seconds: number | null;
 }
 
 const DEVICE_COLUMNS =
   "id, device_code_hash, user_code_hash, client_name, scopes, status, " +
-  "account_id, client_ip, interval_ms, last_poll_at, created_at, expires_at, decided_at";
+  "account_id, client_ip, interval_ms, last_poll_at, created_at, expires_at, decided_at, " +
+  "token_lifetime_seconds";
 
 // --- Pure helpers ---------------------------------------------------------------
 
@@ -251,6 +265,7 @@ export async function createDeviceAuthorization(
       created_at: input.nowMs,
       expires_at: input.nowMs + DEVICE_AUTHORIZATION_TTL_MS,
       decided_at: null,
+      token_lifetime_seconds: null,
     };
     try {
       const outcome = sql.transaction((): "created" | "too_many_pending" => {
@@ -259,7 +274,7 @@ export async function createDeviceAuthorization(
           return "too_many_pending";
         }
         sql.run(
-          `INSERT INTO device_authorizations (${DEVICE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO device_authorizations (${DEVICE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           row.id,
           row.device_code_hash,
           row.user_code_hash,
@@ -273,6 +288,7 @@ export async function createDeviceAuthorization(
           row.created_at,
           row.expires_at,
           row.decided_at,
+          row.token_lifetime_seconds,
         );
         return "created";
       });
@@ -369,12 +385,14 @@ export function approveDeviceAuthorization(
   id: string,
   accountId: string,
   nowMs: number,
+  tokenLifetimeSeconds: number = DEVICE_TOKEN_DEFAULT_EXPIRY_SECONDS,
 ): boolean {
   const result = sql.run(
-    "UPDATE device_authorizations SET status = 'approved', account_id = ?, decided_at = ? " +
-      "WHERE id = ? AND status = 'pending' AND expires_at > ?",
+    "UPDATE device_authorizations SET status = 'approved', account_id = ?, decided_at = ?, " +
+      "token_lifetime_seconds = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
     accountId,
     nowMs,
+    tokenLifetimeSeconds,
     id,
     nowMs,
   );

@@ -151,8 +151,62 @@ describe("DeviceApprovePage", () => {
       expect(screen.getByText("已授权，可以回到 AI 客户端")).not.toBeNull();
     });
     const approveCall = calls.find((c) => c.url === "/panel/api/device/approve");
-    expect(approveCall?.body).toEqual({ userCode: "BCDF-GHJK", totpCode: "123456" });
+    expect(approveCall?.body).toEqual({
+      userCode: "BCDF-GHJK",
+      totpCode: "123456",
+      expiresInSeconds: 604800,
+    });
     expect(approveCall?.csrf).toBe("1");
+  });
+
+  it("shows 令牌有效期 above TOTP, sends the chosen lifetime, and resets to 7 天 for every new lookup and restart", async () => {
+    const calls = stubDeviceApi({ scopes: ["config:read"] });
+    render(() => <DeviceApprovePage />);
+
+    await lookupCode("BCDFGHJK");
+    const select = document.getElementById("device-token-lifetime") as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    expect(select.value).toBe("604800");
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "1 小时",
+      "8 小时",
+      "1 天",
+      "7 天",
+      "30 天",
+    ]);
+    expect(document.body.textContent).toContain("到期后自动失效，需要重新授权");
+    const totp = document.getElementById("device-totp-code")!;
+    expect(select.compareDocumentPosition(totp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: "3600" } });
+    expect(select.value).toBe("3600");
+    // Editing the code clears the lookup and resets the lifetime to 7 天.
+    fireEvent.input(inputById("device-user-code"), { target: { value: "BCDFGHJM" } });
+    await lookupCode("BCDFGHJK");
+    const selectAfterRelookup = document.getElementById(
+      "device-token-lifetime",
+    ) as HTMLSelectElement;
+    expect(selectAfterRelookup.value).toBe("604800");
+
+    fireEvent.change(selectAfterRelookup, { target: { value: "28800" } });
+    fireEvent.input(inputById("device-totp-code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "批准" }));
+    await waitFor(() => {
+      expect(screen.getByText("已授权，可以回到 AI 客户端")).not.toBeNull();
+    });
+    const approveCall = calls.find((c) => c.url === "/panel/api/device/approve");
+    expect(approveCall?.body).toEqual({
+      userCode: "BCDF-GHJK",
+      totpCode: "123456",
+      expiresInSeconds: 28800,
+    });
+
+    // Restart resets the lifetime for the next lookup too.
+    fireEvent.click(screen.getByRole("button", { name: "重新开始" }));
+    await lookupCode("BCDFGHJK");
+    expect((document.getElementById("device-token-lifetime") as HTMLSelectElement).value).toBe(
+      "604800",
+    );
   });
 
   it("denies a read-only request without the config:write warning", async () => {

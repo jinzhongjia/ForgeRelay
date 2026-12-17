@@ -4,6 +4,9 @@ import {
   approveDeviceAuthorization,
   createDeviceAuthorization,
   denyDeviceAuthorization,
+  DEVICE_TOKEN_DEFAULT_EXPIRY_SECONDS,
+  DEVICE_TOKEN_EXPIRY_SECONDS,
+  effectiveDeviceTokenLifetimeSeconds,
   evaluateDevicePoll,
   formatUserCode,
   generateDeviceCode,
@@ -37,6 +40,7 @@ function row(overrides: Partial<DeviceAuthorizationRow> = {}): DeviceAuthorizati
     created_at: 1_000,
     expires_at: 601_000,
     decided_at: null,
+    token_lifetime_seconds: null,
     ...overrides,
   };
 }
@@ -243,5 +247,37 @@ describe("device authorization storage", () => {
     expect(created.kind).toBe("too_many_pending");
     // The expired row was swept even though creation was refused.
     expect(ctx.sql.one("SELECT id FROM device_authorizations WHERE id = 'old'")).toBeUndefined();
+  });
+  it("approve stores the chosen lifetime; NULL/tampered lifetimes fall back to 7d", async () => {
+    expect(DEVICE_TOKEN_DEFAULT_EXPIRY_SECONDS).toBe(604_800);
+    expect([...DEVICE_TOKEN_EXPIRY_SECONDS]).toEqual([3_600, 28_800, 86_400, 604_800, 2_592_000]);
+    const ctx = makeTestContext();
+    for (const lifetime of DEVICE_TOKEN_EXPIRY_SECONDS) {
+      const created = await createDeviceAuthorization(ctx.sql, {
+        pepper: ctx.secrets.pepper,
+        nowMs: ctx.now(),
+        uuid: () => ctx.uuid(),
+        randomBytes: (n) => ctx.randomBytes(n),
+        clientName: "agent",
+        scopes: ["config:read"],
+        clientIp: null,
+      });
+      expect(created.kind).toBe("created");
+      if (created.kind !== "created") return;
+      expect(created.row.token_lifetime_seconds).toBeNull();
+      expect(
+        approveDeviceAuthorization(ctx.sql, created.row.id, "acct-1", ctx.now(), lifetime),
+      ).toBe(true);
+      expect(
+        ctx.sql.one<{ token_lifetime_seconds: number }>(
+          "SELECT token_lifetime_seconds FROM device_authorizations WHERE id = ?",
+          created.row.id,
+        )?.token_lifetime_seconds,
+      ).toBe(lifetime);
+    }
+    for (const raw of [null, undefined, 0, -3_600, 3_601, 3_600.5, "3600", 7_776_000]) {
+      expect(effectiveDeviceTokenLifetimeSeconds(raw), String(raw)).toBe(604_800);
+    }
+    expect(effectiveDeviceTokenLifetimeSeconds(3_600)).toBe(3_600);
   });
 });

@@ -22,7 +22,11 @@ curl -s -X POST https://hub.example.com/api/device/code \
 
 `scopes` must be `["config:read"]` or `["config:read","config:write"]`
 (`config:write` without `config:read`, and `debug:read`, are rejected).
-Rate limit: 10/min per IP; at most 20 pending authorizations at once.
+The request schema is strict: unknown fields — including any attempted
+lifetime field such as `expires_in` or `expiresInSeconds` — are rejected
+with 400 `invalid_request`; only the approving human chooses the token
+lifetime. Rate limit: 10/min per IP; at most 20 pending authorizations at
+once.
 
 ```json
 {
@@ -56,19 +60,25 @@ Poll at most once every `interval` seconds (raise the wait after a
 | Human denied it in the panel | `access_denied` |
 | 600s elapsed | `expired_token` |
 | Unknown or already-used code | `invalid_grant` |
-| Approved | `200 {"access_token":"frk_...", "token_type":"Bearer", "expires_in":2592000, "scope":"config:read config:write"}` |
+| Approved | `200 {"access_token":"frk_...", "token_type":"Bearer", "expires_in":604800, "scope":"config:read config:write"}` |
 
 The token is issued **exactly once**: a second poll with the same
-`device_code` returns `invalid_grant`. It expires after 30 days and can
-be revoked from the panel account page (like any API key). Store it in
-the agent's secret store — it is shown only once.
+`device_code` returns `invalid_grant`. `expires_in` is seconds and varies
+with the lifetime the approving human selected (1 h / 8 h / 1 d / 7 d /
+30 d; default 7 days). Rely on `expires_in` rather than assuming a fixed
+lifetime, and re-authorize (repeat this flow) whenever an API call returns
+HTTP 401. The token can also be revoked from the panel account page (like
+any API key). Store it in the agent's secret store — it is shown only
+once.
 
 ## 2. Human approval (panel)
 
 In the panel the operator opens `/panel/device`, enters the 8-character
-code, inspects the requesting client (name, scopes, IP, expiry), and
-approves with a fresh TOTP code — or denies. Approval requires a panel
-session, the CSRF header, and a valid, unreplayed TOTP code.
+code, inspects the requesting client (name, scopes, IP, expiry), chooses
+令牌有效期 (1 小时 / 8 小时 / 1 天 / 7 天 / 30 天, default 7 天; the token
+auto-expires and needs re-authorization afterwards), and approves with a
+fresh TOTP code — or denies. Approval requires a panel session, the CSRF
+header, and a valid, unreplayed TOTP code.
 
 ## 3. Config API (`/api/v1/*`, Bearer only)
 

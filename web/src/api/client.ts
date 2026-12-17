@@ -398,8 +398,17 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     lookupDevice: (userCode: string): Promise<DeviceLookupResponse> =>
       post("/device/lookup", { userCode }),
-    approveDevice: (userCode: string, totpCode: string): Promise<DeviceApproveResponse> =>
-      post("/device/approve", { userCode, totpCode }),
+    approveDevice: (
+      userCode: string,
+      totpCode: string,
+      expiresInSeconds?: number,
+    ): Promise<DeviceApproveResponse> =>
+      post(
+        "/device/approve",
+        expiresInSeconds === undefined
+          ? { userCode, totpCode }
+          : { userCode, totpCode, expiresInSeconds },
+      ),
     denyDevice: (userCode: string): Promise<DeviceDenyResponse> =>
       post("/device/deny", { userCode }),
 

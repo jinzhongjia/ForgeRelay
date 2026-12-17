@@ -1,9 +1,9 @@
 import { z } from "zod";
 import {
-  API_KEY_DEFAULT_EXPIRY_DAYS,
-  API_KEY_MAX_EXPIRY_DAYS,
-  API_KEY_MIN_EXPIRY_DAYS,
+  API_KEY_DEFAULT_EXPIRY_SECONDS,
+  API_KEY_EXPIRY_SECONDS,
   createApiKey,
+  isAllowedApiKeyExpirySeconds,
   getApiKey,
   listApiKeys,
   parseScopes,
@@ -440,11 +440,12 @@ export function handleListApiKeys(ac: PanelApiContext): Response {
 const createApiKeySchema = z.strictObject({
   name: z.string().min(1).max(100),
   code: z.string().min(1).max(64),
-  expiresInDays: z
+  expiresInSeconds: z
     .number()
     .int()
-    .min(API_KEY_MIN_EXPIRY_DAYS)
-    .max(API_KEY_MAX_EXPIRY_DAYS)
+    .refine(isAllowedApiKeyExpirySeconds, {
+      message: `expiresInSeconds must be one of ${API_KEY_EXPIRY_SECONDS.join(", ")}`,
+    })
     .optional(),
 });
 
@@ -467,7 +468,7 @@ export async function handleCreateApiKey(ac: PanelApiContext, rawBody: unknown):
   const created = await createApiKey(ac.ctx.sql, {
     accountId,
     name: input.name.trim(),
-    expiresInDays: input.expiresInDays ?? API_KEY_DEFAULT_EXPIRY_DAYS,
+    expiresInSeconds: input.expiresInSeconds ?? API_KEY_DEFAULT_EXPIRY_SECONDS,
     nowMs: ac.ctx.now(),
     pepper: pepperOf(ac),
     uuid: () => ac.ctx.uuid(),
