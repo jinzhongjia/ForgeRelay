@@ -71,6 +71,12 @@ export async function runRetention(ctx: HubContext): Promise<void> {
       runCutoff,
     );
     ctx.sql.run(
+      "DELETE FROM schedule_runs WHERE run_id IN (" +
+        `SELECT id FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?` +
+        ")",
+      runCutoff,
+    );
+    ctx.sql.run(
       `DELETE FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?`,
       runCutoff,
     );

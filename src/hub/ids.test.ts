@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { durableExecutionId, executionIdFor } from "./ids";
+import { durableExecutionId, executionIdFor, executionIdForSync } from "./ids";
 
 describe("executionIdFor", () => {
   it("is deterministic and UUID-v5-shaped", async () => {
@@ -15,6 +15,17 @@ describe("executionIdFor", () => {
     expect(await executionIdFor("run-1", 4, "fix", "step-run-1")).not.toBe(base);
     expect(await executionIdFor("run-1", 3, "review", "step-run-1")).not.toBe(base);
     expect(await executionIdFor("run-1", 3, "fix", "step-run-2")).not.toBe(base);
+  });
+
+  it("executionIdForSync matches the async id (used inside schedule transactions)", async () => {
+    for (const [runId, version, trigger, step] of [
+      ["run-1", 3, "fix", "step-1"],
+      ["run-9", "v7", "nightly", "s-2"],
+    ] as const) {
+      expect(executionIdForSync(runId, version, trigger, step)).toBe(
+        await executionIdFor(runId, version, trigger, step),
+      );
+    }
   });
 
   it("accepts numeric and string config versions identically", async () => {

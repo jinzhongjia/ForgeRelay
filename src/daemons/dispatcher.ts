@@ -522,7 +522,12 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
 
   const continuation = resolveContinuationKey(
     step.continuation,
-    { id: run.id, repo: run.repo_full_name, itemNumber: run.item_number },
+    {
+      id: run.id,
+      repo: run.repo_full_name,
+      itemNumber: run.item_number,
+      scheduleTriggerName: trigger.on === "schedule.tick" ? trigger.name : null,
+    },
     vars,
   );
   const continuationKey = continuation.key;

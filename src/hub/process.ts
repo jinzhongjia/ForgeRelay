@@ -34,7 +34,7 @@ import {
   supersededNotice,
 } from "./replies";
 import { enqueueTerminalNotifications, processDueNotifications } from "./notifications";
-import { WEBHOOK_RECEIVED_EVENT } from "../config/compile";
+import { SCHEDULE_TICK_EVENT, WEBHOOK_RECEIVED_EVENT } from "../config/compile";
 import { processWebhookReceipt } from "../webhooks/process";
 
 // Receipt processing (design §2.3, plan §7): classify → match → parse
@@ -458,9 +458,18 @@ function handleProcessingError(ctx: HubContext, receiptId: string, error: unknow
  * nor re-calls the AI. Returns false when the receipt does not exist.
  */
 export function replayReceipt(ctx: HubContext, receiptId: string): boolean {
-  const receipt = ctx.sql.one<{ id: string }>("SELECT id FROM receipts WHERE id = ?", receiptId);
+  const receipt = ctx.sql.one<{ id: string; event_name: string }>(
+    "SELECT id, event_name FROM receipts WHERE id = ?",
+    receiptId,
+  );
   if (receipt === undefined) {
     ctx.log("warn", "replay_receipt_missing", { receiptId });
+    return false;
+  }
+  // Issue #8: schedule.tick receipts are owned by the Hub clock; replaying
+  // one must never create or repeat a scheduled run.
+  if (receipt.event_name === SCHEDULE_TICK_EVENT) {
+    ctx.log("warn", "replay_receipt_schedule_tick_ignored", { receiptId });
     return false;
   }
   ctx.sql.run(
@@ -490,6 +499,15 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
     // any GitHub installation/token dependency.
     if (receipt.event_name === WEBHOOK_RECEIVED_EVENT) {
       await processWebhookReceipt(ctx, receiptId, receipt.payload);
+      return;
+    }
+
+    // Issue #8: schedule.tick receipts exist only as provenance for runs
+    // accepted by processDueSchedules. A forged GitHub delivery with
+    // X-GitHub-Event: schedule.tick (or any manual requeue) must never create
+    // or repeat a scheduled run.
+    if (receipt.event_name === SCHEDULE_TICK_EVENT) {
+      dropReceipt(ctx, receiptId, "schedule_tick_receipt");
       return;
     }
 

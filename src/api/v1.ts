@@ -639,6 +639,7 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
       if (!body.ok) return body.response;
       const compiled = compileConfig(body.data.yaml, {
         partials: getPartialContentMap(ctx.sql),
+        now: ctx.now(),
       });
       if (!compiled.ok) {
         return apiJsonResponse({ ok: false, errors: compiled.errors, warnings: compiled.warnings });
@@ -660,7 +661,10 @@ export async function handleV1Request(ctx: HubContext, request: Request): Promis
       const body = await readBody(request, saveSchema);
       if (!body.ok) return body.response;
       // Same daemon agent gate as the panel save (issue #1).
-      const precheck = compileConfig(body.data.yaml, { partials: getPartialContentMap(ctx.sql) });
+      const precheck = compileConfig(body.data.yaml, {
+        partials: getPartialContentMap(ctx.sql),
+        now: ctx.now(),
+      });
       const daemonCheck = precheck.ok
         ? await validateAgentsWithDaemons(ctx, precheck.config)
         : { errors: [], warnings: [] };

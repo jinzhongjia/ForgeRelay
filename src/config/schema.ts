@@ -373,6 +373,37 @@ export const StepSchema = z
 
 export type AuthoredStep = z.infer<typeof StepSchema>;
 
+// --- schedule.tick recurrence block (issue #8) ------------------------------
+
+export const SCHEDULE_CHANGE_CHECKS = [
+  "default_branch",
+  "open_pull_requests",
+  "open_issues",
+] as const;
+export type ScheduleChangeCheck = (typeof SCHEDULE_CHANGE_CHECKS)[number];
+
+export const AuthoredScheduleSchema = z
+  .object({
+    /** Quoted local date-time without offset: YYYY-MM-DDTHH:MM:SS. */
+    start: z.string().min(1),
+    /** IANA timezone name. */
+    timezone: z.string().min(1),
+    /** One RRULE value without the RRULE: prefix. */
+    rule: z.string().min(1).max(2048),
+    /** Active-run limit for this trigger (1..10, default 1). */
+    max_concurrency: z.number().int().min(1).max(10).optional(),
+    /** Optional change checks; absent means always run. */
+    only_if_changed: z
+      .array(z.enum(SCHEDULE_CHANGE_CHECKS))
+      .min(1)
+      .refine((values) => new Set(values).size === values.length, {
+        message: "only_if_changed must list each check at most once",
+      })
+      .optional(),
+  })
+  .strict();
+export type AuthoredSchedule = z.infer<typeof AuthoredScheduleSchema>;
+
 // --- triggers and the top-level document ------------------------------------
 
 export const AuthoredTriggerSchema = z
@@ -387,6 +418,8 @@ export const AuthoredTriggerSchema = z
     review_dedup: z.boolean().optional(),
     /** Optional push debounce duration (issue #32), pull_request_synchronized only. */
     debounce: z.string().min(1).optional(),
+    /** Schedule recurrence (issue #8); required for schedule.tick and invalid otherwise. */
+    schedule: AuthoredScheduleSchema.optional(),
     steps: z.array(StepSchema).min(1),
   })
   .strict();

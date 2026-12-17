@@ -206,6 +206,36 @@ export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
   github_repositories: ["installation_id", "repository_id", "full_name", "enabled"],
   delivery_checks: ["delivery_guid", "checked_at"],
   audit_log: ["id", "at", "actor", "action", "target", "detail"],
+  // v23 scheduled trigger state: recurrence/check identity hashes, next/last
+  // occurrence times, result/reason/warning codes and last run id. The
+  // baseline stores only a canonical change hash; no raw repo content/token.
+  trigger_schedules: [
+    "project_id",
+    "trigger_name",
+    "recurrence_key",
+    "next_at",
+    "check_key",
+    "baseline_hash",
+    "baseline_scheduled_at",
+    "checking_token",
+    "checking_until",
+    "last_checked_at",
+    "last_scheduled_at",
+    "last_result",
+    "last_reason",
+    "last_warning",
+    "last_run_id",
+    "updated_at",
+  ],
+  // v23 occurrence provenance for scheduled runs; no secrets.
+  schedule_runs: [
+    "run_id",
+    "project_id",
+    "trigger_name",
+    "scheduled_at",
+    "check_key",
+    "candidate_hash",
+  ],
   // v20 at-most-once CI rerun ledger: ids/status only, never any token.
   ci_reruns: [
     "id",

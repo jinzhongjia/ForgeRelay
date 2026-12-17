@@ -250,12 +250,27 @@ export interface ResolvedContinuation {
  */
 export function resolveContinuationKey(
   policy: ContinuationPolicy | undefined,
-  run: { id: string; repo: string; itemNumber: number | null },
+  run: {
+    id: string;
+    repo: string;
+    itemNumber: number | null;
+    /** Issue #8: stable conversation key for schedule.tick runs (no item number). */
+    scheduleTriggerName?: string | null;
+  },
   renderVars: Readonly<Record<string, unknown>>,
 ): ResolvedContinuation {
   if (policy === undefined || policy.mode === "new") return { key: null };
   if (policy.mode === "conversation") {
-    if (run.itemNumber === null) return { key: `conversation:${run.repo}#run:${run.id}` };
+    if (run.itemNumber === null) {
+      if (
+        run.scheduleTriggerName !== undefined &&
+        run.scheduleTriggerName !== null &&
+        run.scheduleTriggerName !== ""
+      ) {
+        return { key: `conversation:${run.repo}#schedule:${run.scheduleTriggerName}` };
+      }
+      return { key: `conversation:${run.repo}#run:${run.id}` };
+    }
     return { key: `conversation:${run.repo}#${run.itemNumber}` };
   }
   const rendered = renderTemplate(policy.key, renderVars).trim();

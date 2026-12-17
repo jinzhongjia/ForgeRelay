@@ -195,6 +195,7 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
   if (input.yaml !== undefined) {
     const compiled = compileConfig(input.yaml, {
       partials: getPartialContentMap(ctx.sql),
+      now: ctx.now(),
     });
     if (!compiled.ok) {
       errors = compiled.errors;

@@ -26,6 +26,7 @@ describe("activityFilters", () => {
       repo: "acme/widgets",
       daemon: "box-a",
       reason: "superseded_by_newer_push",
+      event: "",
       q: "alpha",
     });
     expect(hasActiveActivityFilters(filters)).toBe(true);
@@ -53,6 +54,7 @@ describe("activityFilters", () => {
       repo: "",
       daemon: "",
       reason: "",
+      event: "",
       q: "",
     });
     // Inverted window drops both bounds instead of sending a 400.
@@ -78,6 +80,7 @@ describe("activityFilters", () => {
         repo: "",
         daemon: "",
         reason: "",
+        event: "",
         q: "",
       }),
     ).toBe("");

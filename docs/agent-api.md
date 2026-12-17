@@ -99,7 +99,7 @@ curl -s https://hub.example.com/api/v1/projects/<projectId>/config -H "Authoriza
 | Endpoint | Scope | Returns |
 | --- | --- | --- |
 | `GET /api/v1/whoami` | any config scope | `{name, scopes, expiresAt}` |
-| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including trigger `review_dedup`/`debounce` and step `continuation`, `title`, `background`, `auto_archive`, `rerun_failed_ci`, `if`, `output.schema`, and prompt `include` blocks), the 9 semantic GitHub events, a starter config, and the existing partial paths (`partials: string[]`). Step `if` routes execution after earlier step outputs (`steps.<id>.outputs.<field>`); it is a routing/cost optimization for model output read from untrusted text, not a permission boundary — triggers are still authorized by `filters.from_users`/`author_associations` and each step's `github` permissions. |
+| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including trigger `review_dedup`/`debounce`, `schedule.tick` + strict `schedule` block with RFC 5545 subset, and step `continuation`, `title`, `background`, `auto_archive`, `rerun_failed_ci`, `if`, `output.schema`, and prompt `include` blocks), the supported trigger events (9 semantic GitHub events, `webhook.received`, `schedule.tick`), a starter config, and the existing partial paths (`partials: string[]`). Step `if` routes execution after earlier step outputs (`steps.<id>.outputs.<field>`); it is a routing/cost optimization for model output read from untrusted text, not a permission boundary — triggers are still authorized by `filters.from_users`/`author_associations` and each step's `github` permissions. |
 | `GET /api/v1/projects` | `config:read` | `{projects:[{id, repo, activeVersion, updatedAt}]}` |
 | `GET /api/v1/projects/:id/config` | `config:read` | `{projectId, repo, version, yaml}` (404 if none) |
 | `GET /api/v1/projects/:id/revisions` | `config:read` | `{revisions:[{version, author, note, createdAt}]}` |
@@ -136,6 +136,25 @@ used at all); because the output comes from a model that read untrusted text,
 it is **not** a permission boundary — authorization still comes only from
 `filters.from_users`/`author_associations` and each step's own `github`
 permissions.
+
+Scheduled triggers (`on: schedule.tick`) use a strict `schedule` block:
+`start` (quoted local date-time without offset), `timezone` (IANA name), `rule`
+(one RFC 5545 RRULE without `RRULE:` prefix), optional `max_concurrency`
+(1..10, default 1) and optional `only_if_changed` (`default_branch`,
+`open_pull_requests`, `open_issues`). They reject `filters`, `review_dedup`,
+`debounce`, `rerun_failed_ci`, required inputs, PR-only `checkout-pr` worktree,
+`routing.input`/`routing.label_prefix`, and GitHub-item template variables
+(`event.*`, `paseo.prompt`). The run context carries
+`schedule: { triggerName, scheduledAt, timezone }` (template variables
+`schedule.triggerName`, `schedule.scheduledAt`, `schedule.timezone`). Runs
+have no `item_number` or `comment_id` and post no GitHub comments/reactions by
+themselves. `only_if_changed` uses a temporary read-only repo-scoped token to
+compare a hash and promotes the candidate baseline only when the run succeeds;
+an agent's own push/issue reply can therefore count as a change and cause one
+more run, while external reasons (dependency updates, advisories) should not
+use `only_if_changed`. A forged `schedule.tick` GitHub delivery, inbound
+webhook, simulator run or receipt replay never creates a scheduled run; only
+the Hub clock does.
 
 Prompt partials are a **global, hub-stored library** shared by all
 projects (not files in any repository): a config prompt block

@@ -278,8 +278,9 @@ function buildTriggerInfo(
   const itemNumber =
     typeof rawNumber === "number" && Number.isFinite(rawNumber) ? rawNumber : run.item_number;
   const isPullRequest = context["isPullRequest"] === true;
+  const isSchedule = receipt?.event_name === "schedule.tick";
   const itemType =
-    typeof context["isPullRequest"] === "boolean"
+    !isSchedule && typeof context["isPullRequest"] === "boolean"
       ? isPullRequest
         ? "pull_request"
         : "issue"
@@ -296,7 +297,7 @@ function buildTriggerInfo(
     actor: nonEmptyString(context["actor"], receipt?.sender_login),
     labels,
     headSha: nonEmptyString(context["headSha"], context["head_sha"]),
-    isPullRequest,
+    isPullRequest: !isSchedule && isPullRequest,
   };
 }
 

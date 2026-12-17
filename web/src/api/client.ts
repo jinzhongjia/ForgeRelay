@@ -9,6 +9,7 @@ import type {
   ConfigActivateResponse,
   ConfigDetailResponse,
   ConfigDiffResponse,
+  ConfigSchedulesResponse,
   ConfigGenerateRequest,
   ConfigGenerateResponse,
   ConfigListResponse,
@@ -512,6 +513,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get(`/configs/${seg(projectId)}/revisions/${version}`),
     configDiff: (projectId: string, from: number, to?: number): Promise<ConfigDiffResponse> =>
       get(`/configs/${seg(projectId)}/diff${buildQuery({ from, to })}`),
+    configSchedules: (projectId: string): Promise<ConfigSchedulesResponse> =>
+      get(`/configs/${seg(projectId)}/schedules`),
     validateConfig: (yaml: string): Promise<ConfigValidateResponse> => {
       const body: ConfigValidateRequest = { yaml };
       return post("/configs/validate", body);

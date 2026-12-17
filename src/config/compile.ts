@@ -10,10 +10,14 @@ import {
   type AuthoredTrigger,
   type GitHubPermissionLevel,
   type InputValue,
+  type ScheduleChangeCheck,
   type WorktreeTarget,
 } from "./schema";
+import { nextOccurrence, parseRecurrence, validateRecurrence } from "./recurrence";
 import {
   extractVariables,
+  GITHUB_ITEM_TEMPLATE_VARIABLES,
+  isScheduleTemplateVariable,
   parseStepOutputPath,
   validateTemplate,
   type ConfigIssue,
@@ -117,6 +121,14 @@ export interface CompiledStep {
   github?: CompiledGitHubAuthority;
 }
 
+export interface CompiledSchedule {
+  start: string;
+  timezone: string;
+  rule: string;
+  maxConcurrency: number;
+  onlyIfChanged: ScheduleChangeCheck[];
+}
+
 export interface CompiledTrigger {
   name: string;
   on: string;
@@ -127,6 +139,8 @@ export interface CompiledTrigger {
   reviewDedup: boolean;
   /** Issue #32: push debounce delay; null when omitted (absent in older compiled configs = null). */
   debounceMs: number | null;
+  /** Issue #8: schedule recurrence; absent on non-schedule triggers and old compiled configs. */
+  schedule?: CompiledSchedule;
   steps: CompiledStep[];
 }
 
@@ -182,10 +196,14 @@ export function selfRetriggerPermissions(
  */
 export const WEBHOOK_RECEIVED_EVENT = "webhook.received";
 
+/** Scheduled trigger event (issue #8): only the Hub clock creates these runs. */
+export const SCHEDULE_TICK_EVENT = "schedule.tick";
+
 /** Every supported trigger `on` value. */
 export const SUPPORTED_TRIGGER_EVENTS: readonly string[] = [
   ...GITHUB_SEMANTIC_EVENTS,
   WEBHOOK_RECEIVED_EVENT,
+  SCHEDULE_TICK_EVENT,
 ];
 
 /** Filter keys that only make sense for GitHub events. */
@@ -353,19 +371,28 @@ function validateFieldTemplate(
   options: {
     allowStepOutputs?: boolean;
     checkStepOutput?: (reference: StepOutputReference) => string[];
+    allowSchedule?: boolean;
+    rejectGitHubItemVars?: boolean;
   } = {},
 ): void {
   for (const issue of validateTemplate(template, declaredInputs, options)) {
     errors.push({ path, message: issue.message });
   }
-  if (!routingAllowed) {
-    for (const variable of extractVariables(template)) {
-      if (variable === "routing.environment" || variable === "routing.daemon") {
-        errors.push({
-          path,
-          message: `routing variable ${variable} is not available here; it requires a trigger routing block`,
-        });
-      }
+  for (const variable of extractVariables(template)) {
+    if (!routingAllowed && (variable === "routing.environment" || variable === "routing.daemon")) {
+      errors.push({
+        path,
+        message: `routing variable ${variable} is not available here; it requires a trigger routing block`,
+      });
+    }
+    if (
+      options.rejectGitHubItemVars === true &&
+      (GITHUB_ITEM_TEMPLATE_VARIABLES as readonly string[]).includes(variable)
+    ) {
+      errors.push({
+        path,
+        message: `template variable ${variable} is only available for GitHub item triggers`,
+      });
     }
   }
 }
@@ -380,6 +407,31 @@ export interface CompileConfigOptions {
    * dispatch-time concern, never a load-time failure).
    */
   partials?: ReadonlyMap<string, string>;
+  /** Current time (epoch ms) for time-dependent warnings such as an exhausted finite rule. */
+  now?: number;
+}
+
+function scheduleExhaustionWarningsFor(authored: AuthoredHubConfig, now: number): ConfigIssue[] {
+  const warnings: ConfigIssue[] = [];
+  authored.triggers.forEach((trigger, triggerIndex) => {
+    if (trigger.on !== SCHEDULE_TICK_EVENT || trigger.schedule === undefined) return;
+    const schedule = trigger.schedule;
+    try {
+      const next = nextOccurrence(
+        { start: schedule.start, timezone: schedule.timezone, rule: schedule.rule },
+        now,
+      );
+      if (next === null) {
+        warnings.push({
+          path: ["triggers", triggerIndex, "schedule", "rule"],
+          message: `trigger ${trigger.name} schedule rule is already exhausted; it has no future occurrence`,
+        });
+      }
+    } catch {
+      // Reachability/parse errors are reported as errors above.
+    }
+  });
+  return warnings;
 }
 
 export function compileConfig(yamlText: string, options?: CompileConfigOptions): CompileResult {
@@ -417,6 +469,9 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
 
   // --- environments ---------------------------------------------------------
   const environmentNames = new Set<string>();
+  const hasScheduleTrigger = authored.triggers.some(
+    (trigger) => trigger.on === SCHEDULE_TICK_EVENT,
+  );
   // Environments whose checkout-pr prNumber is the `${{ event.number }}`
   // template; only pull-request triggers may use these (checked per step).
   const templatedPrEnvironmentNames = new Set<string>();
@@ -452,6 +507,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         [],
         false,
         errors,
+        { allowSchedule: hasScheduleTrigger },
       );
       if (environment.worktree.base !== undefined) {
         validateFieldTemplate(
@@ -460,6 +516,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           [],
           false,
           errors,
+          { allowSchedule: hasScheduleTrigger },
         );
       }
     } else if (environment.worktree?.mode === "checkout-branch") {
@@ -469,6 +526,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         [],
         false,
         errors,
+        { allowSchedule: hasScheduleTrigger },
       );
     } else if (environment.worktree?.mode === "checkout-pr") {
       const prNumber = environment.worktree.prNumber;
@@ -492,6 +550,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
   const triggerNames = new Set<string>();
   const allCompiledStepSchemas: Array<Array<OutputSchema | undefined>> = [];
   const allCompiledConditions: Array<Array<string | undefined>> = [];
+  const allCompiledSchedules: Array<CompiledSchedule | undefined> = [];
   authored.triggers.forEach((trigger, triggerIndex) => {
     const triggerPath: (string | number)[] = ["triggers", triggerIndex];
 
@@ -510,10 +569,99 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     triggerNames.add(trigger.name);
 
     const isWebhookTrigger = trigger.on === WEBHOOK_RECEIVED_EVENT;
-    if (!SEMANTIC_EVENT_SET.has(trigger.on) && !isWebhookTrigger) {
+    const isScheduleTrigger = trigger.on === SCHEDULE_TICK_EVENT;
+    if (!SEMANTIC_EVENT_SET.has(trigger.on) && !isWebhookTrigger && !isScheduleTrigger) {
       errors.push({
         path: [...triggerPath, "on"],
         message: `unsupported trigger event: ${trigger.on}; must be one of ${SUPPORTED_TRIGGER_EVENTS.join(", ")}`,
+      });
+    }
+    let compiledSchedule: CompiledSchedule | undefined;
+    if (isScheduleTrigger) {
+      if (trigger.filters !== undefined) {
+        errors.push({
+          path: [...triggerPath, "filters"],
+          message: `trigger ${trigger.name} filters are not supported for schedule.tick triggers`,
+        });
+      }
+      if (trigger.review_dedup !== undefined) {
+        errors.push({
+          path: [...triggerPath, "review_dedup"],
+          message: `trigger ${trigger.name} review_dedup is not supported for schedule.tick triggers`,
+        });
+      }
+      if (trigger.debounce !== undefined) {
+        errors.push({
+          path: [...triggerPath, "debounce"],
+          message: `trigger ${trigger.name} debounce is not supported for schedule.tick triggers`,
+        });
+      }
+      if (trigger.routing?.input !== undefined) {
+        errors.push({
+          path: [...triggerPath, "routing", "input"],
+          message: `trigger ${trigger.name} routing.input requires an invocation source; schedule.tick triggers have no comment to read it from`,
+        });
+      }
+      if (trigger.routing?.label_prefix !== undefined) {
+        errors.push({
+          path: [...triggerPath, "routing", "label_prefix"],
+          message: `trigger ${trigger.name} routing.label_prefix needs GitHub labels; schedule.tick triggers have none`,
+        });
+      }
+      for (const [name, input] of Object.entries(trigger.inputs ?? {})) {
+        if (input.required === true) {
+          errors.push({
+            path: [...triggerPath, "inputs", name],
+            message: `trigger ${trigger.name} input ${name} must not be required: schedule.tick supplies no inputs and uses defaults`,
+          });
+        }
+      }
+      if (trigger.schedule === undefined) {
+        errors.push({
+          path: [...triggerPath, "schedule"],
+          message: `trigger ${trigger.name} on schedule.tick requires a schedule block`,
+        });
+      } else {
+        const schedule = trigger.schedule;
+        const recurrence = {
+          start: schedule.start,
+          timezone: schedule.timezone,
+          rule: schedule.rule,
+        };
+        const recurrenceError = validateRecurrence(recurrence);
+        if (recurrenceError !== null) {
+          const field = /^start\b/u.test(recurrenceError)
+            ? "start"
+            : /^timezone\b/u.test(recurrenceError)
+              ? "timezone"
+              : "rule";
+          errors.push({
+            path: [...triggerPath, "schedule", field],
+            message: `trigger ${trigger.name} schedule.${field}: ${recurrenceError}`,
+          });
+        } else {
+          try {
+            parseRecurrence(recurrence);
+          } catch (error) {
+            errors.push({
+              path: [...triggerPath, "schedule", "rule"],
+              message: `trigger ${trigger.name} schedule.rule: ${error instanceof Error ? error.message : "Invalid recurrence rule."}`,
+            });
+          }
+          compiledSchedule = {
+            start: schedule.start,
+            timezone: schedule.timezone,
+            rule: schedule.rule,
+            maxConcurrency: schedule.max_concurrency ?? 1,
+            onlyIfChanged: [...(schedule.only_if_changed ?? [])],
+          };
+          allCompiledSchedules[triggerIndex] = compiledSchedule;
+        }
+      }
+    } else if (trigger.schedule !== undefined) {
+      errors.push({
+        path: [...triggerPath, "schedule"],
+        message: `trigger ${trigger.name} schedule is only valid with on: ${SCHEDULE_TICK_EVENT}`,
       });
     }
     if (isWebhookTrigger) {
@@ -542,6 +690,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     }
 
     if (
+      !isScheduleTrigger &&
       trigger.filters?.workflows !== undefined &&
       trigger.on !== "github.pull_request_ci_failed"
     ) {
@@ -551,7 +700,9 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       });
     }
 
-    if (trigger.review_dedup === true && trigger.on === "github.pull_request_ci_failed") {
+    if (isScheduleTrigger) {
+      // Schedule-specific restrictions were reported above.
+    } else if (trigger.review_dedup === true && trigger.on === "github.pull_request_ci_failed") {
       errors.push({
         path: [...triggerPath, "review_dedup"],
         message:
@@ -568,7 +719,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       });
     }
 
-    if (trigger.debounce !== undefined) {
+    if (!isScheduleTrigger && trigger.debounce !== undefined) {
       const debouncePath: (string | number)[] = [...triggerPath, "debounce"];
       if (trigger.on !== "github.pull_request_synchronized") {
         errors.push({
@@ -676,7 +827,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     // and author_associations alone suffices).
     const hasFromUsers = (trigger.filters?.from_users?.length ?? 0) > 0;
     const hasAssociations = (trigger.filters?.author_associations?.length ?? 0) > 0;
-    if (!isWebhookTrigger && !hasFromUsers && !hasAssociations) {
+    if (!isWebhookTrigger && !isScheduleTrigger && !hasFromUsers && !hasAssociations) {
       errors.push({
         path: [...triggerPath, "filters"],
         message: `trigger ${trigger.name} requires a non-empty filters.from_users or filters.author_associations allowlist for externally sourced events`,
@@ -770,6 +921,19 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
             errorsList.push({
               path: issuePath,
               message: `routing variable ${path.name} is not available here; it requires a trigger routing block`,
+            });
+          }
+          if (isScheduleTrigger) {
+            if ((GITHUB_ITEM_TEMPLATE_VARIABLES as readonly string[]).includes(path.name)) {
+              errorsList.push({
+                path: issuePath,
+                message: `template variable ${path.name} is only available for GitHub item triggers`,
+              });
+            }
+          } else if (isScheduleTemplateVariable(path.name)) {
+            errorsList.push({
+              path: issuePath,
+              message: `template variable ${path.name} is only available for schedule.tick triggers`,
             });
           }
           continue;
@@ -881,7 +1045,12 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           message: `invalid step id: ${step.id}`,
         });
       }
-      if (step.rerun_failed_ci === true && trigger.on !== "github.pull_request_ci_failed") {
+      if (isScheduleTrigger && step.rerun_failed_ci !== undefined) {
+        errors.push({
+          path: [...stepPath, "rerun_failed_ci"],
+          message: `trigger ${trigger.name} step ${step.id} rerun_failed_ci is not supported for schedule.tick triggers`,
+        });
+      } else if (step.rerun_failed_ci === true && trigger.on !== "github.pull_request_ci_failed") {
         errors.push({
           path: [...stepPath, "rerun_failed_ci"],
           message: `trigger ${trigger.name} step ${step.id} rerun_failed_ci: true is only valid with on: github.pull_request_ci_failed`,
@@ -1005,30 +1174,31 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         }
       }
 
+      // Resolve every environment the step can select (literal name, every
+      // routing candidate, or every finite input choice) so PR-only schema
+      // and schedule template restrictions can be checked per trigger.
+      const referencedEnvironments: string[] = [];
+      if (ROUTING_ENVIRONMENT_REF.test(environmentRef)) {
+        if (trigger.routing !== undefined) {
+          referencedEnvironments.push(...trigger.routing.candidates);
+        }
+      } else {
+        const inputRef = INPUT_ENVIRONMENT_REF.exec(environmentRef);
+        if (inputRef !== null) {
+          const choices = declaredInputs[inputRef[1]!]?.choices;
+          if (choices !== undefined) {
+            for (const choice of choices) {
+              if (typeof choice === "string") referencedEnvironments.push(choice);
+            }
+          }
+        } else if (!environmentRef.includes("${{")) {
+          referencedEnvironments.push(environmentRef);
+        }
+      }
       // A templated checkout-pr prNumber (${{ event.number }}) only resolves
       // on pull-request events, so an environment using it may only be
-      // referenced by steps of pull-request triggers. Resolve every
-      // environment the step can select (literal name, every routing
-      // candidate, or every finite input choice) and reject non-PR triggers.
-      if (!PULL_REQUEST_EVENT_SET.has(trigger.on)) {
-        const referencedEnvironments: string[] = [];
-        if (ROUTING_ENVIRONMENT_REF.test(environmentRef)) {
-          if (trigger.routing !== undefined) {
-            referencedEnvironments.push(...trigger.routing.candidates);
-          }
-        } else {
-          const inputRef = INPUT_ENVIRONMENT_REF.exec(environmentRef);
-          if (inputRef !== null) {
-            const choices = declaredInputs[inputRef[1]!]?.choices;
-            if (choices !== undefined) {
-              for (const choice of choices) {
-                if (typeof choice === "string") referencedEnvironments.push(choice);
-              }
-            }
-          } else if (!environmentRef.includes("${{")) {
-            referencedEnvironments.push(environmentRef);
-          }
-        }
+      // referenced by steps of pull-request triggers.
+      if (!PULL_REQUEST_EVENT_SET.has(trigger.on) && !isScheduleTrigger) {
         const templatedUsed = referencedEnvironments.filter((name) =>
           templatedPrEnvironmentNames.has(name),
         );
@@ -1042,9 +1212,55 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           });
         }
       }
+      if (isScheduleTrigger) {
+        for (const name of referencedEnvironments) {
+          const environment = authored.environments.find((entry) => entry.name === name);
+          const worktree = environment?.worktree;
+          if (worktree === undefined) continue;
+          if (worktree.mode === "checkout-pr") {
+            errors.push({
+              path: environmentPath,
+              message: `step ${step.id} environment ${name} uses PR-only worktree checkout-pr, which is not supported for schedule.tick triggers`,
+            });
+          }
+          const worktreeTemplates: string[] = [];
+          if (worktree.mode === "branch-off") {
+            worktreeTemplates.push(worktree.newBranch);
+            if (worktree.base !== undefined) worktreeTemplates.push(worktree.base);
+          } else if (worktree.mode === "checkout-branch") {
+            worktreeTemplates.push(worktree.branch);
+          }
+          for (const template of worktreeTemplates) {
+            for (const variable of extractVariables(template)) {
+              if (
+                (GITHUB_ITEM_TEMPLATE_VARIABLES as readonly string[]).includes(variable) ||
+                (![
+                  "schedule.triggerName",
+                  "schedule.scheduledAt",
+                  "schedule.timezone",
+                  "schedule.trigger_name",
+                  "schedule.scheduled_at",
+                  "routing.environment",
+                  "routing.daemon",
+                ].includes(variable) &&
+                  !variable.startsWith("inputs."))
+              ) {
+                errors.push({
+                  path: environmentPath,
+                  message: `template variable ${variable} is only available for GitHub item triggers or not supported on schedule.tick worktrees`,
+                });
+              }
+            }
+          }
+        }
+      }
 
       // Templates in title / prompt / env / continuation key.
       const routingAllowed = trigger.routing !== undefined;
+      const templateOptions = {
+        allowSchedule: isScheduleTrigger,
+        rejectGitHubItemVars: isScheduleTrigger,
+      } as const;
       if (step.continuation?.mode === "key") {
         validateFieldTemplate(
           step.continuation.key,
@@ -1052,6 +1268,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           declaredInputNames,
           routingAllowed,
           errors,
+          templateOptions,
         );
       }
       if (step.title !== undefined) {
@@ -1061,12 +1278,14 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           declaredInputNames,
           routingAllowed,
           errors,
+          templateOptions,
         );
       }
       step.prompt.forEach((block, blockIndex) => {
         const blockPath: (string | number)[] = [...stepPath, "prompt", blockIndex];
         if ("text" in block) {
           validateFieldTemplate(block.text, blockPath, declaredInputNames, routingAllowed, errors, {
+            ...templateOptions,
             allowStepOutputs: true,
             checkStepOutput: (reference) => stepReferenceMessages(reference, stepIndex),
           });
@@ -1117,7 +1336,14 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
               message: `prompt partial not found: ${normalized}`,
             });
           } else {
-            validateFieldTemplate(content, includePath, declaredInputNames, routingAllowed, errors);
+            validateFieldTemplate(
+              content,
+              includePath,
+              declaredInputNames,
+              routingAllowed,
+              errors,
+              templateOptions,
+            );
           }
         }
       });
@@ -1128,6 +1354,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           declaredInputNames,
           routingAllowed,
           errors,
+          templateOptions,
         );
       }
 
@@ -1230,6 +1457,10 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
     return { ok: false, errors, warnings };
   }
 
+  if (options?.now !== undefined) {
+    warnings.push(...scheduleExhaustionWarningsFor(authored, options.now));
+  }
+
   // Build the plain JSON-serializable compiled config. Durations were
   // validated above, so re-parsing here cannot throw.
   const config: CompiledConfig = {
@@ -1279,6 +1510,9 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         trigger.debounce !== undefined
           ? parseDurationMs(trigger.debounce, `trigger ${trigger.name} debounce`)
           : null,
+      ...(allCompiledSchedules[triggerIndex] !== undefined
+        ? { schedule: allCompiledSchedules[triggerIndex] }
+        : {}),
       steps: trigger.steps.map((step, stepIndex) => ({
         id: step.id,
         environment: step.environment,

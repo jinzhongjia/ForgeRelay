@@ -7,9 +7,16 @@ import { composeAgentPrompt } from "../../../src/executions/prompt";
 import { AgentFields, type ProviderCatalogState } from "./AgentFields";
 import { useI18n } from "../i18n";
 import {
+  defaultScheduleDraft,
+  defaultScheduleStart,
+  defaultScheduleTimezone,
   ensureRecord,
   isRecord,
   parseCsvList,
+  projectScheduleRule,
+  scheduleRuleFromDraft,
+  SCHEDULE_DAY_CODES,
+  type ScheduleDraft,
   pruneEmptyRecord,
   readArray,
   readBoolean,
@@ -36,6 +43,18 @@ const SEMANTIC_EVENTS = [
   "github.pull_request_label_added",
   "github.pull_request_ci_failed",
   "webhook.received",
+  "schedule.tick",
+] as const;
+
+const SCHEDULE_CHECKS = ["default_branch", "open_pull_requests", "open_issues"] as const;
+const SCHEDULE_DAYS = [
+  ["MO", "gui.scheduleDay.MO"],
+  ["TU", "gui.scheduleDay.TU"],
+  ["WE", "gui.scheduleDay.WE"],
+  ["TH", "gui.scheduleDay.TH"],
+  ["FR", "gui.scheduleDay.FR"],
+  ["SA", "gui.scheduleDay.SA"],
+  ["SU", "gui.scheduleDay.SU"],
 ] as const;
 
 const PERMISSION_OPTIONS = [
@@ -226,6 +245,279 @@ function NumberField(props: {
   );
 }
 
+function scheduleDefaultForTrigger(): JsonRecord {
+  const start = defaultScheduleStart();
+  const draft = defaultScheduleDraft(start);
+  return {
+    start,
+    timezone: defaultScheduleTimezone(),
+    rule: scheduleRuleFromDraft(draft),
+  };
+}
+
+function nextUnusedScheduleTime(times: readonly string[]): string {
+  if (!times.includes("17:00")) return "17:00";
+  for (let hour = 0; hour < 24; hour += 1) {
+    const candidate = `${String(hour).padStart(2, "0")}:00`;
+    if (!times.includes(candidate)) return candidate;
+  }
+  return "09:00";
+}
+
+function ScheduleFields(props: {
+  triggerIndex: number;
+  schedule: () => JsonRecord;
+  onChange: (fn: (schedule: JsonRecord) => void) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const [error, setError] = createSignal<string | null>(null);
+  const start = () => readString(props.schedule(), "start");
+  const rule = () => readString(props.schedule(), "rule");
+  const projected = () => projectScheduleRule(rule(), start());
+  const [draft, setDraft] = createSignal<ScheduleDraft>(
+    projected() ?? defaultScheduleDraft(start()),
+  );
+  createEffect(() => {
+    const next = projected();
+    if (next === null) return;
+    if (JSON.stringify(next) !== JSON.stringify(draft())) setDraft(next);
+    setError(null);
+  });
+  const changeDraft = (next: ScheduleDraft) => {
+    setDraft(next);
+    try {
+      const ruleText = scheduleRuleFromDraft(next);
+      setError(null);
+      props.onChange((schedule) => {
+        schedule.rule = ruleText;
+      });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t("gui.scheduleInvalid"));
+    }
+  };
+  const mutate = (fn: (schedule: JsonRecord) => void) => props.onChange(fn);
+  const timezone = () => readString(props.schedule(), "timezone");
+  const maxConcurrencyText = () => {
+    const value = props.schedule()["max_concurrency"];
+    return typeof value === "number"
+      ? readNumberString(props.schedule(), "max_concurrency")
+      : typeof value === "string"
+        ? value
+        : "";
+  };
+  const checks = () => readStringList(props.schedule(), "only_if_changed");
+  const toggleCheck = (name: (typeof SCHEDULE_CHECKS)[number], checked: boolean) => {
+    mutate((schedule) => {
+      const next = new Set(readStringList(schedule, "only_if_changed"));
+      if (checked) next.add(name);
+      else next.delete(name);
+      const ordered = SCHEDULE_CHECKS.filter((entry) => next.has(entry));
+      if (ordered.length === 0) delete schedule.only_if_changed;
+      else schedule.only_if_changed = ordered;
+    });
+  };
+  const idPrefix = `gui-trigger-${props.triggerIndex}`;
+  return (
+    <fieldset class="config-fieldset">
+      <legend>{t("gui.schedule")}</legend>
+      <Show
+        when={projected() !== null}
+        fallback={
+          <Field
+            label={t("gui.customScheduleRule")}
+            id={`${idPrefix}-schedule-rule`}
+            help={t("gui.customScheduleRuleHelp")}
+          >
+            <Input
+              id={`${idPrefix}-schedule-rule`}
+              class="mono"
+              value={rule()}
+              placeholder="FREQ=DAILY;BYHOUR=9,17"
+              onInput={(event) => {
+                const value = event.currentTarget.value;
+                mutate((schedule) => {
+                  schedule.rule = value;
+                });
+              }}
+            />
+          </Field>
+        }
+      >
+        <div class="field-row">
+          <Field label={t("gui.scheduleFrequency")} id={`${idPrefix}-schedule-frequency`}>
+            <Select
+              id={`${idPrefix}-schedule-frequency`}
+              value={draft().frequency}
+              onChange={(event) => {
+                const value = event.currentTarget.value as ScheduleDraft["frequency"];
+                changeDraft({ ...draft(), frequency: value });
+              }}
+            >
+              <option value="HOURLY">{t("gui.scheduleHourly")}</option>
+              <option value="DAILY">{t("gui.scheduleDaily")}</option>
+              <option value="WEEKLY">{t("gui.scheduleWeekly")}</option>
+            </Select>
+          </Field>
+        </div>
+        <Show when={draft().frequency === "WEEKLY"}>
+          <div class="field-row">
+            <For each={SCHEDULE_DAYS}>
+              {([code, labelKey]) => (
+                <Checkbox
+                  id={`${idPrefix}-schedule-day-${code}`}
+                  label={t(labelKey)}
+                  checked={draft().days.includes(code)}
+                  onChange={(checked) =>
+                    changeDraft({
+                      ...draft(),
+                      days: checked
+                        ? SCHEDULE_DAY_CODES.filter(
+                            (day) => day === code || draft().days.includes(day),
+                          )
+                        : draft().days.filter((day) => day !== code),
+                    })
+                  }
+                />
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={draft().frequency !== "HOURLY"}>
+          <div class="stack">
+            <For each={draft().times}>
+              {(time, index) => (
+                <div class="field-row">
+                  <Field
+                    label={t("gui.scheduleTime", { index: index() + 1 })}
+                    id={`${idPrefix}-schedule-time-${index()}`}
+                  >
+                    <Input
+                      id={`${idPrefix}-schedule-time-${index()}`}
+                      type="time"
+                      value={time}
+                      onInput={(event) => {
+                        const value = event.currentTarget.value;
+                        changeDraft({
+                          ...draft(),
+                          times: draft().times.map((old, ordinal) =>
+                            ordinal === index() ? value : old,
+                          ),
+                        });
+                      }}
+                    />
+                  </Field>
+                  <Show when={draft().times.length > 1}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        changeDraft({
+                          ...draft(),
+                          times: draft().times.filter((_, ordinal) => ordinal !== index()),
+                        })
+                      }
+                    >
+                      {t("gui.delete")}
+                    </Button>
+                  </Show>
+                </div>
+              )}
+            </For>
+            <div>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={draft().times.length >= 24}
+                onClick={() =>
+                  changeDraft({
+                    ...draft(),
+                    times: [...draft().times, nextUnusedScheduleTime(draft().times)],
+                  })
+                }
+              >
+                {t("gui.scheduleAddTime")}
+              </Button>
+            </div>
+          </div>
+        </Show>
+      </Show>
+      <Show when={error() !== null}>
+        <p class="field-error" role="alert">
+          {error()}
+        </p>
+      </Show>
+      <div class="field-row">
+        <Field label={t("gui.scheduleStart")} id={`${idPrefix}-schedule-start`} required>
+          <Input
+            id={`${idPrefix}-schedule-start`}
+            type="datetime-local"
+            step="1"
+            value={start()}
+            placeholder="2026-09-09T09:00:00"
+            onInput={(event) => {
+              let value = event.currentTarget.value;
+              if (value.length === 16) value = `${value}:00`;
+              mutate((schedule) => {
+                schedule.start = value;
+              });
+            }}
+          />
+        </Field>
+        <Field
+          label={t("gui.scheduleTimezone")}
+          id={`${idPrefix}-schedule-timezone`}
+          required
+          help={t("gui.scheduleTimezoneHelp")}
+        >
+          <Input
+            id={`${idPrefix}-schedule-timezone`}
+            class="mono"
+            value={timezone()}
+            placeholder="Europe/Berlin"
+            onInput={(event) => {
+              const value = event.currentTarget.value;
+              mutate((schedule) => {
+                schedule.timezone = value;
+              });
+            }}
+          />
+        </Field>
+        <Field
+          label={t("gui.scheduleMaxConcurrency")}
+          id={`${idPrefix}-schedule-max-concurrency`}
+          help={t("gui.scheduleMaxConcurrencyHelp")}
+        >
+          <Input
+            id={`${idPrefix}-schedule-max-concurrency`}
+            type="text"
+            inputMode="numeric"
+            value={maxConcurrencyText()}
+            placeholder="1"
+            onInput={(event) => {
+              const value = event.currentTarget.value;
+              mutate((schedule) => setOptionalNumber(schedule, "max_concurrency", value, true));
+            }}
+          />
+        </Field>
+      </div>
+      <div class="stack">
+        <strong>{t("gui.scheduleOnlyIfChanged")}</strong>
+        <p class="field-help">{t("gui.scheduleOnlyIfChangedHelp")}</p>
+        <For each={SCHEDULE_CHECKS}>
+          {(name) => (
+            <Checkbox
+              id={`${idPrefix}-schedule-check-${name}`}
+              label={t(`gui.scheduleCheck.${name}`)}
+              checked={checks().includes(name)}
+              onChange={(checked) => toggleCheck(name, checked)}
+            />
+          )}
+        </For>
+      </div>
+    </fieldset>
+  );
+}
+
 function TriggerCard(props: {
   doc: JsonRecord;
   trigger: JsonRecord;
@@ -261,6 +553,13 @@ function TriggerCard(props: {
     mutateTrigger((target) => {
       const targetRouting = ensureRecord(target, "routing");
       fn(targetRouting);
+    });
+  };
+
+  const mutateSchedule = (fn: (schedule: JsonRecord) => void) => {
+    mutateTrigger((target) => {
+      const targetSchedule = ensureRecord(target, "schedule");
+      fn(targetSchedule);
     });
   };
 
@@ -326,6 +625,8 @@ function TriggerCard(props: {
       ? [current, ...SEMANTIC_EVENTS]
       : [...SEMANTIC_EVENTS];
   };
+  const eventLabel = (eventName: string) =>
+    eventName === "schedule.tick" ? t("gui.eventSchedule") : eventName;
 
   const envOptions = (current: string) => {
     const options = [...props.environmentNames];
@@ -393,6 +694,25 @@ function TriggerCard(props: {
               const value = event.currentTarget.value;
               mutateTrigger((target) => {
                 setRequiredString(target, "on", value);
+                if (value === "schedule.tick") {
+                  delete target.filters;
+                  delete target.review_dedup;
+                  delete target.debounce;
+                  if (isRecord(target["routing"])) {
+                    const targetRouting = target["routing"];
+                    delete targetRouting["input"];
+                    delete targetRouting["label_prefix"];
+                    pruneEmptyRecord(target, "routing");
+                  }
+                  if (!isRecord(target["schedule"])) {
+                    target["schedule"] = scheduleDefaultForTrigger();
+                  }
+                  for (const rawStep of readArray(target, "steps")) {
+                    if (isRecord(rawStep)) delete rawStep["rerun_failed_ci"];
+                  }
+                  return;
+                }
+                delete target.schedule;
                 if (value === "github.pull_request_ci_failed") {
                   delete target.review_dedup;
                 } else {
@@ -414,7 +734,7 @@ function TriggerCard(props: {
             }}
           >
             <For each={onEventOptions()}>
-              {(eventName) => <option value={eventName}>{eventName}</option>}
+              {(eventName) => <option value={eventName}>{eventLabel(eventName)}</option>}
             </For>
           </Select>
         </Field>
@@ -433,7 +753,20 @@ function TriggerCard(props: {
         </Field>
       </div>
 
-      <Show when={readString(trigger(), "on") !== "github.pull_request_ci_failed"}>
+      <Show when={readString(trigger(), "on") === "schedule.tick"}>
+        <ScheduleFields
+          triggerIndex={props.triggerIndex}
+          schedule={() => readRecord(trigger(), "schedule")}
+          onChange={mutateSchedule}
+        />
+      </Show>
+
+      <Show
+        when={
+          readString(trigger(), "on") !== "github.pull_request_ci_failed" &&
+          readString(trigger(), "on") !== "schedule.tick"
+        }
+      >
         <Checkbox
           id={`gui-trigger-${props.triggerIndex}-review-dedup`}
           label={t("gui.reviewDedupe")}
@@ -462,122 +795,124 @@ function TriggerCard(props: {
         </Field>
       </Show>
 
-      <fieldset class="config-fieldset">
-        <legend>{t("gui.filterConditions")}</legend>
-        <div class="field-row">
-          <Field
-            label={t("gui.issuePattern")}
-            id={`gui-trigger-${props.triggerIndex}-pattern`}
-            help={t("gui.issuePatternHelp")}
-          >
-            <Input
+      <Show when={readString(trigger(), "on") !== "schedule.tick"}>
+        <fieldset class="config-fieldset">
+          <legend>{t("gui.filterConditions")}</legend>
+          <div class="field-row">
+            <Field
+              label={t("gui.issuePattern")}
               id={`gui-trigger-${props.triggerIndex}-pattern`}
-              value={readString(filters(), "pattern")}
-              placeholder="@forge"
-              onInput={(event) => {
-                const value = event.currentTarget.value;
-                mutateFilters((target) => setOptionalString(target, "pattern", value));
-              }}
-            />
-          </Field>
-          <Field
-            label={t("gui.issueContains")}
-            id={`gui-trigger-${props.triggerIndex}-contains`}
-            help={t("gui.issueContainsHelp")}
-          >
-            <Input
+              help={t("gui.issuePatternHelp")}
+            >
+              <Input
+                id={`gui-trigger-${props.triggerIndex}-pattern`}
+                value={readString(filters(), "pattern")}
+                placeholder="@forge"
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateFilters((target) => setOptionalString(target, "pattern", value));
+                }}
+              />
+            </Field>
+            <Field
+              label={t("gui.issueContains")}
               id={`gui-trigger-${props.triggerIndex}-contains`}
-              value={readString(filters(), "contains")}
-              placeholder="!ask"
-              onInput={(event) => {
-                const value = event.currentTarget.value;
-                mutateFilters((target) => setOptionalString(target, "contains", value));
-              }}
-            />
-          </Field>
-          <Field
-            label={t("gui.excludeContains")}
-            id={`gui-trigger-${props.triggerIndex}-exclude-contains`}
-          >
-            <Input
+              help={t("gui.issueContainsHelp")}
+            >
+              <Input
+                id={`gui-trigger-${props.triggerIndex}-contains`}
+                value={readString(filters(), "contains")}
+                placeholder="!ask"
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateFilters((target) => setOptionalString(target, "contains", value));
+                }}
+              />
+            </Field>
+            <Field
+              label={t("gui.excludeContains")}
               id={`gui-trigger-${props.triggerIndex}-exclude-contains`}
-              value={readString(filters(), "exclude_contains")}
-              onInput={(event) => {
-                const value = event.currentTarget.value;
-                mutateFilters((target) => setOptionalString(target, "exclude_contains", value));
-              }}
-            />
-          </Field>
-        </div>
-        <div class="field-row">
-          <CsvField
-            id={`gui-trigger-${props.triggerIndex}-from-users`}
-            label={t("gui.allowedUsers")}
-            help={t("gui.allowedUsersHelp")}
-            value={readStringList(filters(), "from_users")}
-            onChange={(values) =>
-              mutateFilters((target) => setStringList(target, "from_users", values))
-            }
-          />
-          <CsvField
-            id={`gui-trigger-${props.triggerIndex}-author-associations`}
-            label={t("gui.allowedAssociations")}
-            help={t("gui.allowedAssociationsHelp")}
-            value={readStringList(filters(), "author_associations")}
-            onChange={(values) =>
-              mutateFilters((target) => setStringList(target, "author_associations", values))
-            }
-          />
-        </div>
-        <Show when={readString(trigger(), "on") === "github.pull_request_ci_failed"}>
+            >
+              <Input
+                id={`gui-trigger-${props.triggerIndex}-exclude-contains`}
+                value={readString(filters(), "exclude_contains")}
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateFilters((target) => setOptionalString(target, "exclude_contains", value));
+                }}
+              />
+            </Field>
+          </div>
           <div class="field-row">
             <CsvField
-              id={`gui-trigger-${props.triggerIndex}-workflows`}
-              label={t("gui.workflows")}
-              help={t("gui.workflowsHelp")}
-              placeholder="CI, Lint"
-              value={readStringList(filters(), "workflows")}
+              id={`gui-trigger-${props.triggerIndex}-from-users`}
+              label={t("gui.allowedUsers")}
+              help={t("gui.allowedUsersHelp")}
+              value={readStringList(filters(), "from_users")}
               onChange={(values) =>
-                mutateFilters((target) => setStringList(target, "workflows", values))
+                mutateFilters((target) => setStringList(target, "from_users", values))
+              }
+            />
+            <CsvField
+              id={`gui-trigger-${props.triggerIndex}-author-associations`}
+              label={t("gui.allowedAssociations")}
+              help={t("gui.allowedAssociationsHelp")}
+              value={readStringList(filters(), "author_associations")}
+              onChange={(values) =>
+                mutateFilters((target) => setStringList(target, "author_associations", values))
               }
             />
           </div>
-        </Show>
-        <div class="field-row">
-          <Field label={t("gui.label")} id={`gui-trigger-${props.triggerIndex}-label`}>
-            <Input
-              id={`gui-trigger-${props.triggerIndex}-label`}
-              value={readString(filters(), "label")}
-              onInput={(event) => {
-                const value = event.currentTarget.value;
-                mutateFilters((target) => setOptionalString(target, "label", value));
-              }}
+          <Show when={readString(trigger(), "on") === "github.pull_request_ci_failed"}>
+            <div class="field-row">
+              <CsvField
+                id={`gui-trigger-${props.triggerIndex}-workflows`}
+                label={t("gui.workflows")}
+                help={t("gui.workflowsHelp")}
+                placeholder="CI, Lint"
+                value={readStringList(filters(), "workflows")}
+                onChange={(values) =>
+                  mutateFilters((target) => setStringList(target, "workflows", values))
+                }
+              />
+            </div>
+          </Show>
+          <div class="field-row">
+            <Field label={t("gui.label")} id={`gui-trigger-${props.triggerIndex}-label`}>
+              <Input
+                id={`gui-trigger-${props.triggerIndex}-label`}
+                value={readString(filters(), "label")}
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateFilters((target) => setOptionalString(target, "label", value));
+                }}
+              />
+            </Field>
+            <CsvField
+              id={`gui-trigger-${props.triggerIndex}-labels`}
+              label={t("gui.requiredLabels")}
+              value={readStringList(filters(), "labels")}
+              onChange={(values) =>
+                mutateFilters((target) => setStringList(target, "labels", values))
+              }
             />
-          </Field>
-          <CsvField
-            id={`gui-trigger-${props.triggerIndex}-labels`}
-            label={t("gui.requiredLabels")}
-            value={readStringList(filters(), "labels")}
-            onChange={(values) =>
-              mutateFilters((target) => setStringList(target, "labels", values))
-            }
-          />
-          <Field label={t("gui.repo")} id={`gui-trigger-${props.triggerIndex}-repo`}>
-            <Input
-              id={`gui-trigger-${props.triggerIndex}-repo`}
-              value={readString(filters(), "repo")}
-              placeholder="owner/name"
-              onInput={(event) => {
-                const value = event.currentTarget.value;
-                mutateFilters((target) => setOptionalString(target, "repo", value));
-              }}
-            />
-          </Field>
-        </div>
-        <p class="field-help">
-          {t("gui.advancedAssociations", { list: AUTHOR_ASSOCIATIONS.join(", ") })}
-        </p>
-      </fieldset>
+            <Field label={t("gui.repo")} id={`gui-trigger-${props.triggerIndex}-repo`}>
+              <Input
+                id={`gui-trigger-${props.triggerIndex}-repo`}
+                value={readString(filters(), "repo")}
+                placeholder="owner/name"
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  mutateFilters((target) => setOptionalString(target, "repo", value));
+                }}
+              />
+            </Field>
+          </div>
+          <p class="field-help">
+            {t("gui.advancedAssociations", { list: AUTHOR_ASSOCIATIONS.join(", ") })}
+          </p>
+        </fieldset>
+      </Show>
 
       <Checkbox
         id={`gui-trigger-${props.triggerIndex}-routing-enabled`}
@@ -590,34 +925,36 @@ function TriggerCard(props: {
         <fieldset class="config-fieldset">
           <legend>{t("gui.routing")}</legend>
           <div class="field-row">
-            <Field
-              label={t("gui.routingDeviceInput")}
-              id={`gui-trigger-${props.triggerIndex}-routing-input`}
-            >
-              <Input
+            <Show when={readString(trigger(), "on") !== "schedule.tick"}>
+              <Field
+                label={t("gui.routingDeviceInput")}
                 id={`gui-trigger-${props.triggerIndex}-routing-input`}
-                value={readString(routing(), "input")}
-                placeholder="device"
-                onInput={(event) => {
-                  const value = event.currentTarget.value;
-                  mutateRouting((target) => setOptionalString(target, "input", value));
-                }}
-              />
-            </Field>
-            <Field
-              label={t("gui.labelPrefix")}
-              id={`gui-trigger-${props.triggerIndex}-label-prefix`}
-            >
-              <Input
+              >
+                <Input
+                  id={`gui-trigger-${props.triggerIndex}-routing-input`}
+                  value={readString(routing(), "input")}
+                  placeholder="device"
+                  onInput={(event) => {
+                    const value = event.currentTarget.value;
+                    mutateRouting((target) => setOptionalString(target, "input", value));
+                  }}
+                />
+              </Field>
+              <Field
+                label={t("gui.labelPrefix")}
                 id={`gui-trigger-${props.triggerIndex}-label-prefix`}
-                value={readString(routing(), "label_prefix")}
-                placeholder="device:"
-                onInput={(event) => {
-                  const value = event.currentTarget.value;
-                  mutateRouting((target) => setOptionalString(target, "label_prefix", value));
-                }}
-              />
-            </Field>
+              >
+                <Input
+                  id={`gui-trigger-${props.triggerIndex}-label-prefix`}
+                  value={readString(routing(), "label_prefix")}
+                  placeholder="device:"
+                  onInput={(event) => {
+                    const value = event.currentTarget.value;
+                    mutateRouting((target) => setOptionalString(target, "label_prefix", value));
+                  }}
+                />
+              </Field>
+            </Show>
             <CsvField
               id={`gui-trigger-${props.triggerIndex}-candidates`}
               label={t("gui.candidates")}

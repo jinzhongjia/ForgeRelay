@@ -688,3 +688,63 @@ function triggerSteps(doc: JsonRecord): unknown[] {
   const trigger = (doc["triggers"] as Array<Record<string, unknown>>)[0]!;
   return trigger["steps"] as unknown[];
 }
+
+describe("ConfigGuiForm schedule event", () => {
+  it("switches to Schedule, creates defaults, removes inapplicable fields and preserves custom rules", () => {
+    const parsed = parseGuiConfig(YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+    const trigger = () => (doc()["triggers"] as Array<Record<string, unknown>>)[0]!;
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "schedule.tick" },
+    });
+    const schedule = () => trigger()["schedule"] as Record<string, unknown>;
+    expect(schedule()["timezone"]).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    expect(typeof schedule()["start"]).toBe("string");
+    expect(String(schedule()["rule"])).toMatch(/^FREQ=DAILY/);
+    expect(trigger()["filters"]).toBeUndefined();
+    expect(trigger()["review_dedup"]).toBeUndefined();
+    expect(document.getElementById("gui-trigger-0-schedule-start")).not.toBeNull();
+    expect(document.getElementById("gui-trigger-0-schedule-timezone")).not.toBeNull();
+    expect(document.getElementById("gui-trigger-0-schedule-frequency")).not.toBeNull();
+    expect(inputById("gui-trigger-0-schedule-check-default_branch").checked).toBe(false);
+    expect(inputById("gui-trigger-0-schedule-check-open_pull_requests").checked).toBe(false);
+    expect(inputById("gui-trigger-0-schedule-check-open_issues").checked).toBe(false);
+
+    // Add a paired time (08:15,16:45) -> exact BYSETPOS rule, no extra times.
+    fireEvent.input(inputById("gui-trigger-0-schedule-time-0"), {
+      target: { value: "08:15" },
+    });
+    fireEvent.click(screen.getByText("添加时间"));
+    fireEvent.input(inputById("gui-trigger-0-schedule-time-1"), {
+      target: { value: "16:45" },
+    });
+    expect(String(schedule()["rule"])).toContain("BYSETPOS=1,4");
+    // Toggle a check.
+    fireEvent.click(inputById("gui-trigger-0-schedule-check-default_branch"));
+    expect(schedule()["only_if_changed"]).toEqual(["default_branch"]);
+
+    // Custom rule opens as custom; editing a non-schedule field preserves it.
+    fireEvent.change(inputById("gui-trigger-0-schedule-frequency"), {
+      target: { value: "WEEKLY" },
+    });
+    expect(String(schedule()["rule"])).toContain("FREQ=WEEKLY");
+    const before = JSON.stringify(schedule());
+    fireEvent.input(inputById("gui-trigger-0-name"), { target: { value: "clocked" } });
+    expect(JSON.stringify(schedule())).toBe(before);
+
+    // Save custom YAML into the doc signal via parsing a second document path:
+    // switching back removes schedule.
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "github.issue_comment_created" },
+    });
+    expect(trigger()["schedule"]).toBeUndefined();
+  });
+});

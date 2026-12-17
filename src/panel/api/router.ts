@@ -76,6 +76,7 @@ import {
   handleGenerateConfig,
   handleGetConfig,
   handleGetRevision,
+  handleGetSchedules,
   handleListConfigs,
   handleSaveConfig,
   handleStarterConfig,
@@ -463,6 +464,10 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a !== undefined && rest.length === 3 && b === "export") {
         assertMethod(request, "GET");
         return handleExportConfig(ac, a);
+      }
+      if (a !== undefined && rest.length === 3 && b === "schedules") {
+        assertMethod(request, "GET");
+        return handleGetSchedules(ac, a);
       }
       if (a !== undefined && rest.length === 3 && b === "diff") {
         assertMethod(request, "GET");

@@ -74,7 +74,7 @@ export function selectProtocolEra(protocolHeader: string | null, body: unknown):
   if (isRecord(body)) {
     const params = isRecord(body.params) ? body.params : undefined;
     const meta = params !== undefined && isRecord(params._meta) ? params._meta : undefined;
-    if (meta !== undefined && Object.prototype.hasOwnProperty.call(meta, META_PROTOCOL_VERSION)) {
+    if (meta !== undefined && Object.hasOwn(meta, META_PROTOCOL_VERSION)) {
       return "modern";
     }
   }
@@ -129,7 +129,7 @@ export function validateModernRequest(input: ModernValidationInput): ModernValid
   }
 
   // Notifications (no id member) are accepted with no body.
-  if (!Object.prototype.hasOwnProperty.call(body, "id")) return { kind: "notification" };
+  if (!Object.hasOwn(body, "id")) return { kind: "notification" };
 
   // 1. Origin, when present, must be the public Hub origin.
   if (input.originHeader !== null && !sameOrigin(input.originHeader, input.publicUrl)) {

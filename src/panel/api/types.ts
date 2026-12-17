@@ -743,6 +743,26 @@ export interface ConfigActivateResponse {
   sourceVersion: number;
 }
 
+export interface ProjectScheduleItem {
+  triggerName: string;
+  start: string;
+  timezone: string;
+  rule: string;
+  maxConcurrency: number;
+  onlyIfChanged: string[];
+  nextAt: number | null;
+  exhausted: boolean;
+  lastCheckedAt: number | null;
+  lastResult: string | null;
+  lastReason: string | null;
+  lastWarning: string | null;
+  lastRunId: string | null;
+}
+
+export interface ConfigSchedulesResponse {
+  schedules: ProjectScheduleItem[];
+}
+
 export interface ConfigStarterResponse {
   yaml: string;
 }

@@ -1,6 +1,14 @@
 import type { Sql } from "../db/sql";
-import { compileConfig, type CompiledConfig, type ConfigIssue } from "./compile";
+import {
+  compileConfig,
+  SCHEDULE_TICK_EVENT,
+  type CompiledConfig,
+  type CompiledSchedule,
+  type ConfigIssue,
+} from "./compile";
+import { canonicalRecurrence, nextOccurrence } from "./recurrence";
 import { getPartialContentMap } from "./partials-store";
+import { sha256HexSync } from "../security/crypto";
 
 // Revision store over the `projects` / `config_revisions` tables (design
 // §5, §8.1). The YAML text is the source of truth; the compiled JSON is
@@ -288,7 +296,10 @@ export function saveConfig(ctx: StoreContext, input: SaveConfigInput): SaveConfi
   // partial library, so a config can only be saved when every partial it
   // includes exists right now. (A partial deleted later is a dispatch-time
   // failure, not a load-time one.)
-  const compiled = compileConfig(input.yaml, { partials: getPartialContentMap(ctx.sql) });
+  const compiled = compileConfig(input.yaml, {
+    partials: getPartialContentMap(ctx.sql),
+    now: ctx.now(),
+  });
   if (!compiled.ok) {
     return { ok: false, errors: compiled.errors, warnings: compiled.warnings };
   }
@@ -359,6 +370,7 @@ export function saveConfig(ctx: StoreContext, input: SaveConfigInput): SaveConfi
       now,
     );
     sql.run("UPDATE projects SET active_version = ? WHERE id = ?", version, projectId);
+    syncProjectSchedules(sql, projectId, compiled.config, now);
     appendAudit(sql, now, input.author, "config.save", projectId, {
       version,
       repo,
@@ -417,6 +429,7 @@ export function activateRevision(
       now,
     );
     sql.run("UPDATE projects SET active_version = ? WHERE id = ?", newVersion, projectId);
+    syncProjectSchedules(sql, projectId, rowToRevision(source).config, now);
     appendAudit(sql, now, author, "config.activate", projectId, {
       version: newVersion,
       sourceVersion: version,
@@ -424,6 +437,118 @@ export function activateRevision(
 
     return { ok: true, projectId, version: newVersion, sourceVersion: version };
   });
+}
+
+// --- Scheduled trigger state (issue #8, schema v23) -------------------------
+
+export function recurrenceKeyFor(
+  schedule: Pick<CompiledSchedule, "start" | "timezone" | "rule">,
+): string {
+  return sha256HexSync(canonicalRecurrence(schedule));
+}
+
+export function scheduleCheckKeyFor(repo: string, checks: readonly string[]): string {
+  return sha256HexSync(JSON.stringify([repo, [...checks].sort()]));
+}
+
+function nextScheduledAt(schedule: CompiledSchedule, now: number): number | null {
+  try {
+    return nextOccurrence(
+      { start: schedule.start, timezone: schedule.timezone, rule: schedule.rule },
+      now,
+    );
+  } catch {
+    return null;
+  }
+}
+
+interface ScheduleRow {
+  recurrence_key: string;
+  next_at: number | null;
+  check_key: string;
+}
+
+/**
+ * Synchronize trigger_schedules with a project's active config. MUST run
+ * inside the caller's existing SQL transaction (all writes synchronous).
+ * - new trigger or changed recurrence_key -> first occurrence after now;
+ * - same recurrence -> next_at untouched (even when overdue);
+ * - changed check_key (checks or repository) -> clear the change baseline;
+ * - trigger gone -> delete its state row (schedule_runs provenance stays so
+ *   already-accepted runs keep counting);
+ * - saving the same revision changes nothing (no updated_at churn).
+ */
+export function syncProjectSchedules(
+  sql: Sql,
+  projectId: string,
+  config: CompiledConfig,
+  now: number,
+): void {
+  const rows = sql.all<ScheduleRow & { trigger_name: string }>(
+    "SELECT trigger_name, recurrence_key, next_at, check_key FROM trigger_schedules WHERE project_id = ?",
+    projectId,
+  );
+  const existing = new Map(rows.map((row) => [row.trigger_name, row]));
+  const wanted = new Set<string>();
+  for (const trigger of config.triggers) {
+    if (trigger.on !== SCHEDULE_TICK_EVENT || trigger.schedule === undefined) continue;
+    const schedule = trigger.schedule;
+    wanted.add(trigger.name);
+    const recurrenceKey = recurrenceKeyFor(schedule);
+    const checkKey = scheduleCheckKeyFor(config.repo, schedule.onlyIfChanged);
+    const current = existing.get(trigger.name);
+    if (current === undefined) {
+      const nextAt = nextScheduledAt(schedule, now);
+      sql.run(
+        "INSERT INTO trigger_schedules (project_id, trigger_name, recurrence_key, next_at, check_key, " +
+          "baseline_hash, baseline_scheduled_at, checking_token, checking_until, last_checked_at, " +
+          "last_scheduled_at, last_result, last_reason, last_warning, last_run_id, updated_at) " +
+          "VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?)",
+        projectId,
+        trigger.name,
+        recurrenceKey,
+        nextAt,
+        checkKey,
+        now,
+      );
+      continue;
+    }
+    const recurrenceChanged = current.recurrence_key !== recurrenceKey;
+    const checkChanged = current.check_key !== checkKey;
+    if (!recurrenceChanged && !checkChanged) continue;
+    const nextAt = recurrenceChanged ? nextScheduledAt(schedule, now) : current.next_at;
+    if (checkChanged) {
+      sql.run(
+        "UPDATE trigger_schedules SET recurrence_key = ?, next_at = ?, check_key = ?, " +
+          "baseline_hash = NULL, baseline_scheduled_at = NULL, checking_token = NULL, " +
+          "checking_until = NULL, updated_at = ? WHERE project_id = ? AND trigger_name = ?",
+        recurrenceKey,
+        nextAt,
+        checkKey,
+        now,
+        projectId,
+        trigger.name,
+      );
+    } else {
+      sql.run(
+        "UPDATE trigger_schedules SET recurrence_key = ?, next_at = ?, checking_token = NULL, " +
+          "checking_until = NULL, updated_at = ? WHERE project_id = ? AND trigger_name = ?",
+        recurrenceKey,
+        nextAt,
+        now,
+        projectId,
+        trigger.name,
+      );
+    }
+  }
+  for (const row of rows) {
+    if (wanted.has(row.trigger_name)) continue;
+    sql.run(
+      "DELETE FROM trigger_schedules WHERE project_id = ? AND trigger_name = ?",
+      projectId,
+      row.trigger_name,
+    );
+  }
 }
 
 // --- line diff (simple LCS) --------------------------------------------------

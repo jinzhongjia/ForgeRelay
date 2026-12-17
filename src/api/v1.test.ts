@@ -277,7 +277,10 @@ describe("v1 config API", () => {
       "github.pull_request_label_added",
       "github.pull_request_ci_failed",
       "webhook.received",
+      "schedule.tick",
     ]);
+    expect(body.schemaReference).toContain("schedule.tick");
+    expect(body.schemaReference).toContain("schedule.triggerName");
     expect(body.starterYaml).toContain("repo: owner/repo");
   });
 

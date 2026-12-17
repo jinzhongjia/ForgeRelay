@@ -32,10 +32,12 @@ const EXPECTED_TABLES = [
   "receipts",
   "recovery_codes",
   "routing_decisions",
+  "schedule_runs",
   "sessions",
   "step_runs",
   "token_leases",
   "trigger_runs",
+  "trigger_schedules",
   "trigger_webhooks",
   "wakeups",
   "webhook_requests",
@@ -51,14 +53,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 22 (v2..v22)", () => {
+  it("migrate() is idempotent and records schema_version = 23 (v2..v23)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("22");
+    expect(meta?.value).toBe("23");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -503,7 +505,7 @@ describe("schema", () => {
     });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "22" });
+    ).toEqual({ value: "23" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));
@@ -536,7 +538,7 @@ describe("schema", () => {
 
     expect(
       sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "22" });
+    ).toEqual({ value: "23" });
     const columns = sql
       .all<{ name: string }>("PRAGMA table_info(ci_reruns)")
       .map((row) => row.name);
@@ -618,7 +620,7 @@ describe("schema", () => {
 
     expect(
       sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "22" });
+    ).toEqual({ value: "23" });
     const indexes = sql.all<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'trigger_runs'",
     );
@@ -656,6 +658,39 @@ describe("schema", () => {
     migrate(sql);
     expect(
       sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "22" });
+    ).toEqual({ value: "23" });
+  });
+
+  it("v23 adds trigger_schedules and schedule_runs idempotently from a v22 database", () => {
+    const sql = nodeSql();
+    migrate(sql);
+    sql.run(
+      "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, " +
+        "repo_full_name, installation_id, inputs, prompt, context, deadline_at, created_at, updated_at) " +
+        "VALUES ('pre-v23-run', 'receipt-v23', 'project-v23', 1, 'fix', 'succeeded', " +
+        "'owner/repo', 42, '{}', 'p', '{}', 3000, 1000, 1000)",
+    );
+    // Drop the v23 tables and restore the v22 version marker.
+    sql.run("DROP TABLE schedule_runs");
+    sql.run("DROP TABLE trigger_schedules");
+    sql.run("UPDATE meta SET value = '22' WHERE key = 'schema_version'");
+    migrate(sql);
+    migrate(sql);
+    expect(
+      sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
+    ).toEqual({ value: "23" });
+    for (const table of ["trigger_schedules", "schedule_runs"]) {
+      expect(
+        sql.all<{ name: string }>(`PRAGMA table_info(${table})`).map((row) => row.name).length,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      sql.one<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_trigger_schedules_next_at'",
+      ),
+    ).toEqual({ name: "idx_trigger_schedules_next_at" });
+    expect(sql.one("SELECT id FROM trigger_runs WHERE id = 'pre-v23-run'")).toEqual({
+      id: "pre-v23-run",
+    });
   });
 });

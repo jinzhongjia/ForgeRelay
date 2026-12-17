@@ -9,6 +9,7 @@ import {
   hmacSha256Hex,
   randomToken,
   sha256Hex,
+  sha256HexSync,
   timingSafeEqual,
 } from "./crypto";
 
@@ -20,6 +21,12 @@ describe("hmacSha256Hex", () => {
 });
 
 describe("sha256Hex", () => {
+  it("sha256HexSync matches WebCrypto for ASCII and Unicode", async () => {
+    for (const text of ["", "abc", "ForgeRelay 定时触发 🚀", "a".repeat(1000)]) {
+      expect(sha256HexSync(text)).toBe(await sha256Hex(text));
+    }
+  });
+
   it("hashes the empty string and 'abc' to known digests", async () => {
     expect(await sha256Hex("")).toBe(
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

@@ -40,6 +40,8 @@ export interface TemplateValidationOptions {
   allowStepOutputs?: boolean;
   /** Validate one step output reference; returns issue messages (empty = ok). */
   checkStepOutput?: (reference: StepOutputReference) => string[];
+  /** Allow `schedule.*` variables (only schedule.tick triggers). */
+  allowSchedule?: boolean;
 }
 
 /** Variables that are always allowed, regardless of the trigger's inputs. */
@@ -58,11 +60,34 @@ export const STATIC_TEMPLATE_VARIABLES = [
   "event.workflow_run_attempt",
   "routing.environment",
   "routing.daemon",
+  "schedule.triggerName",
+  "schedule.scheduledAt",
+  "schedule.timezone",
+  "schedule.trigger_name",
+  "schedule.scheduled_at",
 ] as const;
 
 export type StaticTemplateVariable = (typeof STATIC_TEMPLATE_VARIABLES)[number];
 
 const STATIC_SET: ReadonlySet<string> = new Set(STATIC_TEMPLATE_VARIABLES);
+
+/** Variables that only exist for GitHub item triggers. */
+export const GITHUB_ITEM_TEMPLATE_VARIABLES = [
+  "event.number",
+  "event.title",
+  "event.url",
+  "event.actor",
+  "event.head_sha",
+  "event.workflow_name",
+  "event.workflow_run_id",
+  "event.workflow_run_url",
+  "event.workflow_run_attempt",
+  "paseo.prompt",
+] as const;
+
+export function isScheduleTemplateVariable(name: string): boolean {
+  return name.startsWith("schedule.");
+}
 
 const EXPRESSION_START = "${{";
 const EXPRESSION_END = "}}";
@@ -127,7 +152,12 @@ export function extractVariables(template: string): string[] {
   return variables;
 }
 
-function isAllowedVariable(name: string, allowedInputs: readonly string[]): boolean {
+function isAllowedVariable(
+  name: string,
+  allowedInputs: readonly string[],
+  allowSchedule: boolean,
+): boolean {
+  if (isScheduleTemplateVariable(name)) return allowSchedule && STATIC_SET.has(name);
   if (STATIC_SET.has(name)) return true;
   if (name.startsWith("inputs.")) {
     const inputName = name.slice("inputs.".length);
@@ -166,11 +196,21 @@ export function validateTemplate(
         for (const message of options.checkStepOutput?.(reference) ?? []) {
           errors.push({ path: [], message });
         }
-      } else if (!isAllowedVariable(name, allowedInputs)) {
-        errors.push({ path: [], message: `unknown template variable: ${name}` });
+      } else if (!isAllowedVariable(name, allowedInputs, options.allowSchedule ?? true)) {
+        errors.push({
+          path: [],
+          message: isScheduleTemplateVariable(name)
+            ? `template variable ${name} is only available for schedule.tick triggers`
+            : `unknown template variable: ${name}`,
+        });
       }
-    } else if (!isAllowedVariable(name, allowedInputs)) {
-      errors.push({ path: [], message: `unknown template variable: ${name}` });
+    } else if (!isAllowedVariable(name, allowedInputs, options.allowSchedule ?? true)) {
+      errors.push({
+        path: [],
+        message: isScheduleTemplateVariable(name)
+          ? `template variable ${name} is only available for schedule.tick triggers`
+          : `unknown template variable: ${name}`,
+      });
     }
     cursor = end + EXPRESSION_END.length;
   }

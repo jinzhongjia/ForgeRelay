@@ -682,6 +682,69 @@ const EXPECTED: Record<string, TableSpec> = {
     api: [],
     debug: [],
   },
+  // v23 scheduled trigger state: recurrence/check keys and lease internals
+  // stay internal; panel schedule status exposes trigger name, next/last
+  // occurrence times, result/reason/warning codes and last run id. Debug
+  // exports every column (hashes/codes only, no secrets).
+  trigger_schedules: {
+    columns: [
+      "project_id",
+      "trigger_name",
+      "recurrence_key",
+      "next_at",
+      "check_key",
+      "baseline_hash",
+      "baseline_scheduled_at",
+      "checking_token",
+      "checking_until",
+      "last_checked_at",
+      "last_scheduled_at",
+      "last_result",
+      "last_reason",
+      "last_warning",
+      "last_run_id",
+      "updated_at",
+    ],
+    api: [
+      "trigger_name",
+      "next_at",
+      "last_checked_at",
+      "last_result",
+      "last_reason",
+      "last_warning",
+      "last_run_id",
+    ],
+    debug: [
+      "project_id",
+      "trigger_name",
+      "recurrence_key",
+      "next_at",
+      "check_key",
+      "baseline_hash",
+      "baseline_scheduled_at",
+      "checking_token",
+      "checking_until",
+      "last_checked_at",
+      "last_scheduled_at",
+      "last_result",
+      "last_reason",
+      "last_warning",
+      "last_run_id",
+      "updated_at",
+    ],
+  },
+  schedule_runs: {
+    columns: [
+      "run_id",
+      "project_id",
+      "trigger_name",
+      "scheduled_at",
+      "check_key",
+      "candidate_hash",
+    ],
+    api: [],
+    debug: ["run_id", "project_id", "trigger_name", "scheduled_at", "check_key", "candidate_hash"],
+  },
   // v20 Hub CI rerun ledger: operational ids/identity/status only; exported
   // in full by the debug allowlist (no token is ever stored there).
   ci_reruns: {
@@ -973,10 +1036,30 @@ async function seedCanaries(ctx: TestContext): Promise<{
 
   const activeVersion = N("config_revisions", "version");
   const compiledResult = compileConfig(buildConfigYaml());
+  const scheduleTriggerName = C("trigger_schedules", "trigger_name");
   const compiled = compiledResult.ok
     ? JSON.stringify({
         ...(compiledResult.config as unknown as Record<string, unknown>),
         repo: C("config_revisions", "compiled"),
+        triggers: [
+          ...compiledResult.config.triggers,
+          {
+            name: scheduleTriggerName,
+            on: "schedule.tick",
+            maxRuntimeMs: 7_200_000,
+            inputs: {},
+            reviewDedup: false,
+            debounceMs: null,
+            schedule: {
+              start: "2026-01-01T09:00:00",
+              timezone: "Europe/Berlin",
+              rule: "FREQ=DAILY;BYHOUR=9",
+              maxConcurrency: 1,
+              onlyIfChanged: [],
+            },
+            steps: [],
+          },
+        ],
       })
     : JSON.stringify({ repo: C("config_revisions", "compiled") });
   ins(ctx, "projects", {
@@ -1227,6 +1310,33 @@ async function seedCanaries(ctx: TestContext): Promise<{
     updated_at: N("ci_reruns", "updated_at"),
   });
 
+  ins(ctx, "trigger_schedules", {
+    project_id: C("projects", "id"),
+    trigger_name: C("trigger_schedules", "trigger_name"),
+    recurrence_key: C("trigger_schedules", "recurrence_key"),
+    next_at: N("trigger_schedules", "next_at"),
+    check_key: C("trigger_schedules", "check_key"),
+    baseline_hash: C("trigger_schedules", "baseline_hash"),
+    baseline_scheduled_at: N("trigger_schedules", "baseline_scheduled_at"),
+    checking_token: C("trigger_schedules", "checking_token"),
+    checking_until: N("trigger_schedules", "checking_until"),
+    last_checked_at: N("trigger_schedules", "last_checked_at"),
+    last_scheduled_at: N("trigger_schedules", "last_scheduled_at"),
+    last_result: C("trigger_schedules", "last_result"),
+    last_reason: C("trigger_schedules", "last_reason"),
+    last_warning: C("trigger_schedules", "last_warning"),
+    last_run_id: C("trigger_schedules", "last_run_id"),
+    updated_at: N("trigger_schedules", "updated_at"),
+  });
+  ins(ctx, "schedule_runs", {
+    run_id: C("schedule_runs", "run_id"),
+    project_id: C("schedule_runs", "project_id"),
+    trigger_name: C("schedule_runs", "trigger_name"),
+    scheduled_at: N("schedule_runs", "scheduled_at"),
+    check_key: C("schedule_runs", "check_key"),
+    candidate_hash: C("schedule_runs", "candidate_hash"),
+  });
+
   // Prompt-partial canaries: the path canary is a single valid relative
   // segment so the panel detail endpoint (`/panel/api/partials/<path>`)
   // resolves it in the sweep below.
@@ -1296,6 +1406,7 @@ describe("L4 data exposure: behavioural sweep", () => {
       `/panel/api/configs/${ids.projectId}/revisions/${activeVersion}`,
       `/panel/api/configs/${ids.projectId}/diff?from=${activeVersion}&to=${activeVersion + 1}`,
       `/panel/api/configs/${ids.projectId}/export`,
+      `/panel/api/configs/${ids.projectId}/schedules`,
       "/panel/api/configs/starter",
       "/panel/api/partials",
       "/panel/api/partials?includeDeleted=1",

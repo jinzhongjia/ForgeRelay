@@ -4,6 +4,7 @@ import { evaluateExpression, isTruthy, parseExpression } from "../config/express
 import { translateGitHubMessage } from "../i18n/github/format";
 import { githubLocaleOf } from "../i18n/preferences";
 import { enqueueTerminalNotifications } from "../hub/notifications";
+import { promoteScheduleBaselineForRun } from "../hub/schedules";
 
 // Conditional step progression (issue #23). One synchronous function that
 // MUST be called inside a caller-opened `ctx.sql.transaction` so skipped
@@ -109,6 +110,16 @@ export function buildTemplateVars(
       : typeof context["body"] === "string"
         ? context["body"]
         : "";
+  const scheduleRecord =
+    typeof context["schedule"] === "object" && context["schedule"] !== null
+      ? (context["schedule"] as Record<string, unknown>)
+      : undefined;
+  const scheduleTriggerName =
+    typeof scheduleRecord?.["triggerName"] === "string" ? scheduleRecord["triggerName"] : "";
+  const scheduleScheduledAt =
+    typeof scheduleRecord?.["scheduledAt"] === "string" ? scheduleRecord["scheduledAt"] : "";
+  const scheduleTimezone =
+    typeof scheduleRecord?.["timezone"] === "string" ? scheduleRecord["timezone"] : "";
   const vars: Record<string, unknown> = {
     "paseo.prompt": run.prompt,
     "paseo.context": contextText,
@@ -134,6 +145,11 @@ export function buildTemplateVars(
     "event.workflow_run_attempt": context["workflowRunAttempt"] ?? "",
     "routing.environment": environmentName,
     "routing.daemon": decision?.daemon_slug ?? daemonSlug,
+    "schedule.triggerName": scheduleTriggerName,
+    "schedule.scheduledAt": scheduleScheduledAt,
+    "schedule.timezone": scheduleTimezone,
+    "schedule.trigger_name": scheduleTriggerName,
+    "schedule.scheduled_at": scheduleScheduledAt,
   };
   for (const [key, value] of Object.entries(inputs)) {
     vars[`inputs.${key}`] = value;
@@ -218,6 +234,10 @@ function completeTransaction(ctx: HubContext, runId: string, now: number): Advan
   );
   if (updated.changes === 0) return { status: "noop" };
   ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", runId);
+  // Issue #8: a scheduled run reaching succeeded promotes its candidate
+  // change hash to the baseline in this same transaction (including
+  // trailing/all conditional steps skipped).
+  promoteScheduleBaselineForRun(ctx, runId);
 
   const last = ctx.sql.one<{ execution_id: string; summary: string | null }>(
     "SELECT e.id AS execution_id, e.summary AS summary FROM step_runs sr " +

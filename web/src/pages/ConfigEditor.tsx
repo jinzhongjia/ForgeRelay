@@ -18,6 +18,7 @@ import type {
   ConfigDetailResponse,
   ConfigGenerateResponse,
   ConfigIssue,
+  ProjectScheduleItem,
 } from "../../../src/panel/api/types";
 import {
   Button,
@@ -715,6 +716,152 @@ function EditorForm(props: EditorFormProps) {
   );
 }
 
+function formatInZone(ms: number, timeZone: string | undefined, locale: string): string {
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      ...(timeZone === undefined ? {} : { timeZone }),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString();
+  }
+}
+
+function ScheduleStatusCard(props: { schedule: ProjectScheduleItem }) {
+  const { t, locale } = useI18n();
+  const item = () => props.schedule;
+  const resultLabel = (value: string | null): string => {
+    if (value === null) return "—";
+    if (value === "started") return t("schedules.result.started");
+    if (value === "skipped") return t("schedules.result.skipped");
+    return value;
+  };
+  const reasonLabel = (value: string | null): string => {
+    if (value === null) return "—";
+    if (value === "previous_run_active") return t("schedules.reason.previous_run_active");
+    if (value === "no_changes") return t("schedules.reason.no_changes");
+    if (value === "repo_unavailable") return t("schedules.reason.repo_unavailable");
+    return value;
+  };
+  const warningLabel = (value: string | null): string => {
+    if (value === null) return "—";
+    if (value === "change_check_failed") return t("schedules.warning.change_check_failed");
+    if (value === "change_list_too_long") return t("schedules.warning.change_list_too_long");
+    return value;
+  };
+  const checkLabel = (name: string): string => {
+    if (name === "default_branch") return t("schedules.check.default_branch");
+    if (name === "open_pull_requests") return t("schedules.check.open_pull_requests");
+    if (name === "open_issues") return t("schedules.check.open_issues");
+    return name;
+  };
+  return (
+    <div class="config-array-item stack" data-testid={`schedule-${item().triggerName}`}>
+      <div class="section-head">
+        <strong>{item().triggerName}</strong>
+        <code>{item().rule}</code>
+      </div>
+      <p class="muted">
+        {t("schedules.meta", {
+          start: item().start,
+          timezone: item().timezone,
+          maxConcurrency: item().maxConcurrency,
+        })}
+      </p>
+      <p class="muted">
+        {item().onlyIfChanged.length > 0
+          ? t("schedules.checks", {
+              list: item()
+                .onlyIfChanged.map(checkLabel)
+                .join(locale() === "zh-CN" ? "、" : ", "),
+            })
+          : t("schedules.checksNone")}
+      </p>
+      <Show
+        when={!item().exhausted && item().nextAt !== null}
+        fallback={
+          <p data-testid={`schedule-${item().triggerName}-next`}>
+            <strong>{t("schedules.exhausted")}</strong>
+          </p>
+        }
+      >
+        <p data-testid={`schedule-${item().triggerName}-next`}>
+          <strong>{t("schedules.nextAt")}</strong>{" "}
+          <time dateTime={new Date(item().nextAt!).toISOString()}>
+            {formatInZone(item().nextAt!, item().timezone, locale())}
+          </time>{" "}
+          {t("schedules.nextAtTimezone", { timezone: item().timezone })}
+          {" · "}
+          {t("schedules.nextAtLocal", {
+            time: formatInZone(item().nextAt!, undefined, locale()),
+          })}
+        </p>
+      </Show>
+      <div class="field-row">
+        <span>
+          <strong>{t("schedules.lastCheckedAt")}</strong>{" "}
+          {item().lastCheckedAt === null
+            ? t("schedules.neverChecked")
+            : formatInZone(item().lastCheckedAt!, undefined, locale())}
+        </span>
+        <span>
+          <strong>{t("schedules.lastResult")}</strong> {resultLabel(item().lastResult)}
+        </span>
+        <span>
+          <strong>{t("schedules.lastReason")}</strong> {reasonLabel(item().lastReason)}
+        </span>
+        <span>
+          <strong>{t("schedules.lastWarning")}</strong> {warningLabel(item().lastWarning)}
+        </span>
+      </div>
+      <p>
+        <Show
+          when={item().lastRunId !== null}
+          fallback={<span class="muted">{t("schedules.noRuns")}</span>}
+        >
+          <A href={`/activity/${seg(item().lastRunId!)}`}>{t("schedules.viewLastRun")}</A>
+        </Show>
+      </p>
+    </div>
+  );
+}
+
+function SchedulesSection(props: { projectId: string; version: number | null }) {
+  const { t } = useI18n();
+  const [schedulesRes] = createResource(
+    // Saving or restoring a revision changes the next occurrence: reload then.
+    () => ({ projectId: props.projectId, version: props.version }),
+    ({ projectId }) => api.configSchedules(projectId),
+  );
+  return (
+    <section class="stack" aria-label={t("schedules.title")}>
+      <h2 class="section-title">{t("schedules.title")}</h2>
+      <Show when={schedulesRes.loading}>
+        <span class="skeleton skeleton-block" aria-hidden="true" />
+      </Show>
+      <Show when={schedulesRes.error !== undefined}>
+        <p class="banner banner-error" role="alert">
+          {t("schedules.loadFailed")}
+        </p>
+      </Show>
+      <Show when={schedulesRes.error === undefined && schedulesRes() !== undefined}>
+        <Show
+          when={(schedulesRes()?.schedules.length ?? 0) > 0}
+          fallback={<p class="muted">{t("schedules.empty")}</p>}
+        >
+          <For each={schedulesRes()!.schedules}>
+            {(schedule) => <ScheduleStatusCard schedule={schedule} />}
+          </For>
+        </Show>
+      </Show>
+    </section>
+  );
+}
+
 function HistoryTable(props: { detail: ConfigDetailResponse; onActivated: () => void }) {
   const { t } = useI18n();
   const toast = useToast();
@@ -964,6 +1111,10 @@ export function ConfigEditorPage() {
                   baseVersion={detail().activeVersion}
                   importOpen={importOpen}
                   setImportOpen={setImportOpen}
+                />
+                <SchedulesSection
+                  projectId={detail().project.id}
+                  version={detail().activeVersion}
                 />
                 <HistoryTable detail={detail()} onActivated={() => void refetch()} />
               </>

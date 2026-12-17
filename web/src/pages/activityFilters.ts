@@ -23,6 +23,8 @@ export interface ActivityFilters {
   repo: string;
   daemon: string;
   reason: string;
+  /** Receipt event_name filter (the backend filters receipts.event_name). */
+  event: string;
   q: string;
 }
 
@@ -35,6 +37,7 @@ export const EMPTY_ACTIVITY_FILTERS: Readonly<ActivityFilters> = {
   repo: "",
   daemon: "",
   reason: "",
+  event: "",
   q: "",
 };
 
@@ -46,6 +49,7 @@ const TEXT_CAPS = {
   repo: 200,
   daemon: 100,
   reason: 100,
+  event: 100,
   q: 100,
 } as const;
 
@@ -107,6 +111,7 @@ export function parseActivityFilters(input: RawInput): ActivityFilters {
   }
   const hasBounds = from !== null || to !== null;
   const range = hasBounds ? "" : parseRange(rawParam(input, "range"));
+  const event = parseText(rawParam(input, "event"), TEXT_CAPS.event);
   return {
     status: parseStatus(rawParam(input, "status")),
     range,
@@ -116,6 +121,7 @@ export function parseActivityFilters(input: RawInput): ActivityFilters {
     repo: parseText(rawParam(input, "repo"), TEXT_CAPS.repo),
     daemon: parseText(rawParam(input, "daemon"), TEXT_CAPS.daemon),
     reason: parseText(rawParam(input, "reason"), TEXT_CAPS.reason),
+    event,
     q: parseText(rawParam(input, "q"), TEXT_CAPS.q),
   };
 }
@@ -131,6 +137,7 @@ export function hasActiveActivityFilters(filters: ActivityFilters): boolean {
     filters.repo !== "" ||
     filters.daemon !== "" ||
     filters.reason !== "" ||
+    filters.event !== "" ||
     filters.q !== ""
   );
 }
@@ -151,6 +158,7 @@ export function activityQueryString(filters: ActivityFilters): string {
   if (filters.repo.trim() !== "") params.set("repo", filters.repo.trim());
   if (filters.daemon.trim() !== "") params.set("daemon", filters.daemon.trim());
   if (filters.reason.trim() !== "") params.set("reason", filters.reason.trim());
+  if (filters.event.trim() !== "") params.set("event", filters.event.trim());
   if (filters.q.trim() !== "") params.set("q", filters.q.trim());
   return params.toString();
 }

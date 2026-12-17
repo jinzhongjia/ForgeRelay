@@ -200,6 +200,8 @@ export class HubDO extends DurableObject<Env> {
           console.log(`${level} ${event}`);
         }
       },
+      fetch: (input, init) => fetch(input as string, init),
+      armAlarm: () => this.armAlarm(),
     };
 
     ctx.blockConcurrencyWhile(async () => {

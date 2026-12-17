@@ -1,5 +1,6 @@
 import type { HubContext } from "./context";
 import { processReceipt } from "./process";
+import { nextScheduleAlarmAt, processDueSchedules } from "./schedules";
 import { reconcileDeliveries } from "./reconcile";
 import { runRetention } from "./retention";
 import { syncGitHub } from "./github-sync";
@@ -244,6 +245,29 @@ export async function runDue(ctx: HubContext): Promise<void> {
   // periodic GitHub passes. This is also the first attempt for startup
   // timeouts enqueued by processWakeups above.
   await processDueNotifications(ctx);
+  // Issue #8: due scheduled triggers run after notifications and before the
+  // slow periodic GitHub passes, in their own try/catch so one broken
+  // schedule never blocks others or the rest of runDue.
+  let acceptedScheduledRun = false;
+  try {
+    acceptedScheduledRun = await processDueSchedules(ctx);
+  } catch (error) {
+    ctx.log("warn", "scheduler_schedules_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  // Newly accepted scheduled runs enter processWakeups here (still before the
+  // slow GitHub passes) so one alarm pass can dispatch an occurrence; only a
+  // pass that actually accepted a scheduled run runs this second pass.
+  if (acceptedScheduledRun) {
+    try {
+      await processWakeups(ctx);
+    } catch (error) {
+      ctx.log("warn", "scheduler_wakeups_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   if (isDue(ctx, "next_reconcile_at")) {
     try {
       await reconcileDeliveries(ctx);
@@ -305,6 +329,11 @@ export function nextAlarmAt(ctx: HubContext): number | null {
   // a claimed row is represented by its lease expiry until the attempt settles.
   const notificationAt = nextNotificationAlarmAt(ctx);
   if (notificationAt !== null) candidates.push(notificationAt);
+
+  // Scheduled triggers: earliest next occurrence, or the checking lease
+  // expiry while a check/routing claim is active (no alarm spin).
+  const scheduleAt = nextScheduleAlarmAt(ctx);
+  if (scheduleAt !== null) candidates.push(scheduleAt);
 
   // Reconcile defaults to now when unset (bootstrap; the first runDue pass
   // then sets it 10 minutes out). Retention only contributes once its meta

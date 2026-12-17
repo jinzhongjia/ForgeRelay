@@ -507,13 +507,18 @@ export function ActivityDetailPage() {
                   <KeyValue
                     items={[
                       {
-                        label: t("activityDetail.githubEvent"),
+                        label:
+                          detail().trigger.eventName === "schedule.tick"
+                            ? t("activityDetail.scheduleSource")
+                            : t("activityDetail.githubEvent"),
                         value:
                           detail().trigger.eventName === null
                             ? "—"
-                            : detail().trigger.action === null
-                              ? detail().trigger.eventName!
-                              : `${detail().trigger.eventName} · ${detail().trigger.action}`,
+                            : detail().trigger.eventName === "schedule.tick"
+                              ? t("event.schedule.tick")
+                              : detail().trigger.action === null
+                                ? detail().trigger.eventName!
+                                : `${detail().trigger.eventName} · ${detail().trigger.action}`,
                       },
                       {
                         label: t("activityDetail.issueOrPr"),

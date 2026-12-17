@@ -741,9 +741,7 @@ function modernBody(
   };
   return {
     jsonrpc: "2.0",
-    ...(options.omitId === true
-      ? {}
-      : { id: Object.prototype.hasOwnProperty.call(options, "id") ? options.id : 1 }),
+    ...(options.omitId === true ? {} : { id: Object.hasOwn(options, "id") ? options.id : 1 }),
     method,
     params: { _meta: meta, ...params },
   };

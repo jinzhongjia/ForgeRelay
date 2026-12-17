@@ -33,4 +33,8 @@ export interface HubContext {
   sockets: SocketTransport;
   dispatcher: Dispatcher; // src/daemons/dispatcher.ts
   log(level: "info" | "warn" | "error", event: string, fields?: Record<string, unknown>): void;
+  /** Injected fetch for Hub-owned GitHub reads (scheduled change checks); defaults to global fetch. */
+  fetch?: typeof fetch;
+  /** Optional DO hook to re-arm the alarm after claiming a schedule lease (before an await). */
+  armAlarm?: () => Promise<void> | void;
 }

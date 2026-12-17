@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { compileConfig } from "../../config/compile";
+import { compileConfig, SCHEDULE_TICK_EVENT } from "../../config/compile";
 import { validateAgentsWithDaemons } from "../../daemons/agent-validation";
 import { getPartialContentMap, listPromptPartialPaths } from "../../config/partials-store";
 import {
   activateRevision,
   daemonSlugWarnings,
   diffLines,
+  getActiveConfig,
   getProject,
   getRevision,
   githubPermissionWarnings,
@@ -41,7 +42,9 @@ import type {
   ConfigGenerateResponse,
   ConfigListResponse,
   ConfigSaveConflictResponse,
+  ConfigSchedulesResponse,
   ConfigValidateResponse,
+  ProjectScheduleItem,
   RevisionDetailResponse,
 } from "./types";
 
@@ -198,6 +201,7 @@ export async function handleValidateConfig(
   const input = parseWith(validateSchema, rawBody);
   const compiled = compileConfig(input.yaml, {
     partials: getPartialContentMap(ac.ctx.sql),
+    now: ac.ctx.now(),
   });
   if (!compiled.ok) {
     const body: ConfigValidateResponse = {
@@ -285,6 +289,7 @@ export async function handleGenerateConfig(
   // save path uses.
   const compiled = compileConfig(result.yaml, {
     partials: getPartialContentMap(ac.ctx.sql),
+    now: ac.ctx.now(),
   });
   if (!compiled.ok) {
     audit(ac.ctx, ac.username, "config.ai_generate", target, {
@@ -326,7 +331,10 @@ export async function handleSaveConfig(ac: PanelApiContext, rawBody: unknown): P
   // Daemon agent validation runs before the save transaction: a model /
   // mode the target daemon does not offer blocks the save with field-level
   // errors; an offline or older daemon only adds warnings.
-  const precheck = compileConfig(input.yaml, { partials: getPartialContentMap(ac.ctx.sql) });
+  const precheck = compileConfig(input.yaml, {
+    partials: getPartialContentMap(ac.ctx.sql),
+    now: ac.ctx.now(),
+  });
   const daemonCheck = precheck.ok
     ? await validateAgentsWithDaemons(ac.ctx, precheck.config)
     : { errors: [], warnings: [] };
@@ -422,4 +430,50 @@ export function handleExportConfig(ac: PanelApiContext, projectId: string): Resp
       ...panelSecurityHeaders(),
     },
   });
+}
+
+interface ScheduleStateRow {
+  trigger_name: string;
+  next_at: number | null;
+  last_checked_at: number | null;
+  last_result: string | null;
+  last_reason: string | null;
+  last_warning: string | null;
+  last_run_id: string | null;
+}
+
+/** Read-only schedule status for a project's config page (issue #8). */
+export function handleGetSchedules(ac: PanelApiContext, projectId: string): Response {
+  const project = getProject(ac.ctx.sql, projectId);
+  if (project === undefined) throw notFound("config project not found");
+  const active = getActiveConfig(ac.ctx.sql, project.id);
+  const rows = ac.ctx.sql.all<ScheduleStateRow>(
+    "SELECT trigger_name, next_at, last_checked_at, last_result, " +
+      "last_reason, last_warning, last_run_id FROM trigger_schedules WHERE project_id = ?",
+    project.id,
+  );
+  const byName = new Map(rows.map((row) => [row.trigger_name, row]));
+  const schedules: ProjectScheduleItem[] = [];
+  for (const trigger of active?.config.triggers ?? []) {
+    if (trigger.on !== SCHEDULE_TICK_EVENT || trigger.schedule === undefined) continue;
+    const state = byName.get(trigger.name);
+    const nextAt = state?.next_at ?? null;
+    schedules.push({
+      triggerName: trigger.name,
+      start: trigger.schedule.start,
+      timezone: trigger.schedule.timezone,
+      rule: trigger.schedule.rule,
+      maxConcurrency: trigger.schedule.maxConcurrency,
+      onlyIfChanged: [...trigger.schedule.onlyIfChanged],
+      nextAt,
+      exhausted: nextAt === null,
+      lastCheckedAt: state?.last_checked_at ?? null,
+      lastResult: state?.last_result ?? null,
+      lastReason: state?.last_reason ?? null,
+      lastWarning: state?.last_warning ?? null,
+      lastRunId: state?.last_run_id ?? null,
+    });
+  }
+  const body: ConfigSchedulesResponse = { schedules };
+  return jsonResponse(body);
 }

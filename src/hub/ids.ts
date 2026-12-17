@@ -1,4 +1,4 @@
-import { bytesToHex, sha256Bytes } from "../security/crypto";
+import { bytesToHex, sha256Bytes, sha256HexSync } from "../security/crypto";
 
 // Deterministic execution id (implementation plan §7), ported from upstream
 // `.reference/hub/src/daemons/lifecycle.ts` `durableExecutionId` (~1805-1826):
@@ -17,6 +17,28 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
     offset += part.length;
   }
   return out;
+}
+
+/**
+ * Synchronous variant (pure-JS SHA-256) so a scheduled accept transaction
+ * can derive execution ids without awaiting inside SQLite transactions.
+ * Produces exactly the same id as the WebCrypto async variant.
+ */
+export function executionIdForSync(
+  runId: string,
+  configVersion: number | string,
+  triggerName: string,
+  stepRunId: string,
+): string {
+  const hex = sha256HexSync(
+    `paseo-durable-execution-v1\0${runId}\0${String(configVersion)}\0${triggerName}\0${stepRunId ?? ""}`,
+  );
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const out = bytesToHex(bytes);
+  return `${out.slice(0, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}-${out.slice(16, 20)}-${out.slice(20)}`;
 }
 
 export async function executionIdFor(

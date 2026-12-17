@@ -93,6 +93,11 @@ import type { Sql } from "./sql";
 // Schema v22 (additive, idempotent, issue #23): executions.output (JSON
 // TEXT, structured step output from finish_execution) and step_runs.reason
 // (TEXT, condition_false for a skipped conditional step).
+// Schema v23 (additive, idempotent, issue #8): scheduled triggers —
+// trigger_schedules (per project+trigger recurrence state, next occurrence,
+// change-check baseline/candidate lease, last check result/reason/warning and
+// last run id; next_at NULL means exhausted) and schedule_runs (provenance
+// linking a trigger_runs row to the occurrence that started it).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -305,7 +310,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 22;
+export const SCHEMA_VERSION = 23;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -897,6 +902,48 @@ function migrateV22(sql: Sql): void {
   }
 }
 
+/**
+ * v23 migration (additive only, idempotent, issue #8): scheduled trigger
+ * state and occurrence provenance. `next_at` NULL means an exhausted rule;
+ * baseline_hash stores only a versioned canonical change hash (never raw
+ * repository contents). `checking_token`/`checking_until` are a short lease
+ * claim while the GitHub change check runs outside any transaction.
+ */
+function migrateV23(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS trigger_schedules (" +
+      "project_id TEXT NOT NULL, " +
+      "trigger_name TEXT NOT NULL, " +
+      "recurrence_key TEXT NOT NULL, " +
+      "next_at INTEGER, " +
+      "check_key TEXT NOT NULL, " +
+      "baseline_hash TEXT, " +
+      "baseline_scheduled_at INTEGER, " +
+      "checking_token TEXT, " +
+      "checking_until INTEGER, " +
+      "last_checked_at INTEGER, " +
+      "last_scheduled_at INTEGER, " +
+      "last_result TEXT, " +
+      "last_reason TEXT, " +
+      "last_warning TEXT, " +
+      "last_run_id TEXT, " +
+      "updated_at INTEGER NOT NULL, " +
+      "PRIMARY KEY(project_id, trigger_name)" +
+      ");" +
+      "CREATE INDEX IF NOT EXISTS idx_trigger_schedules_next_at ON trigger_schedules(next_at);" +
+      "CREATE TABLE IF NOT EXISTS schedule_runs (" +
+      "run_id TEXT PRIMARY KEY, " +
+      "project_id TEXT NOT NULL, " +
+      "trigger_name TEXT NOT NULL, " +
+      "scheduled_at INTEGER NOT NULL, " +
+      "check_key TEXT NOT NULL, " +
+      "candidate_hash TEXT" +
+      ");" +
+      "CREATE INDEX IF NOT EXISTS idx_schedule_runs_project_trigger " +
+      "ON schedule_runs(project_id, trigger_name);",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -920,6 +967,7 @@ export function migrate(sql: Sql): void {
   migrateV20(sql);
   migrateV21(sql);
   migrateV22(sql);
+  migrateV23(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

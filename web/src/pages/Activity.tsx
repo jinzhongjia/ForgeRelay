@@ -60,9 +60,30 @@ function sortedOptions(values: readonly string[], selected: string): string[] {
   return [...set].sort((a, b) => a.localeCompare(b));
 }
 
+const EVENT_FILTER_OPTIONS = [
+  "schedule.tick",
+  "issue_comment",
+  "issues",
+  "pull_request",
+  "pull_request_review",
+  "pull_request_review_comment",
+  "workflow_run",
+  "webhook.received",
+  "installation",
+  "installation_repositories",
+] as const;
+
+function eventFilterLabel(eventName: string, t: (key: "event.schedule.tick") => string): string {
+  return eventName === "schedule.tick" ? t("event.schedule.tick") : eventName;
+}
+
 function hasAdvancedFilters(filters: ActivityFilters): boolean {
   return (
-    filters.trigger !== "" || filters.daemon !== "" || filters.reason !== "" || filters.q !== ""
+    filters.trigger !== "" ||
+    filters.daemon !== "" ||
+    filters.reason !== "" ||
+    (filters.event ?? "") !== "" ||
+    filters.q !== ""
   );
 }
 
@@ -247,6 +268,7 @@ export function ActivityPage() {
       if (requested.trigger !== "") params.trigger = requested.trigger;
       if (requested.daemon !== "") params.daemon = requested.daemon;
       if (requested.reason !== "") params.reason = requested.reason;
+      if (requested.event !== "") params.event = requested.event;
       if (requested.q !== "") params.q = requested.q;
       if (cursor !== null) params.cursor = cursor;
       const page = await api.runs(params);
@@ -297,6 +319,7 @@ export function ActivityPage() {
   const triggerOptions = () => sortedOptions(filterOptions().triggers, filters().trigger);
   const daemonOptions = () => sortedOptions(filterOptions().daemons, filters().daemon);
   const reasonOptions = () => sortedOptions(RUN_ERROR_CODES, filters().reason);
+  const eventOptions = () => sortedOptions(EVENT_FILTER_OPTIONS, filters().event);
   const copyLink = () => {
     const query = activityQueryString(filters());
     const origin =
@@ -435,6 +458,20 @@ export function ActivityPage() {
                 <option value="">{t("common.all")}</option>
                 <For each={reasonOptions()}>
                   {(reason) => <option value={reason}>{errorCodeLabelFor(reason, t)}</option>}
+                </For>
+              </Select>
+            </Field>
+            <Field label={t("activity.event")} id="activity-event">
+              <Select
+                id="activity-event"
+                value={filters().event}
+                onChange={(event) => updateFilters({ event: event.currentTarget.value })}
+              >
+                <option value="">{t("common.all")}</option>
+                <For each={eventOptions()}>
+                  {(eventName) => (
+                    <option value={eventName}>{eventFilterLabel(eventName, t)}</option>
+                  )}
                 </For>
               </Select>
             </Field>
