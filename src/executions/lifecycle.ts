@@ -9,6 +9,7 @@ import { releaseLease } from "./leases";
 import { getDaemonRow } from "../daemons/enrollment";
 import { sessionActiveExecutionIds, listSessionExecutions } from "./sessions";
 import { planWorkspaceArchive } from "./archive";
+import { advancePastSkippedSteps } from "./conditions";
 
 // Execution lifecycle (plan §5/§7, design §2.3). Ported from upstream
 // `.reference/hub/src/daemons/lifecycle.ts` handleAgentStatus /
@@ -368,7 +369,7 @@ export function supersedeLiveExecutionsInTransaction(
     if (updated.changes === 0) continue;
     ctx.sql.run(
       "UPDATE step_runs SET status = 'cancelled', updated_at = ? WHERE id = ? " +
-        "AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+        "AND status NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
       now,
       execution.stepRunId,
     );
@@ -403,7 +404,7 @@ export function supersedeLiveExecutionsInTransaction(
         runTransitioned = true;
         ctx.sql.run(
           "UPDATE step_runs SET status = 'cancelled', updated_at = ? WHERE run_id = ? " +
-            "AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+            "AND status NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
           now,
           execution.runId,
         );
@@ -726,6 +727,10 @@ function localizedFailureReason(locale: SupportedLocale, reason: string): string
       return translateGitHubMessage(locale, "github.run.reason.step_hard_timeout");
     case "step_idle_timeout":
       return translateGitHubMessage(locale, "github.run.reason.step_idle_timeout");
+    case "condition_evaluation_failed":
+      return translateGitHubMessage(locale, "github.run.reason.condition_evaluation_failed");
+    case "step_output_unavailable":
+      return translateGitHubMessage(locale, "github.run.reason.step_output_unavailable");
     default:
       return reason;
   }
@@ -747,11 +752,19 @@ function terminalFailureBody(
   });
 }
 
+interface FinalizeTransactionOutcome {
+  transitioned: boolean;
+  nextStepExists: boolean;
+  runAlreadyTerminal: boolean;
+  superseded: SupersededExecution[];
+  clearReactionRunId: string | null;
+}
+
 async function finalizeExecution(
   ctx: HubContext,
   executionId: string,
   terminalStatus: "succeeded" | "failed",
-  fields: { summary?: string | null; error?: string | null },
+  fields: { summary?: string | null; error?: string | null; output?: unknown },
   options: FinalizeExecutionOptions = {},
 ): Promise<ExecutionRecord | undefined> {
   const existing = getExecution(ctx, executionId);
@@ -761,6 +774,10 @@ async function finalizeExecution(
   const now = ctx.now();
   const summary = fields.summary ?? null;
   const error = fields.error ?? null;
+  const outputText =
+    terminalStatus === "succeeded" && fields.output !== undefined
+      ? JSON.stringify(fields.output)
+      : null;
   const locale = githubLocaleOf(ctx.sql);
   const terminalCommentBody =
     terminalStatus === "succeeded"
@@ -769,104 +786,115 @@ async function finalizeExecution(
         : translateGitHubMessage(locale, "github.run.completedFallback")
       : terminalFailureBody(locale, summary, error);
 
-  const outcome = ctx.sql.transaction(
-    (): {
-      transitioned: boolean;
-      nextStepExists: boolean;
-      runAlreadyTerminal: boolean;
-      superseded: SupersededExecution[];
-    } => {
-      const updated = ctx.sql.run(
-        "UPDATE executions SET status = ?, summary = ?, error = ?, idle_deadline_at = NULL, updated_at = ? " +
-          "WHERE id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')",
-        terminalStatus,
-        summary,
-        error,
-        now,
-        executionId,
-      );
-      if (updated.changes === 0) {
-        return {
-          transitioned: false,
-          nextStepExists: false,
-          runAlreadyTerminal: false,
-          superseded: [],
-        };
-      }
-      ctx.sql.run(
-        "UPDATE step_runs SET status = ?, updated_at = ? WHERE id = ?",
-        terminalStatus,
-        now,
-        existing.stepRunId,
-      );
-      const superseded =
-        options.supersedeSessionSiblings === true && existing.agentSessionId !== null
-          ? supersedeLiveExecutionsInTransaction(
-              ctx,
-              sessionActiveExecutionIds(ctx, existing.agentSessionId, executionId),
-            )
-          : [];
+  const outcome = ctx.sql.transaction((): FinalizeTransactionOutcome => {
+    const updated = ctx.sql.run(
+      "UPDATE executions SET status = ?, summary = ?, error = ?, output = ?, idle_deadline_at = NULL, updated_at = ? " +
+        "WHERE id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+      terminalStatus,
+      summary,
+      error,
+      outputText,
+      now,
+      executionId,
+    );
+    if (updated.changes === 0) {
+      return {
+        transitioned: false,
+        nextStepExists: false,
+        runAlreadyTerminal: false,
+        superseded: [],
+        clearReactionRunId: null,
+      };
+    }
+    ctx.sql.run(
+      "UPDATE step_runs SET status = ?, updated_at = ? WHERE id = ?",
+      terminalStatus,
+      now,
+      existing.stepRunId,
+    );
+    const superseded =
+      options.supersedeSessionSiblings === true && existing.agentSessionId !== null
+        ? supersedeLiveExecutionsInTransaction(
+            ctx,
+            sessionActiveExecutionIds(ctx, existing.agentSessionId, executionId),
+          )
+        : [];
 
-      // The run-deadline sweep (F3) claims a run as timed_out BEFORE failing
-      // its live executions; a run that is already terminal must keep that
-      // status (and its single failure comment, posted by the sweep).
-      const runNow = ctx.sql.one<{ status: string }>(
-        "SELECT status FROM trigger_runs WHERE id = ?",
-        existing.runId,
-      );
-      const runAlreadyTerminal = runNow !== undefined && RUN_TERMINAL_STATUSES.has(runNow.status);
+    // The run-deadline sweep (F3) claims a run as timed_out BEFORE failing
+    // its live executions; a run that is already terminal must keep that
+    // status (and its single failure comment, posted by the sweep).
+    const runNow = ctx.sql.one<{ status: string }>(
+      "SELECT status FROM trigger_runs WHERE id = ?",
+      existing.runId,
+    );
+    const runAlreadyTerminal = runNow !== undefined && RUN_TERMINAL_STATUSES.has(runNow.status);
 
-      let nextStepExists = false;
-      if (runAlreadyTerminal) {
-        ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
-      } else if (terminalStatus === "succeeded") {
-        const next = ctx.sql.one<{ id: string }>(
-          "SELECT id FROM step_runs WHERE run_id = ? AND status = 'pending' ORDER BY ordinal ASC LIMIT 1",
-          existing.runId,
-        );
-        nextStepExists = next !== undefined;
-        if (nextStepExists) {
-          ctx.sql.run(
-            "UPDATE trigger_runs SET status = 'running', updated_at = ? WHERE id = ?",
-            now,
-            existing.runId,
-          );
-        } else {
-          ctx.sql.run(
-            "UPDATE trigger_runs SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?",
-            now,
-            existing.runId,
-          );
-          ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
-          // Issue #21: the terminal comment/reaction tasks commit in this same
-          // transaction as the run's terminal state. Delivery below is only a
-          // best-effort first attempt; a DO eviction here cannot lose the task.
-          enqueueTerminalNotifications(ctx, existing.runId, {
-            comment: { body: terminalCommentBody, kind: "completed", executionId },
-            reaction: "+1",
-          });
-        }
-      } else {
+    let nextStepExists = false;
+    let clearReactionRunId: string | null = null;
+    if (runAlreadyTerminal) {
+      ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
+    } else if (terminalStatus === "succeeded") {
+      // Issue #23: evaluate/skip conditional steps and finalize the run
+      // inside this same transaction, so "previous step succeeded" and
+      // "what comes next" commit together.
+      const advance = advancePastSkippedSteps(ctx, existing.runId);
+      if (advance.status === "pending") {
+        nextStepExists = true;
         ctx.sql.run(
-          "UPDATE trigger_runs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
-          error ?? summary ?? "failed",
+          "UPDATE trigger_runs SET status = 'running', updated_at = ? " +
+            "WHERE id = ? AND status IN ('accepted', 'queued', 'running')",
           now,
           existing.runId,
         );
-        ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
-        // Same atomic terminal-notification rule for a final failed run.
-        enqueueTerminalNotifications(ctx, existing.runId, {
-          comment: { body: terminalCommentBody, kind: "failed", executionId },
-          reaction: "-1",
-        });
+        // Persist a dispatch wakeup with the next-step decision so a DO
+        // restart between "previous step succeeded" and "dispatch next"
+        // recovers on the next timer pass instead of stranding the run.
+        // The immediate tryDispatch below deletes it on success.
+        ctx.sql.run(
+          "INSERT INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES (?, ?, ?) " +
+            "ON CONFLICT(run_id) DO UPDATE SET available_at = excluded.available_at, " +
+            "waiting_for_daemon_id = excluded.waiting_for_daemon_id",
+          existing.runId,
+          now,
+          existing.daemonId,
+        );
+      } else if (advance.status === "completed") {
+        // Terminal notifications were enqueued atomically by
+        // advancePastSkippedSteps (or none for an all-skipped run).
+        if (advance.clearReactionOnly) clearReactionRunId = existing.runId;
       }
-      return { transitioned: true, nextStepExists, runAlreadyTerminal, superseded };
-    },
-  );
+      // condition_failed already failed the run and enqueued its single
+      // failure comment + 👎 in the same transaction.
+    } else {
+      ctx.sql.run(
+        "UPDATE trigger_runs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+        error ?? summary ?? "failed",
+        now,
+        existing.runId,
+      );
+      ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", existing.runId);
+      // Same atomic terminal-notification rule for a final failed run.
+      enqueueTerminalNotifications(ctx, existing.runId, {
+        comment: { body: terminalCommentBody, kind: "failed", executionId },
+        reaction: "-1",
+      });
+    }
+    return {
+      transitioned: true,
+      nextStepExists,
+      runAlreadyTerminal,
+      superseded,
+      clearReactionRunId,
+    };
+  });
 
   const execution = getExecution(ctx, executionId) ?? existing;
   if (!outcome.transitioned) return execution;
   const runFinal = !outcome.nextStepExists;
+  if (outcome.clearReactionRunId !== null) {
+    // An all-skipped run posts no comment, only clears the 👀 reaction.
+    await clearRunReaction(ctx, outcome.clearReactionRunId);
+  }
   if (outcome.superseded.length > 0) {
     await clearSupersededRunReactions(ctx, outcome.superseded);
   }
@@ -896,6 +924,9 @@ async function finalizeExecution(
   try {
     if (terminalStatus === "succeeded" && outcome.nextStepExists) {
       nextDispatchOutcome = await ctx.dispatcher.tryDispatch(ctx, execution.runId);
+      if (nextDispatchOutcome === "dispatched") {
+        ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", execution.runId);
+      }
     } else if (runFinal) {
       const daemon = getDaemonRow(ctx, execution.daemonId);
       const generation = daemon?.generation ?? 0;
@@ -928,10 +959,17 @@ async function finalizeExecution(
       "SELECT id FROM step_runs WHERE run_id = ? AND status = 'pending' ORDER BY ordinal ASC LIMIT 1",
       execution.runId,
     );
+    // A concurrent timer pass may have dispatched the step already: such a
+    // run must stay running, or the startup timeout could end it.
+    const active = ctx.sql.one<{ id: string }>(
+      "SELECT id FROM executions WHERE run_id = ? AND status IN ('pending', 'spawning', 'running') LIMIT 1",
+      execution.runId,
+    );
     if (
       runNow !== undefined &&
       !RUN_TERMINAL_STATUSES.has(runNow.status) &&
-      pending !== undefined
+      pending !== undefined &&
+      active === undefined
     ) {
       ctx.sql.transaction(() => {
         ctx.sql.run(
@@ -1011,6 +1049,7 @@ export async function finishExecution(
   executionId: string,
   status: "succeeded" | "failed",
   summary: string,
+  output?: unknown,
 ): Promise<ExecutionRecord | undefined> {
   // agentReported: the agent is still finishing the turn that called the
   // tool, so a workspace archive waits for its idle update (archive.ts).
@@ -1021,7 +1060,17 @@ export async function finishExecution(
     supersedeSessionSiblings: true,
   };
   if (status === "succeeded") {
-    return succeedExecution(ctx, executionId, summary, options);
+    return finalizeExecution(
+      ctx,
+      executionId,
+      "succeeded",
+      {
+        summary: summary ?? null,
+        error: null,
+        ...(output !== undefined ? { output } : {}),
+      },
+      options,
+    );
   }
   return failExecution(
     ctx,

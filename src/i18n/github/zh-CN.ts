@@ -34,6 +34,8 @@ export const githubZhCN: GitHubCatalog = {
   "github.run.reason.startup_timeout": "启动超时",
   "github.run.reason.step_hard_timeout": "步骤执行超时",
   "github.run.reason.step_idle_timeout": "步骤空闲超时",
+  "github.run.reason.condition_evaluation_failed": "步骤条件求值失败",
+  "github.run.reason.step_output_unavailable": "引用的步骤没有结果（可能被跳过）",
   "github.run.stoppedByUser": "运行已在面板中手动停止。",
   "github.run.startupTimeout": "启动超时{devicePart}：设备未在时限内开始执行，已取消。{reasonPart}",
   "github.run.startupTimeout.devicePart": "（{device}）",

@@ -3,7 +3,8 @@ import { processReceipt } from "./process";
 import { reconcileDeliveries } from "./reconcile";
 import { runRetention } from "./retention";
 import { syncGitHub } from "./github-sync";
-import { queuedNotice } from "./replies";
+import { clearRunReaction, queuedNotice } from "./replies";
+import { advancePastSkippedSteps, type AdvanceSkippedResult } from "../executions/conditions";
 import { formatStartupTimeoutNotice } from "../i18n/github/format";
 import { githubLocaleOf } from "../i18n/preferences";
 import {
@@ -117,6 +118,24 @@ async function processWakeups(ctx: HubContext): Promise<void> {
       // wakeups; a leftover wakeup for a final/active run is stale.
       ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", wakeup.run_id);
       continue;
+    }
+
+    // Issue #23: skip conditional steps before the startup-timeout check so
+    // a run whose steps are all skipped completes normally instead of timing
+    // out (and a skipped step never triggers a device-offline notice). Runs
+    // still waiting for a debounce deadline are left untouched until due.
+    const startupDue = run.startup_deadline_at !== null && now >= run.startup_deadline_at;
+    if (wakeup.available_at <= now || startupDue) {
+      const advance = ctx.sql.transaction<AdvanceSkippedResult>(() =>
+        advancePastSkippedSteps(ctx, run.id),
+      );
+      if (advance.status === "completed" || advance.status === "condition_failed") {
+        if (advance.status === "completed" && advance.clearReactionOnly) {
+          await clearRunReaction(ctx, run.id);
+        }
+        await processDueNotifications(ctx);
+      }
+      if (advance.status !== "pending") continue;
     }
 
     // Startup timeout wins over dispatch (design I7): the device never

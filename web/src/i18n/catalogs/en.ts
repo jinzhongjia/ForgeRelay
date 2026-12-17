@@ -219,6 +219,10 @@ export const en = {
   "errorCode.workspace_recovery_failed": "Workspace recovery failed",
   "errorCode.github_token_mint_failed": "GitHub token minting failed",
   "errorCode.github_token_lease_failed": "GitHub token lease failed",
+  "errorCode.condition_evaluation_failed": "Step condition evaluation failed",
+  "errorCode.step_output_unavailable": "Referenced step has no output (it may have been skipped)",
+
+  "stepReason.condition_false": "Condition was false",
 
   "account.locale.githubHelp":
     "Language used for ForgeRelay system footers and notices posted to GitHub. Agent-authored answers still follow the language of each request.",
@@ -439,6 +443,7 @@ export const en = {
     "Execution details will appear here after a device starts executing.",
   "activityDetail.notReached": "Not reached yet",
   "activityDetail.noRouting": "No routing decision recorded yet",
+  "activityDetail.output": "Structured output",
   "activityDetail.noSteps": "No step records yet",
   "activityDetail.noStepsDescription":
     "Step details will appear here after the run enters execution.",
@@ -1139,6 +1144,8 @@ export const en = {
   "gui.startupTimeout": "Startup timeout",
   "gui.step": "Step",
   "gui.stepId": "Step ID",
+  "gui.stepAdvancedReadonly":
+    "This step has if / output configured in YAML; edit them in YAML mode (the form preserves them when saving).",
   "gui.stepTitle": "Step · {name}",
   "gui.steps": "Steps",
   "gui.thinkingHide": "Hide in the Paseo interface (background)",

@@ -958,20 +958,20 @@ describe("compileConfig: unsupported upstream features", () => {
     expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "values"], /not supported/);
   });
 
-  it('rejects step "if"', () => {
+  it('accepts step "if" and "output" and rejects step "tools"', () => {
     const doc = validDoc();
     stepsOf(doc)[0]!["if"] = "event.number == 1";
-    expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "steps", 0, "if"], /not supported/);
-  });
-
-  it('rejects step "output" and "tools"', () => {
-    const doc = validDoc();
-    stepsOf(doc)[0]!["output"] = { schema: { type: "object" } };
-    expectIssue(
-      expectErrors(compileDoc(doc)),
-      ["triggers", 0, "steps", 0, "output"],
-      /not supported/,
-    );
+    stepsOf(doc)[0]!["output"] = {
+      schema: {
+        type: "object",
+        properties: { kind: { type: "string", enum: ["question", "code"] } },
+        required: ["kind"],
+        additionalProperties: false,
+      },
+    };
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.steps[0]!.condition).toBe("event.number == 1");
+    expect(result.config.triggers[0]!.steps[0]!.output?.schema.type).toBe("object");
 
     const doc2 = validDoc();
     stepsOf(doc2)[0]!["tools"] = {};

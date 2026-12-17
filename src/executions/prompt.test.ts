@@ -130,6 +130,38 @@ describe("composeAgentPrompt (issue #35)", () => {
     );
   });
 
+  it("adds one structured-output sentence plus compact schema only when outputSchema is set (issue #23)", () => {
+    const base = composeAgentPrompt({
+      executionId: "exec-schema",
+      hasSession: false,
+      stepPrompt: "step",
+      repo: "owner/repo",
+      itemNumber: 7,
+      github: false,
+    });
+    const schema = {
+      type: "object",
+      required: ["kind"],
+      properties: { kind: { type: "string", enum: ["question", "code"] } },
+    };
+    const withSchema = composeAgentPrompt({
+      executionId: "exec-schema",
+      hasSession: false,
+      stepPrompt: "step",
+      repo: "owner/repo",
+      itemNumber: 7,
+      github: false,
+      outputSchema: schema,
+    });
+    expect(withSchema.prefix).toBe(base.prefix);
+    expect(withSchema.step).toBe(base.step);
+    const added = withSchema.suffix.slice(base.suffix.length);
+    expect(added.startsWith("\nStructured output:")).toBe(true);
+    expect(added).toContain(JSON.stringify(schema));
+    expect(added.match(/Structured output:/g)).toHaveLength(1);
+    expect(withSchema.suffix).toBe(`\n\n${FULL_HUB_INSTRUCTIONS}${added}`);
+  });
+
   it("serializes and parses stored sent prompts strictly", () => {
     const parts = { prefix: "pre\n", step: "step", suffix: "\n\nsuffix" };
     const serialized = serializeSentPrompt(parts);

@@ -215,6 +215,10 @@ export const zhCN: Catalog = {
   "errorCode.workspace_recovery_failed": "工作区恢复失败",
   "errorCode.github_token_mint_failed": "GitHub 令牌签发失败",
   "errorCode.github_token_lease_failed": "GitHub 令牌租约失败",
+  "errorCode.condition_evaluation_failed": "步骤条件求值失败",
+  "errorCode.step_output_unavailable": "引用的步骤没有结果（可能被跳过）",
+
+  "stepReason.condition_false": "条件不成立",
 
   "account.locale.githubHelp":
     "ForgeRelay 发布到 GitHub 的系统页脚和通知使用此语言；代理撰写的回答仍会跟随每次请求的语言。",
@@ -423,6 +427,7 @@ export const zhCN: Catalog = {
   "activityDetail.noExecutionsDescription": "设备开始执行后，执行明细会显示在这里。",
   "activityDetail.notReached": "尚未到达",
   "activityDetail.noRouting": "暂无路由决策记录",
+  "activityDetail.output": "结构化输出",
   "activityDetail.noSteps": "暂无步骤记录",
   "activityDetail.noStepsDescription": "运行进入执行阶段后，步骤明细会显示在这里。",
   "activityDetail.ordinal": "序号",
@@ -1065,6 +1070,8 @@ export const zhCN: Catalog = {
   "gui.startupTimeout": "启动超时",
   "gui.step": "步骤",
   "gui.stepId": "步骤 ID",
+  "gui.stepAdvancedReadonly":
+    "该步骤在 YAML 中配置了 if / output；请在 YAML 模式编辑（表单保存时会原样保留）。",
   "gui.stepTitle": "步骤 · {name}",
   "gui.steps": "步骤",
   "gui.thinkingHide": "在 Paseo 界面中隐藏（background）",

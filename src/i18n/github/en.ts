@@ -37,6 +37,9 @@ export const githubEn = {
   "github.run.reason.startup_timeout": "startup timed out",
   "github.run.reason.step_hard_timeout": "step timed out",
   "github.run.reason.step_idle_timeout": "step idle timeout",
+  "github.run.reason.condition_evaluation_failed": "step condition could not be evaluated",
+  "github.run.reason.step_output_unavailable":
+    "a referenced step has no output (it may have been skipped)",
   "github.run.stoppedByUser": "Run stopped manually in the panel.",
   "github.run.startupTimeout":
     "Startup timed out{devicePart}: the device did not start in time; cancelled.{reasonPart}",

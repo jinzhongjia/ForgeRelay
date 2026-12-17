@@ -90,6 +90,9 @@ import type { Sql } from "./sql";
 // Schema v21 (additive, idempotent): idx_trigger_runs_created_at_id on
 // trigger_runs(created_at, id) so Activity's default list and filter
 // queries walk the order index instead of a full table scan + temp sort.
+// Schema v22 (additive, idempotent, issue #23): executions.output (JSON
+// TEXT, structured step output from finish_execution) and step_runs.reason
+// (TEXT, condition_false for a skipped conditional step).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -302,7 +305,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -879,6 +882,21 @@ function migrateV21(sql: Sql): void {
   );
 }
 
+/**
+ * v22 migration (additive only, idempotent, issue #23): structured step
+ * output (`executions.output` JSON TEXT, validated against the frozen
+ * `outputSchema`) and the skip reason on step runs (`step_runs.reason`,
+ * `condition_false`). Existing rows keep NULL.
+ */
+function migrateV22(sql: Sql): void {
+  if (!columnNames(sql, "executions").has("output")) {
+    sql.run("ALTER TABLE executions ADD COLUMN output TEXT");
+  }
+  if (!columnNames(sql, "step_runs").has("reason")) {
+    sql.run("ALTER TABLE step_runs ADD COLUMN reason TEXT");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -901,6 +919,7 @@ export function migrate(sql: Sql): void {
   migrateV19(sql);
   migrateV20(sql);
   migrateV21(sql);
+  migrateV22(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

@@ -1006,6 +1006,8 @@ export interface StepRunSummary {
   stepId: string;
   executionId: string;
   status: string;
+  /** Skip/failure reason code (for example condition_false); null when none. */
+  reason: string | null;
   /** Agent/provider/model configured for this step (from the run's config revision). */
   agent: AgentSelection | null;
   createdAt: number;
@@ -1038,6 +1040,8 @@ export interface ExecutionSummary {
   hardDeadlineAt: number;
   lastActivityAt: number | null;
   summary: string | null;
+  /** Structured step output validated against the frozen schema (parsed JSON); null when none. */
+  output: unknown;
   error: string | null;
   /** Prompt parts actually sent (or not_sent / no_record); never launch_intent secrets. */
   sentPrompt: ExecutionSentPrompt;

@@ -72,7 +72,7 @@ export async function stopRun(ctx: HubContext, runId: string, actor: string): Pr
     );
     ctx.sql.run(
       "UPDATE step_runs SET status = 'cancelled', updated_at = ? WHERE run_id = ? " +
-        "AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+        "AND status NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
       now,
       runId,
     );

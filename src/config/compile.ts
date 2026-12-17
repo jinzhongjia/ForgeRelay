@@ -12,8 +12,30 @@ import {
   type InputValue,
   type WorktreeTarget,
 } from "./schema";
-import { extractVariables, validateTemplate, type ConfigIssue } from "./template";
+import {
+  extractVariables,
+  parseStepOutputPath,
+  validateTemplate,
+  type ConfigIssue,
+  type StepOutputReference,
+} from "./template";
 import { validatePromptPartialPath } from "./partials";
+import {
+  ExpressionSyntaxError,
+  expressionPaths,
+  parseExpression,
+  type Expression,
+  type ExpressionPath,
+} from "./expression";
+import {
+  collectOutputSchemaErrors,
+  compileOutputSchema,
+  finiteOutputChoicesAtPath,
+  outputSchemaAtPath,
+  type OutputSchema,
+  type OutputSchemaScalar,
+  type OutputSchemaType,
+} from "./output-schema";
 
 export type { ConfigIssue } from "./template";
 
@@ -88,6 +110,10 @@ export interface CompiledStep {
   autoArchive: boolean;
   /** Step `rerun_failed_ci` (default false; old compiled configs omit it = false). */
   rerunFailedCi: boolean;
+  /** Issue #23: conditional expression source (`if`), omitted when unset. */
+  condition?: string;
+  /** Issue #23: normalized output schema declaration, omitted when unset. */
+  output?: { schema: OutputSchema };
   github?: CompiledGitHubAuthority;
 }
 
@@ -283,18 +309,6 @@ function findUnsupportedFeatures(raw: unknown): ConfigIssue[] {
     steps.forEach((step: unknown, stepIndex) => {
       if (!isRecord(step)) return;
       const stepPath: (string | number)[] = [...triggerPath, "steps", stepIndex];
-      if ("if" in step) {
-        errors.push({
-          path: [...stepPath, "if"],
-          message: 'unsupported feature: step "if" conditions are not supported',
-        });
-      }
-      if ("output" in step) {
-        errors.push({
-          path: [...stepPath, "output"],
-          message: 'unsupported feature: step "output" is not supported',
-        });
-      }
       if ("tools" in step) {
         errors.push({
           path: [...stepPath, "tools"],
@@ -336,8 +350,12 @@ function validateFieldTemplate(
   declaredInputs: readonly string[],
   routingAllowed: boolean,
   errors: ConfigIssue[],
+  options: {
+    allowStepOutputs?: boolean;
+    checkStepOutput?: (reference: StepOutputReference) => string[];
+  } = {},
 ): void {
-  for (const issue of validateTemplate(template, declaredInputs)) {
+  for (const issue of validateTemplate(template, declaredInputs, options)) {
     errors.push({ path, message: issue.message });
   }
   if (!routingAllowed) {
@@ -472,6 +490,8 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
 
   // --- triggers -------------------------------------------------------------
   const triggerNames = new Set<string>();
+  const allCompiledStepSchemas: Array<Array<OutputSchema | undefined>> = [];
+  const allCompiledConditions: Array<Array<string | undefined>> = [];
   authored.triggers.forEach((trigger, triggerIndex) => {
     const triggerPath: (string | number)[] = ["triggers", triggerIndex];
 
@@ -695,6 +715,159 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       }
     }
 
+    // Issue #23: step reference/expression helpers for this trigger.
+    const stepOrdinals = new Map<string, number>();
+    trigger.steps.forEach((candidate, ordinal) => {
+      if (!stepOrdinals.has(candidate.id)) stepOrdinals.set(candidate.id, ordinal);
+    });
+    const compiledStepSchemas: Array<OutputSchema | undefined> = [];
+    const compiledConditions: Array<string | undefined> = [];
+    allCompiledStepSchemas[triggerIndex] = compiledStepSchemas;
+    allCompiledConditions[triggerIndex] = compiledConditions;
+
+    const stepReferenceMessages = (
+      reference: StepOutputReference | Extract<ExpressionPath, { namespace: "steps" }>,
+      currentOrdinal: number,
+    ): string[] => {
+      const stepId = "stepId" in reference ? reference.stepId : "";
+      const fieldPath = reference.path;
+      const referencedOrdinal = stepOrdinals.get(stepId);
+      if (referencedOrdinal === undefined) {
+        return [`references unknown step ${stepId}`];
+      }
+      if (referencedOrdinal === currentOrdinal) {
+        return [`cannot reference its own output (step ${stepId})`];
+      }
+      if (referencedOrdinal > currentOrdinal) {
+        return [`cannot reference later step ${stepId}`];
+      }
+      const referencedStep = trigger.steps[referencedOrdinal];
+      if (referencedStep?.output === undefined) {
+        return [`references output from step ${stepId} without an output schema`];
+      }
+      const schema = compiledStepSchemas[referencedOrdinal];
+      if (schema === undefined) return [];
+      if (outputSchemaAtPath(schema, fieldPath) === undefined) {
+        return [
+          `references output field steps.${stepId}.outputs.${fieldPath.join(".")} which is not in step ${stepId} output.schema`,
+        ];
+      }
+      return [];
+    };
+
+    const validateExpressionAt = (
+      expression: Expression,
+      currentOrdinal: number,
+      issuePath: (string | number)[],
+      errorsList: ConfigIssue[],
+    ): void => {
+      for (const path of expressionPaths(expression)) {
+        if (path.namespace === "static") {
+          if (
+            (path.name === "routing.environment" || path.name === "routing.daemon") &&
+            trigger.routing === undefined
+          ) {
+            errorsList.push({
+              path: issuePath,
+              message: `routing variable ${path.name} is not available here; it requires a trigger routing block`,
+            });
+          }
+          continue;
+        }
+        if (path.namespace === "inputs") {
+          if (!Object.hasOwn(declaredInputs, path.name)) {
+            errorsList.push({
+              path: issuePath,
+              message: `references undeclared input ${path.name}`,
+            });
+          }
+          continue;
+        }
+        for (const message of stepReferenceMessages(path, currentOrdinal)) {
+          errorsList.push({ path: issuePath, message });
+        }
+      }
+      validateComparisons(expression, currentOrdinal, issuePath, errorsList);
+    };
+
+    const literalTypeName = (value: unknown): string => {
+      if (value === null) return "null";
+      if (Array.isArray(value)) return "array";
+      return typeof value;
+    };
+
+    const literalMatchesType = (type: OutputSchemaType, value: unknown): boolean => {
+      switch (type) {
+        case "string":
+          return typeof value === "string";
+        case "number":
+          return typeof value === "number" && Number.isFinite(value);
+        case "integer":
+          return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
+        case "boolean":
+          return typeof value === "boolean";
+        case "null":
+          return value === null;
+        case "object":
+          return typeof value === "object" && value !== null && !Array.isArray(value);
+        case "array":
+          return Array.isArray(value);
+      }
+    };
+
+    const literalMatchesChoice = (choice: OutputSchemaScalar, value: unknown): boolean =>
+      typeof choice === typeof value && choice === value;
+
+    const validateComparisons = (
+      expression: Expression,
+      currentOrdinal: number,
+      issuePath: (string | number)[],
+      errorsList: ConfigIssue[],
+    ): void => {
+      if (expression.kind === "not") {
+        validateComparisons(expression.value, currentOrdinal, issuePath, errorsList);
+        return;
+      }
+      if (expression.kind !== "binary") return;
+      validateComparisons(expression.left, currentOrdinal, issuePath, errorsList);
+      validateComparisons(expression.right, currentOrdinal, issuePath, errorsList);
+      if (expression.operator !== "==" && expression.operator !== "!=") return;
+      const pairs: Array<[Expression, Expression]> = [
+        [expression.left, expression.right],
+        [expression.right, expression.left],
+      ];
+      for (const [candidate, other] of pairs) {
+        if (candidate.kind !== "path" || candidate.value.namespace !== "steps") continue;
+        if (other.kind !== "literal") continue;
+        const referencedOrdinal = stepOrdinals.get(candidate.value.stepId);
+        if (referencedOrdinal === undefined || referencedOrdinal >= currentOrdinal) continue;
+        const schema = compiledStepSchemas[referencedOrdinal];
+        if (schema === undefined) continue;
+        const node = outputSchemaAtPath(schema, candidate.value.path);
+        if (node === undefined) continue;
+        const fieldLabel = `steps.${candidate.value.stepId}.outputs.${candidate.value.path.join(".")}`;
+        const literal = other.value;
+        const choices = finiteOutputChoicesAtPath(schema, candidate.value.path);
+        if (choices !== undefined) {
+          if (!choices.some((choice) => literalMatchesChoice(choice, literal))) {
+            errorsList.push({
+              path: issuePath,
+              message: `${fieldLabel} can be compared with one of its enum/const values: ${choices
+                .map((choice) => JSON.stringify(choice))
+                .join(", ")}; got ${JSON.stringify(literal)}`,
+            });
+          }
+          continue;
+        }
+        if (node.type !== undefined && !literalMatchesType(node.type, literal)) {
+          errorsList.push({
+            path: issuePath,
+            message: `cannot compare field ${fieldLabel} of type ${node.type} with a ${literalTypeName(literal)} literal`,
+          });
+        }
+      }
+    };
+
     // Steps.
     const stepIds = new Set<string>();
     let admitsBot = false;
@@ -721,6 +894,34 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         });
       }
       stepIds.add(step.id);
+
+      // Issue #23: structured output schema (normalized into compiled form).
+      if (step.output !== undefined) {
+        const outputIssues = collectOutputSchemaErrors(step.output.schema, "output.schema");
+        if (outputIssues.length > 0) {
+          for (const message of outputIssues) {
+            errors.push({ path: [...stepPath, "output", "schema"], message });
+          }
+        } else {
+          compiledStepSchemas[stepIndex] = compileOutputSchema(
+            step.output.schema,
+            `step ${step.id} output.schema`,
+          );
+        }
+      }
+
+      // Issue #23: condition expression (syntax, references, comparisons).
+      if (step.if !== undefined) {
+        const conditionSource = step.if.trim();
+        try {
+          const expression = parseExpression(step.if);
+          validateExpressionAt(expression, stepIndex, [...stepPath, "if"], errors);
+          compiledConditions[stepIndex] = conditionSource;
+        } catch (error) {
+          if (!(error instanceof ExpressionSyntaxError)) throw error;
+          errors.push({ path: [...stepPath, "if"], message: error.message });
+        }
+      }
 
       const maxRuntimeMs = parseDurationOrError(
         step.max_runtime,
@@ -865,7 +1066,30 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       step.prompt.forEach((block, blockIndex) => {
         const blockPath: (string | number)[] = [...stepPath, "prompt", blockIndex];
         if ("text" in block) {
-          validateFieldTemplate(block.text, blockPath, declaredInputNames, routingAllowed, errors);
+          validateFieldTemplate(block.text, blockPath, declaredInputNames, routingAllowed, errors, {
+            allowStepOutputs: true,
+            checkStepOutput: (reference) => stepReferenceMessages(reference, stepIndex),
+          });
+          if (step.if === undefined) {
+            const warned = new Set<string>();
+            for (const variable of extractVariables(block.text)) {
+              const reference = parseStepOutputPath(variable);
+              if (reference === null || warned.has(reference.stepId)) continue;
+              const referencedOrdinal = stepOrdinals.get(reference.stepId);
+              if (
+                referencedOrdinal === undefined ||
+                referencedOrdinal >= stepIndex ||
+                trigger.steps[referencedOrdinal]?.if === undefined
+              ) {
+                continue;
+              }
+              warned.add(reference.stepId);
+              warnings.push({
+                path: blockPath,
+                message: `step ${step.id} prompt uses output from conditional step ${reference.stepId}, which may be skipped and fail the run`,
+              });
+            }
+          }
           return;
         }
         // `{ include }`: validate the hub-relative path, then (when the
@@ -1018,7 +1242,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       ...(environment.profile !== undefined ? { profile: environment.profile } : {}),
       ...(environment.worktree !== undefined ? { worktree: cloneJson(environment.worktree) } : {}),
     })),
-    triggers: authored.triggers.map((trigger) => ({
+    triggers: authored.triggers.map((trigger, triggerIndex) => ({
       name: trigger.name,
       on: trigger.on,
       maxRuntimeMs: parseDurationMs(trigger.max_runtime, `trigger ${trigger.name} max_runtime`),
@@ -1055,7 +1279,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         trigger.debounce !== undefined
           ? parseDurationMs(trigger.debounce, `trigger ${trigger.name} debounce`)
           : null,
-      steps: trigger.steps.map((step) => ({
+      steps: trigger.steps.map((step, stepIndex) => ({
         id: step.id,
         environment: step.environment,
         maxRuntimeMs: parseDurationMs(
@@ -1089,6 +1313,12 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         background: step.background ?? false,
         autoArchive: step.auto_archive ?? false,
         rerunFailedCi: step.rerun_failed_ci === true,
+        ...(allCompiledConditions[triggerIndex]?.[stepIndex] !== undefined
+          ? { condition: allCompiledConditions[triggerIndex]![stepIndex]! }
+          : {}),
+        ...(allCompiledStepSchemas[triggerIndex]?.[stepIndex] !== undefined
+          ? { output: { schema: allCompiledStepSchemas[triggerIndex]![stepIndex]! } }
+          : {}),
         ...(step.github !== undefined
           ? {
               github: {

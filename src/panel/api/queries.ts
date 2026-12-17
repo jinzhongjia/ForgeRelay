@@ -485,6 +485,7 @@ export interface StepRunRow {
   step_id: string;
   execution_id: string;
   status: string;
+  reason: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -500,6 +501,7 @@ export interface ExecutionRow {
   hard_deadline_at: number;
   last_activity_at: number | null;
   summary: string | null;
+  output: string | null;
   error: string | null;
   created_at: number;
   updated_at: number;
@@ -525,7 +527,7 @@ export function getRoutingDecision(sql: Sql, runId: string): RoutingRow | undefi
 
 export function listStepRuns(sql: Sql, runId: string): StepRunRow[] {
   return sql.all<StepRunRow>(
-    "SELECT id, ordinal, step_id, execution_id, status, created_at, updated_at FROM step_runs WHERE run_id = ? ORDER BY ordinal ASC",
+    "SELECT id, ordinal, step_id, execution_id, status, reason, created_at, updated_at FROM step_runs WHERE run_id = ? ORDER BY ordinal ASC",
     runId,
   );
 }
@@ -601,7 +603,7 @@ export function getExecutionPaseoLinks(sql: Sql, runId: string): Map<string, str
 export function listExecutions(sql: Sql, runId: string): ExecutionRow[] {
   return sql.all<ExecutionRow>(
     "SELECT id, status, daemon_id, agent_id, workspace_id, startup_deadline_at, idle_deadline_at, " +
-      "hard_deadline_at, last_activity_at, summary, error, created_at, updated_at FROM executions WHERE run_id = ? ORDER BY created_at ASC",
+      "hard_deadline_at, last_activity_at, summary, output, error, created_at, updated_at FROM executions WHERE run_id = ? ORDER BY created_at ASC",
     runId,
   );
 }

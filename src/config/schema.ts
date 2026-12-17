@@ -10,8 +10,9 @@ import { z } from "zod";
 //
 //  - only `daemon` environments (upstream fly/docker kinds are rejected in
 //    compile.ts with a clear message before this schema runs),
-//  - no trigger `values` or step `if` / `output` / `tools` (rejected in
-//    compile.ts with a clear message); prompt `{ include }` blocks ARE
+//  - no trigger `values` or step `tools` (rejected in compile.ts with a
+//    clear message); step `if` and `output.schema` (issue #23) ARE
+//    supported and validated in compile.ts; prompt `{ include }` blocks ARE
 //    supported, resolved against the hub-stored global partial library
 //    (src/config/partials-store.ts) instead of upstream's repo files,
 //  - step `github` carries permissions only (plan §4 example): ForgeRelay
@@ -354,6 +355,18 @@ export const StepSchema = z
      * false.
      */
     rerun_failed_ci: z.boolean().optional(),
+    /** Conditional step expression (issue #23): `${{ expr }}` or bare. */
+    if: z.string().min(1).optional(),
+    /** Structured step output declaration (issue #23); schema subset validated in compile.ts. */
+    output: z
+      .object({
+        schema: z.custom<JsonValue>(
+          (value) => isJsonValue(value),
+          "output.schema must be valid JSON",
+        ),
+      })
+      .strict()
+      .optional(),
     github: AuthoredGitHubAuthoritySchema.optional(),
   })
   .strict();

@@ -608,6 +608,74 @@ describe("ConfigGuiForm", () => {
     expect(suffixText()).toBe(expectedSuffix(false, true));
     expect(suffixText()).toContain("git forge-gh");
   });
+
+  it("shows a read-only if/output hint and preserves those fields when saving from the form", () => {
+    const conditional = `repo: jinzhongjia/decky-music
+environments:
+  - name: linux
+    kind: daemon
+    daemon: jin-macbook-pro
+    cwd: /Users/jin/code/decky-music
+triggers:
+  - name: fix
+    on: github.issue_comment_created
+    max_runtime: 2h
+    filters: { pattern: "@forge", from_users: [jinzhongjia] }
+    steps:
+      - id: classify
+        environment: linux
+        max_runtime: 1h
+        idle_timeout: 10m
+        agent: { provider: claude, mode: bypassPermissions }
+        prompt: [ { text: "Classify \${{ paseo.prompt }}" } ]
+        output:
+          schema:
+            type: object
+            required: [kind]
+            additionalProperties: false
+            properties:
+              kind: { type: string, enum: [question, code] }
+      - id: answer
+        environment: linux
+        max_runtime: 1h
+        idle_timeout: 10m
+        agent: { provider: claude, mode: bypassPermissions }
+        if: "\${{ steps.classify.outputs.kind == 'question' }}"
+        prompt: [ { text: "Answer \${{ steps.classify.outputs.kind }}" } ]
+`;
+    const parsed = parseGuiConfig(conditional);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+    expect(screen.getByTestId("gui-step-0-0-advanced-hint").textContent).toContain("if / output");
+    expect(screen.queryByTestId("gui-step-0-1-advanced-hint")).not.toBeNull();
+
+    // Editing an unrelated field keeps if/output untouched.
+    fireEvent.input(document.getElementById("gui-step-0-0-title")!, {
+      target: { value: "Classify comment" },
+    });
+    const saved = formatGuiConfig(doc());
+    expect(saved).toContain("Classify comment");
+    expect(saved).toContain("steps.classify.outputs.kind == 'question'");
+    expect(saved).toContain("enum:");
+    expect(saved).toContain("additionalProperties: false");
+    const steps = triggerSteps(doc()) as Array<Record<string, unknown>>;
+    expect(steps[0]?.["output"]).toEqual({
+      schema: {
+        type: "object",
+        required: ["kind"],
+        additionalProperties: false,
+        properties: { kind: { type: "string", enum: ["question", "code"] } },
+      },
+    });
+    expect(steps[1]?.["if"]).toBe("${{ steps.classify.outputs.kind == 'question' }}");
+  });
 });
 
 function readTriggerUsers(doc: JsonRecord): unknown {

@@ -21,6 +21,15 @@ import { toInstallationPermissions } from "../executions/github-credential";
 import { nextArchiveTimerAt } from "../executions/archive";
 import { deriveCompletionToken, hashCompletionToken } from "../executions/completion";
 import {
+  advancePastSkippedSteps,
+  buildTemplateVars,
+  loadRunStepStates,
+  resolveEnvironmentName,
+  type AdvanceSkippedResult,
+} from "../executions/conditions";
+import { clearRunReaction } from "../hub/replies";
+import { processDueNotifications } from "../hub/notifications";
+import {
   compatibilityFingerprint,
   createAgentSession,
   deleteAgentSession,
@@ -125,72 +134,6 @@ function loadDecision(ctx: HubContext, runId: string): DecisionRow | undefined {
     "SELECT environment, daemon_slug FROM routing_decisions WHERE run_id = ?",
     runId,
   );
-}
-
-const ROUTING_REF = /^\$\{\{\s*routing\.environment\s*\}\}$/u;
-const INPUT_REF = /^\$\{\{\s*inputs\.([a-z][a-z0-9_-]*)\s*\}\}$/u;
-
-function resolveEnvironmentName(
-  stepEnvironment: string,
-  inputs: Record<string, unknown>,
-  decision: DecisionRow | undefined,
-): string {
-  if (ROUTING_REF.test(stepEnvironment)) return decision?.environment ?? "";
-  const inputMatch = INPUT_REF.exec(stepEnvironment);
-  if (inputMatch !== null) {
-    const value = inputs[inputMatch[1] as string];
-    if (typeof value === "string") return value;
-    return decision?.environment ?? "";
-  }
-  return stepEnvironment;
-}
-
-function buildTemplateVars(
-  ctx: HubContext,
-  run: RunRow,
-  inputs: Record<string, unknown>,
-  decision: DecisionRow | undefined,
-  environmentName: string,
-  daemonSlug: string,
-): Record<string, unknown> {
-  void ctx;
-  const context = parseJsonRecord(run.context);
-  const contextText =
-    typeof context["contextText"] === "string"
-      ? context["contextText"]
-      : typeof context["body"] === "string"
-        ? context["body"]
-        : "";
-  const vars: Record<string, unknown> = {
-    "paseo.prompt": run.prompt,
-    "paseo.context": contextText,
-    "event.repo": typeof context["repo"] === "string" ? context["repo"] : run.repo_full_name,
-    "event.number":
-      context["number"] !== undefined && context["number"] !== null
-        ? context["number"]
-        : (run.item_number ?? ""),
-    "event.title": typeof context["title"] === "string" ? context["title"] : "",
-    "event.url": typeof context["url"] === "string" ? context["url"] : "",
-    "event.actor": typeof context["actor"] === "string" ? context["actor"] : "",
-    "event.head_sha":
-      typeof context["headSha"] === "string"
-        ? context["headSha"]
-        : typeof context["head_sha"] === "string"
-          ? context["head_sha"]
-          : "",
-    "event.workflow_name":
-      typeof context["workflowName"] === "string" ? context["workflowName"] : "",
-    "event.workflow_run_id": context["workflowRunId"] ?? "",
-    "event.workflow_run_url":
-      typeof context["workflowRunUrl"] === "string" ? context["workflowRunUrl"] : "",
-    "event.workflow_run_attempt": context["workflowRunAttempt"] ?? "",
-    "routing.environment": environmentName,
-    "routing.daemon": decision?.daemon_slug ?? daemonSlug,
-  };
-  for (const [key, value] of Object.entries(inputs)) {
-    vars[`inputs.${key}`] = value;
-  }
-  return vars;
 }
 
 const PR_NUMBER_TEXT = /^[1-9][0-9]*$/u;
@@ -335,7 +278,7 @@ function insertExecutionRowSync(
     now,
   );
   ctx.sql.run(
-    "UPDATE step_runs SET status = CASE WHEN status IN ('succeeded', 'failed', 'cancelled') THEN status ELSE 'spawning' END, updated_at = ? WHERE id = ?",
+    "UPDATE step_runs SET status = CASE WHEN status IN ('succeeded', 'failed', 'cancelled', 'skipped') THEN status ELSE 'spawning' END, updated_at = ? WHERE id = ?",
     now,
     input.stepRunId,
   );
@@ -366,6 +309,18 @@ async function failBeforeSend(
   // failures — no separate reaction call on this path.
   await failExecution(ctx, executionId, reason);
   return "failed";
+}
+
+async function settleAdvanceEffects(
+  ctx: HubContext,
+  runId: string,
+  outcome: AdvanceSkippedResult,
+): Promise<void> {
+  if (outcome.status !== "completed" && outcome.status !== "condition_failed") return;
+  if (outcome.status === "completed" && outcome.clearReactionOnly) {
+    await clearRunReaction(ctx, runId);
+  }
+  await processDueNotifications(ctx);
 }
 
 export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<DispatchOutcome> {
@@ -399,9 +354,19 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
   );
   if (active !== undefined) return "queued";
 
+  // Issue #23: evaluate `if` / skip steps BEFORE environment/daemon/online
+  // checks so a skipped step never waits for an offline device and a first
+  // step with `if` works. Terminal outcomes are committed in this
+  // transaction (failure comment/👎 or completion comment/👍 is enqueued
+  // atomically by advancePastSkippedSteps).
+  const advance = ctx.sql.transaction<AdvanceSkippedResult>(() =>
+    advancePastSkippedSteps(ctx, runId),
+  );
+  await settleAdvanceEffects(ctx, runId, advance);
+  if (advance.status !== "pending") return "failed";
   const stepRun = ctx.sql.one<StepRunRow>(
-    "SELECT id, run_id, ordinal, step_id, execution_id, status FROM step_runs WHERE run_id = ? AND status = 'pending' ORDER BY ordinal ASC LIMIT 1",
-    runId,
+    "SELECT id, run_id, ordinal, step_id, execution_id, status FROM step_runs WHERE id = ?",
+    advance.stepRun.id,
   );
   if (stepRun === undefined) return "failed";
 
@@ -448,7 +413,10 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
   // winner's inserted execution and returns "queued".
   const executionId = stepRun.execution_id !== "" ? stepRun.execution_id : ctx.uuid();
 
-  const vars = buildTemplateVars(ctx, run, inputs, decision, environmentName, daemon.slug);
+  const vars = buildTemplateVars(run, inputs, decision, environmentName, daemon.slug);
+  // Step outputs are available to the step's own inline prompt text only;
+  // title, env, worktree, continuation key and partials render without them.
+  const promptVars = { ...vars, steps: loadRunStepStates(ctx, runId) };
   const title = step.title !== undefined ? renderTemplate(step.title, vars) : undefined;
   // Prompt blocks render exactly like upstream (engine.ts): text blocks
   // and partial content are template-rendered with the same vars and
@@ -460,32 +428,50 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
   const renderedBlocks: string[] = [];
   const usedPartials: UsedPromptPartial[] = [];
   let missingPartialPath: string | null = null;
-  for (const block of step.prompt as Array<CompiledPromptBlock | string>) {
-    // Legacy pre-v9 compiled configs store prompt blocks as plain strings.
-    if (typeof block === "string") {
-      renderedBlocks.push(renderTemplate(block, vars));
-      continue;
+  try {
+    for (const block of step.prompt as Array<CompiledPromptBlock | string>) {
+      // Legacy pre-v9 compiled configs store prompt blocks as plain strings.
+      if (typeof block === "string") {
+        renderedBlocks.push(renderTemplate(block, promptVars));
+        continue;
+      }
+      if (block.kind === "text") {
+        renderedBlocks.push(renderTemplate(block.value, promptVars));
+        continue;
+      }
+      let partial: ReturnType<typeof getPromptPartial>;
+      try {
+        partial = getPromptPartial(ctx.sql, block.path);
+      } catch {
+        partial = undefined;
+      }
+      if (partial === undefined) {
+        missingPartialPath = block.path;
+        break;
+      }
+      usedPartials.push({
+        path: partial.path,
+        contentHash: partial.contentHash,
+        version: partial.version,
+      });
+      renderedBlocks.push(renderTemplate(partial.content, vars));
     }
-    if (block.kind === "text") {
-      renderedBlocks.push(renderTemplate(block.value, vars));
-      continue;
-    }
-    let partial: ReturnType<typeof getPromptPartial>;
-    try {
-      partial = getPromptPartial(ctx.sql, block.path);
-    } catch {
-      partial = undefined;
-    }
-    if (partial === undefined) {
-      missingPartialPath = block.path;
-      break;
-    }
-    usedPartials.push({
-      path: partial.path,
-      contentHash: partial.contentHash,
-      version: partial.version,
+  } catch (renderError) {
+    // Issue #23: a prompt referencing a step output that is unavailable
+    // (for example a skipped conditional step) fails the run before send.
+    ctx.log("warn", "dispatcher.prompt_output_unavailable", {
+      runId: run.id,
+      stepId: step.id,
+      error: renderError instanceof Error ? renderError.message : "render failed",
     });
-    renderedBlocks.push(renderTemplate(partial.content, vars));
+    return failBeforeSend(
+      ctx,
+      run,
+      stepRun,
+      daemon.id,
+      "step_output_unavailable",
+      usedPartials.length > 0 ? JSON.stringify(usedPartials) : null,
+    );
   }
   if (missingPartialPath !== null) {
     ctx.log("warn", "dispatcher.prompt_partial_missing", {
@@ -555,6 +541,7 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
           background: step.background === true,
           github: step.github ?? null,
           ...(rerunFailedCi ? { rerunFailedCi: true } : {}),
+          ...(step.output !== undefined ? { outputSchema: step.output.schema } : {}),
         });
   const newSessionId =
     continuationKey === null
@@ -605,6 +592,9 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     // restored on the next turn (workspace.recovery.*).
     autoArchive: step.autoArchive === true,
     ...(rerunFailedCi ? { rerunFailedCi: true } : {}),
+    // Issue #23: freeze the normalized output schema in the launch intent;
+    // finish_execution always validates against this frozen schema.
+    ...(step.output !== undefined ? { outputSchema: step.output.schema } : {}),
     ...(continuationKey !== null ? { continuationKey } : {}),
     // Frozen github intent (issue #26): the credential endpoint reads the
     // permissions from here — never from the request or a newer config.
@@ -1213,6 +1203,18 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
         ctx.now() + 60_000,
         wakeup.run_id,
       );
+      if (outcome === "offline" || outcome === "queued") {
+        // Park a between-steps run for the scheduler's retry path (the
+        // scheduler only processes accepted/queued wakeups). A run whose
+        // step is already executing stays running.
+        ctx.sql.run(
+          "UPDATE trigger_runs SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'running' " +
+            "AND NOT EXISTS (SELECT 1 FROM executions WHERE executions.run_id = trigger_runs.id " +
+            "AND executions.status IN ('pending', 'spawning', 'running'))",
+          ctx.now(),
+          wakeup.run_id,
+        );
+      }
     }
   }
 

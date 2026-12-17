@@ -10,6 +10,7 @@ import {
 } from "../failures";
 import { verifyCompletionToken } from "./completion";
 import { intentAllowsCiRerun, rerunFailedCi } from "./ci-rerun";
+import { validateOutput, type OutputSchema } from "../config/output-schema";
 import { getAgentSessionById, sessionActiveExecutionIds } from "./sessions";
 import {
   finishExecution,
@@ -124,22 +125,79 @@ export const SESSION_RERUN_FAILED_CI_TOOL = {
   },
 } as const;
 
+const SESSION_OUTPUT_TOOL_PROPERTY = {
+  type: "object",
+  description:
+    "Optional structured output for an execution whose step declares output.schema; the exact schema is in the task prompt.",
+} as const;
+
+function frozenOutputSchema(
+  intent: Readonly<Record<string, unknown>> | undefined,
+): OutputSchema | undefined {
+  if (intent === undefined) return undefined;
+  const schema = intent["outputSchema"];
+  return isRecord(schema) ? (schema as OutputSchema) : undefined;
+}
+
+function finishExecutionToolForSchema(schema: OutputSchema | undefined): unknown {
+  if (schema === undefined) return FINISH_EXECUTION_TOOL;
+  return {
+    ...FINISH_EXECUTION_TOOL,
+    description:
+      "Completes this execution and records its summary; status succeeded requires output matching this step's output schema.",
+    inputSchema: {
+      ...FINISH_EXECUTION_TOOL.inputSchema,
+      properties: {
+        ...FINISH_EXECUTION_TOOL.inputSchema.properties,
+        output: schema,
+      },
+    },
+  };
+}
+
 function executionToolsForLaunchIntent(
   intent: Readonly<Record<string, unknown>> | undefined,
 ): readonly unknown[] {
+  const schema = frozenOutputSchema(intent);
+  const base =
+    schema === undefined
+      ? EXECUTION_TOOLS
+      : EXECUTION_TOOLS.map((tool) =>
+          tool.name === "finish_execution" ? finishExecutionToolForSchema(schema) : tool,
+        );
   return intent !== undefined && intentAllowsCiRerun(intent)
-    ? [...EXECUTION_TOOLS, RERUN_FAILED_CI_TOOL]
-    : EXECUTION_TOOLS;
+    ? [...base, RERUN_FAILED_CI_TOOL]
+    : base;
 }
 
 function sessionToolsFor(ctx: HubContext, sessionId: string): readonly unknown[] {
-  const hasRerun = sessionActiveExecutionIds(ctx, sessionId).some((executionId) => {
-    const execution = getExecution(ctx, executionId);
-    return execution !== undefined && intentAllowsCiRerun(execution.launchIntent);
-  });
-  return hasRerun
-    ? [...SESSION_EXECUTION_TOOLS, SESSION_RERUN_FAILED_CI_TOOL]
-    : SESSION_EXECUTION_TOOLS;
+  const liveExecutions = sessionActiveExecutionIds(ctx, sessionId)
+    .map((executionId) => getExecution(ctx, executionId))
+    .filter((execution) => execution !== undefined);
+  const hasRerun = liveExecutions.some((execution) => intentAllowsCiRerun(execution.launchIntent));
+  const hasSchema = liveExecutions.some(
+    (execution) => frozenOutputSchema(execution.launchIntent) !== undefined,
+  );
+  const base =
+    hasSchema === false
+      ? SESSION_EXECUTION_TOOLS
+      : SESSION_EXECUTION_TOOLS.map((tool) =>
+          tool.name === "finish_execution"
+            ? {
+                ...tool,
+                description:
+                  "Completes the targeted execution and records its summary; when the step declares an output schema, output is required for succeeded and its exact schema is in the task prompt.",
+                inputSchema: {
+                  ...tool.inputSchema,
+                  properties: {
+                    ...tool.inputSchema.properties,
+                    output: SESSION_OUTPUT_TOOL_PROPERTY,
+                  },
+                },
+              }
+            : tool,
+        );
+  return hasRerun ? [...base, SESSION_RERUN_FAILED_CI_TOOL] : base;
 }
 
 function bearerToken(request: Request): string | undefined {
@@ -647,8 +705,26 @@ async function callTool(
         toolFailure("Invalid arguments for tool: finish_execution requires a summary"),
       );
     }
+    const schema = frozenOutputSchema(execution.launchIntent);
+    let output: unknown;
+    if (schema !== undefined && status === "succeeded") {
+      if (!Object.hasOwn(args, "output")) {
+        return toolOutcome(
+          toolFailure(
+            "Invalid output for tool finish_execution: output is required when status is succeeded",
+          ),
+        );
+      }
+      const problems = validateOutput(schema, args["output"]);
+      if (problems.length > 0) {
+        return toolOutcome(
+          toolFailure(`Invalid output for tool finish_execution: ${problems.join("; ")}`),
+        );
+      }
+      output = args["output"];
+    }
     try {
-      await finishExecution(ctx, executionId, status, summary);
+      await finishExecution(ctx, executionId, status, summary, output);
     } catch {
       return toolOutcome(toolFailure("Execution could not be finished."));
     }

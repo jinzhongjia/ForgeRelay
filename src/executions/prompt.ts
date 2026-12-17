@@ -21,6 +21,8 @@ export interface ComposeAgentPromptInput {
   github: boolean;
   /** Frozen `launch_intent.rerunFailedCi === true` (default false). */
   rerunFailedCi?: boolean;
+  /** Frozen step output schema; only steps declaring one get the extra sentence. */
+  outputSchema?: unknown;
 }
 
 /** Fixed one-sentence instruction appended only when `rerunFailedCi` is frozen true. */
@@ -36,7 +38,7 @@ export const RERUN_FAILED_CI_INSTRUCTION =
 export function hubToolInstructions(
   repo: string,
   itemNumber: number | null | undefined,
-  options?: { github?: boolean; rerunFailedCi?: boolean },
+  options?: { github?: boolean; rerunFailedCi?: boolean; outputSchema?: unknown },
 ): string {
   const task =
     repo !== ""
@@ -56,6 +58,13 @@ export function hubToolInstructions(
   if (options?.rerunFailedCi === true) {
     lines.push(RERUN_FAILED_CI_INSTRUCTION);
   }
+  if (options?.outputSchema !== undefined) {
+    lines.push(
+      `Structured output: this step declares an output schema, so calling \`finish_execution\` with status "succeeded" requires an \`output\` argument matching this JSON Schema: ${JSON.stringify(
+        options.outputSchema,
+      )}`,
+    );
+  }
   return lines.join("\n");
 }
 
@@ -72,6 +81,7 @@ export function composeAgentPrompt(input: ComposeAgentPromptInput): ComposedAgen
   const suffix = `\n\n${hubToolInstructions(input.repo, input.itemNumber, {
     github: input.github,
     rerunFailedCi: input.rerunFailedCi === true,
+    ...(input.outputSchema !== undefined ? { outputSchema: input.outputSchema } : {}),
   })}`;
   return { prefix, step: input.stepPrompt, suffix };
 }

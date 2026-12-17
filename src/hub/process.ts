@@ -820,7 +820,7 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
             ctx.sql.run("DELETE FROM wakeups WHERE run_id = ?", old.id);
             ctx.sql.run(
               "UPDATE step_runs SET status = 'cancelled', updated_at = ? WHERE run_id = ? " +
-                "AND status NOT IN ('succeeded', 'failed', 'cancelled')",
+                "AND status NOT IN ('succeeded', 'failed', 'cancelled', 'skipped')",
               now,
               old.id,
             );

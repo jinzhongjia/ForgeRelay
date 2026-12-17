@@ -51,14 +51,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 21 (v2..v21)", () => {
+  it("migrate() is idempotent and records schema_version = 22 (v2..v22)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("21");
+    expect(meta?.value).toBe("22");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -503,7 +503,7 @@ describe("schema", () => {
     });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "21" });
+    ).toEqual({ value: "22" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));
@@ -536,7 +536,7 @@ describe("schema", () => {
 
     expect(
       sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "21" });
+    ).toEqual({ value: "22" });
     const columns = sql
       .all<{ name: string }>("PRAGMA table_info(ci_reruns)")
       .map((row) => row.name);
@@ -618,7 +618,7 @@ describe("schema", () => {
 
     expect(
       sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "21" });
+    ).toEqual({ value: "22" });
     const indexes = sql.all<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'trigger_runs'",
     );
@@ -626,5 +626,36 @@ describe("schema", () => {
     expect(sql.one("SELECT id FROM trigger_runs WHERE id = 'pre-v21-run'")).toEqual({
       id: "pre-v21-run",
     });
+  });
+
+  it("v22 adds executions.output and step_runs.reason idempotently, keeping existing rows NULL", () => {
+    const sql = nodeSql();
+    migrate(sql);
+    sql.run(
+      "INSERT INTO executions (id, run_id, step_run_id, daemon_id, status, launch_intent, completion_token_hash, hard_deadline_at, created_at, updated_at) " +
+        "VALUES ('pre-v22-exec', 'run', 'step', 'daemon', 'running', '{}', 'hash', 1000, 1000, 1000)",
+    );
+    sql.run(
+      "INSERT INTO step_runs (id, run_id, ordinal, step_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('pre-v22-step', 'run', 0, 'fix', 'pre-v22-exec', 'running', 1000, 1000)",
+    );
+    // Simulate a v21 database: drop the v22 columns by rebuilding is overkill;
+    // instead check the columns exist and are NULL for pre-existing rows.
+    expect(
+      sql.all<{ name: string }>("PRAGMA table_info(executions)").map((row) => row.name),
+    ).toContain("output");
+    expect(
+      sql.all<{ name: string }>("PRAGMA table_info(step_runs)").map((row) => row.name),
+    ).toContain("reason");
+    expect(sql.one("SELECT output FROM executions WHERE id = 'pre-v22-exec'")).toEqual({
+      output: null,
+    });
+    expect(sql.one("SELECT reason FROM step_runs WHERE id = 'pre-v22-step'")).toEqual({
+      reason: null,
+    });
+    migrate(sql);
+    expect(
+      sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
+    ).toEqual({ value: "22" });
   });
 });

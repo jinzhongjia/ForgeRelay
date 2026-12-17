@@ -714,6 +714,12 @@ function TriggerCard(props: {
             const continuation = () => readRecord(step(), "continuation");
             const continuationMode = () => readString(continuation(), "mode") || "new";
             const permissions = () => permissionEntries(si());
+            const stepOutputSchema = () => {
+              const output = readRecord(step(), "output");
+              return output["schema"];
+            };
+            const hasAdvancedFields = () =>
+              step()["if"] !== undefined || step()["output"] !== undefined;
             const hubAttachmentPreview = () => {
               const repo = readString(props.doc, "repo") || "owner/repo";
               const composed = composeAgentPrompt({
@@ -724,6 +730,7 @@ function TriggerCard(props: {
                 itemNumber: null,
                 github: stepHasGithubAuthority(step()),
                 rerunFailedCi: readBoolean(step(), "rerun_failed_ci"),
+                ...(stepOutputSchema() !== undefined ? { outputSchema: stepOutputSchema() } : {}),
               });
               return { prefix: composed.prefix, suffix: composed.suffix };
             };
@@ -750,6 +757,14 @@ function TriggerCard(props: {
                     {t("gui.deleteStep")}
                   </Button>
                 </div>
+                <Show when={hasAdvancedFields()}>
+                  <p
+                    class="field-help"
+                    data-testid={`gui-step-${props.triggerIndex}-${si()}-advanced-hint`}
+                  >
+                    {t("gui.stepAdvancedReadonly")}
+                  </p>
+                </Show>
                 <div class="field-row">
                   <Field
                     label={t("gui.stepId")}

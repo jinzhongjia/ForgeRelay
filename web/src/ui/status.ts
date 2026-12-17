@@ -125,6 +125,8 @@ const ERROR_CODE_KEYS: Readonly<Record<string, TranslationKey>> = {
   workspace_recovery_failed: "errorCode.workspace_recovery_failed",
   github_token_mint_failed: "errorCode.github_token_mint_failed",
   github_token_lease_failed: "errorCode.github_token_lease_failed",
+  condition_evaluation_failed: "errorCode.condition_evaluation_failed",
+  step_output_unavailable: "errorCode.step_output_unavailable",
 };
 
 /** Known run/execution error codes for the Activity reason dropdown. */
@@ -135,6 +137,20 @@ export function errorCodeLabelFor(
   t: TranslateStatus = (key) => translateForLocale("zh-CN", key),
 ): string {
   const key = ERROR_CODE_KEYS[raw.trim().toLowerCase()];
+  return key === undefined ? raw : t(key);
+}
+
+// --- Step skip/failure reasons (step_runs.reason) ------------------------------
+
+const STEP_REASON_KEYS: Readonly<Record<string, TranslationKey>> = {
+  condition_false: "stepReason.condition_false",
+};
+
+export function stepReasonLabelFor(
+  raw: string,
+  t: TranslateStatus = (key) => translateForLocale("zh-CN", key),
+): string {
+  const key = STEP_REASON_KEYS[raw.trim().toLowerCase()];
   return key === undefined ? raw : t(key);
 }
 

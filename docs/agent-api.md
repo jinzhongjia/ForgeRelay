@@ -99,7 +99,7 @@ curl -s https://hub.example.com/api/v1/projects/<projectId>/config -H "Authoriza
 | Endpoint | Scope | Returns |
 | --- | --- | --- |
 | `GET /api/v1/whoami` | any config scope | `{name, scopes, expiresAt}` |
-| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including trigger `review_dedup`/`debounce` and step `continuation`, `title`, `background`, `auto_archive`, `rerun_failed_ci`, and prompt `include` blocks), the 9 semantic GitHub events, a starter config, and the existing partial paths (`partials: string[]`) |
+| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including trigger `review_dedup`/`debounce` and step `continuation`, `title`, `background`, `auto_archive`, `rerun_failed_ci`, `if`, `output.schema`, and prompt `include` blocks), the 9 semantic GitHub events, a starter config, and the existing partial paths (`partials: string[]`). Step `if` routes execution after earlier step outputs (`steps.<id>.outputs.<field>`); it is a routing/cost optimization for model output read from untrusted text, not a permission boundary — triggers are still authorized by `filters.from_users`/`author_associations` and each step's `github` permissions. |
 | `GET /api/v1/projects` | `config:read` | `{projects:[{id, repo, activeVersion, updatedAt}]}` |
 | `GET /api/v1/projects/:id/config` | `config:read` | `{projectId, repo, version, yaml}` (404 if none) |
 | `GET /api/v1/projects/:id/revisions` | `config:read` | `{revisions:[{version, author, note, createdAt}]}` |
@@ -123,6 +123,19 @@ never path segments: a partial may itself be named e.g.
 even then. `?revisions` and `?version=N` together are a 400. The panel
 API (`/panel/api/partials`, session + CSRF for mutations) exposes the
 same three operations with the same query scheme.
+
+Structured output (issue #23): a step that declares `output: { schema: ... }`
+must pass a matching `output` argument to `finish_execution` when reporting
+`status: "succeeded"`; the hub validates it against the schema frozen in the
+execution's `launch_intent`, stores it in `executions.output` (v22) atomically
+with the terminal state, and rejects missing/invalid output as a tool error so
+the agent can retry. A later step may read it with
+`${{ steps.<id>.outputs.<field> }}` in its prompt or `if` condition. `if`
+chooses which route/steps run (and whether a step's device or GitHub token is
+used at all); because the output comes from a model that read untrusted text,
+it is **not** a permission boundary — authorization still comes only from
+`filters.from_users`/`author_associations` and each step's own `github`
+permissions.
 
 Prompt partials are a **global, hub-stored library** shared by all
 projects (not files in any repository): a config prompt block

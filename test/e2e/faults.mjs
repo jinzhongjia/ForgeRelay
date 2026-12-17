@@ -500,7 +500,7 @@ function commentsForIssue(ctx, issueNumber) {
 function isCompletionComment(body) {
   return (
     typeof body === "string" &&
-    body.includes("🤖 ForgeRelay · ✅ 已完成") &&
+    body.includes("🤖 ForgeRelay · ✅ Completed") &&
     body.includes("<!-- forge:reply -->") &&
     !body.trimStart().startsWith("Execution failed:")
   );

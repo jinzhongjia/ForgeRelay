@@ -4,7 +4,7 @@ import { MemoryRouter, Route } from "@solidjs/router";
 import type { MemoryHistory } from "@solidjs/router";
 import { render as renderSolid } from "solid-js/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { errorCodeLabelFor } from "../ui/status";
+import { errorCodeLabelFor, stepReasonLabelFor } from "../ui/status";
 import {
   ActivityDetailPage,
   agentLabel,
@@ -253,6 +253,7 @@ function executionSummary(
     hardDeadlineAt: 1_700_003_600_000,
     lastActivityAt: null,
     summary: null,
+    output: null,
     error: null,
     sentPrompt: { status: "not_sent" as const },
     paseoLink: null,
@@ -677,5 +678,11 @@ describe("error code labels", () => {
     expect(errorCodeLabelFor("stopped_by_user")).toBe("已被手动停止");
     expect(errorCodeLabelFor("stopped_by_user")).not.toContain("stopped_by_user");
     expect(errorCodeLabelFor("some_new_code")).toBe("some_new_code");
+    expect(errorCodeLabelFor("condition_evaluation_failed")).toBe("步骤条件求值失败");
+  });
+
+  it("translates skip reasons and leaves unknown reasons raw", () => {
+    expect(stepReasonLabelFor("condition_false")).toBe("条件不成立");
+    expect(stepReasonLabelFor("other_reason")).toBe("other_reason");
   });
 });

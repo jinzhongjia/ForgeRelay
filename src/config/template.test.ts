@@ -111,4 +111,40 @@ describe("renderTemplate", () => {
       "oops ${{ event.number",
     );
   });
+
+  it("renders step outputs single-pass: scalars as text, objects/arrays as JSON, missing as empty", () => {
+    const vars = {
+      steps: {
+        classify: {
+          status: "succeeded",
+          output: {
+            kind: "question",
+            count: 2,
+            flag: true,
+            nothing: null,
+            note: '${{ event.repo }} and "}}',
+            nested: { a: [1, 2] },
+          },
+        },
+        skipped: { status: "skipped", output: null },
+      },
+      "event.repo": "owner/repo",
+    };
+    expect(
+      renderTemplate(
+        "k=${{ steps.classify.outputs.kind }} c=${{ steps.classify.outputs.count }} f=${{ steps.classify.outputs.flag }} z=${{ steps.classify.outputs.nothing }} n=${{ steps.classify.outputs.note }} m=[${{ steps.classify.outputs.missing }}] o=${{ steps.classify.outputs.nested }}",
+        vars,
+      ),
+    ).toBe('k=question c=2 f=true z=null n=${{ event.repo }} and "}} m=[] o={"a":[1,2]}');
+    expect(() => renderTemplate("${{ steps.skipped.outputs.kind }}", vars)).toThrow(
+      /output from step skipped is unavailable/,
+    );
+    expect(() => renderTemplate("${{ steps.unknown.outputs.kind }}", vars)).toThrow(
+      /output from step unknown is unavailable/,
+    );
+  });
+
+  it("renders a missing steps map as empty string (legacy total rendering)", () => {
+    expect(renderTemplate("[${{ steps.x.outputs.f }}]", {})).toBe("[]");
+  });
 });

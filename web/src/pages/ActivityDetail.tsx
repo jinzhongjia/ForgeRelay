@@ -29,7 +29,7 @@ import { translateForLocale, useI18n, type TranslationKey } from "../i18n";
 import type { MessageParams } from "../../../src/i18n/core/messages";
 import { closeParenFor, colonFor, openParenFor } from "../i18n/format";
 import { buttonClass } from "../ui/Button";
-import { errorCodeLabelFor } from "../ui/status";
+import { errorCodeLabelFor, stepReasonLabelFor } from "../ui/status";
 import {
   createLastUpdated,
   errorMessage,
@@ -766,7 +766,12 @@ export function ActivityDetailPage() {
                             <IdText value={step.executionId} />
                           </td>
                           <td>
-                            <StatusPill value={step.status} />
+                            <span class="cell-stack">
+                              <StatusPill value={step.status} />
+                              <Show when={step.reason !== null}>
+                                <span class="cell-sub">{stepReasonLabelFor(step.reason!, t)}</span>
+                              </Show>
+                            </span>
                           </td>
                           <td>
                             <RelativeTime time={step.createdAt} />
@@ -857,10 +862,34 @@ export function ActivityDetailPage() {
                     <div class="stack">
                       <For each={detail().executions}>
                         {(execution) => (
-                          <SentPromptDetails
-                            executionId={execution.id}
-                            sentPrompt={execution.sentPrompt}
-                          />
+                          <>
+                            <Show
+                              when={execution.output !== null && execution.output !== undefined}
+                            >
+                              <details
+                                class="raw-json"
+                                data-testid={`execution-output-${execution.id}`}
+                              >
+                                <summary>
+                                  {t("activityDetail.output")} · {execution.id}
+                                </summary>
+                                <CodeBlock
+                                  code={
+                                    typeof execution.output === "string"
+                                      ? execution.output
+                                      : (JSON.stringify(execution.output, null, 2) ?? "")
+                                  }
+                                  title={t("activityDetail.output")}
+                                  lang="json"
+                                  wrap
+                                />
+                              </details>
+                            </Show>
+                            <SentPromptDetails
+                              executionId={execution.id}
+                              sentPrompt={execution.sentPrompt}
+                            />
+                          </>
                         )}
                       </For>
                     </div>

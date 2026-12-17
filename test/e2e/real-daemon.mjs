@@ -752,7 +752,7 @@ async function main() {
             r.method === "POST" &&
             /\/issues\/1\/comments$/u.test(r.path) &&
             typeof r.body?.body === "string" &&
-            r.body.body.includes("🤖 ForgeRelay · ✅ 已完成") &&
+            r.body.body.includes("🤖 ForgeRelay · ✅ Completed") &&
             r.body.body.includes("<!-- forge:reply -->") &&
             !r.body.body.trimStart().startsWith("Execution failed:"),
         );

@@ -1342,6 +1342,24 @@ describe("dispatcher", () => {
     expect(timeoutComments()).toHaveLength(1);
   });
 
+  it("#23: a due wakeup never parks a run whose step is executing", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const { daemonId, generation } = await openSession(ctx);
+    await sendServerInfo(ctx, daemonId, generation);
+    const project = seedProject(ctx);
+    seedRun(ctx, project, { waitingForDaemonId: daemonId });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    ctx.sql.run("UPDATE trigger_runs SET status = 'running' WHERE id = 'run-1'");
+    ctx.sql.run(
+      "INSERT OR REPLACE INTO wakeups (run_id, available_at, waiting_for_daemon_id) VALUES ('run-1', ?, ?)",
+      ctx.now(),
+      daemonId,
+    );
+    await dispatcher.runTimers(ctx);
+    expect(runStatus(ctx, "run-1")).toBe("running");
+  });
+
   it("F3: run-deadline sweep fails the live execution and releases its lease, keeping timed_out", async () => {
     const ctx = makeTestContext();
     const dispatcher = installDispatcher(ctx);
