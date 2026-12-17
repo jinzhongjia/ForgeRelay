@@ -11,7 +11,8 @@ ForgeRelay 是 [Paseo Hub](https://github.com/getpaseo/hub) 的 Cloudflare Worke
 ## 功能
 
 - **GitHub 触发**：支持 issue、issue 评论、PR、PR 评论与 review、打标签、PR 更新等事件。
-  可以按文本、发送者白名单、标签筛选。
+  可以按文本、发送者白名单、标签筛选；也可以通过 `workflow_run` 在 PR 的 GitHub Actions CI
+  失败后自动触发只读分析（见 [`examples/pr-ci-analysis.yaml`](./examples/pr-ci-analysis.yaml)）。
 - **在自己的设备上执行**：用 `paseo hub connect` 配对 Paseo daemon。任务通过 WebSocket 派发，
   协议与上游一致；有多台设备时，可以手动选择、按标签或由 AI 自动路由。
 - **会话延续**：同一个 issue 或 PR 的后续评论可以沿用同一个 agent 会话，agent 还在运行时新消息会直接 steer 它。
@@ -50,9 +51,13 @@ pnpm exec wrangler login
 
 1. **创建 GitHub App**（Settings → Developer settings → GitHub Apps）：
    - 仓库权限：Metadata（只读）、Issues（读写）、Pull requests（只读），再加上配置里 `github.permissions`
-     用到的权限（例如要推代码就给 Contents 写权限）。
+     用到的权限（例如要推代码就给 Contents 写权限）。如果要自动分析 PR CI 失败，还需要 **Actions（只读）**。
    - Webhook URL 填 `https://<你的域名>/webhook`，Secret 用一个随机串。订阅事件：Issues、Issue comment、
      Pull request、Pull request review、Pull request review comment、Installation、Installation repositories。
+     如果要自动分析 PR CI 失败，还要订阅 **Workflow run**。
+   - 给已有 App 增加权限或事件订阅后，**必须由 App 所有者到安装页手动接受新权限**；
+     接受后在面板「GitHub」页重新同步。缺少 `Actions: read` 或 `Workflow run` 订阅时，GitHub 页会提示，
+     保存声明 `github.permissions.actions: read` 的配置时也会出现警告。
    - 生成私钥。如果是 PKCS#1 格式（`BEGIN RSA PRIVATE KEY`），先转换：
      `openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem`。
    - 把 App 安装到你的仓库。
@@ -75,7 +80,9 @@ pnpm exec wrangler login
    ```bash
    paseo hub connect https://<你的域名> --api-key <配对码> --permission hub.execute
    ```
-8. **编写配置**：在「配置」页为仓库新建配置。仓库必须已经克隆在该设备上。最小示例：
+8. **编写配置**：在「配置」页为仓库新建配置。仓库必须已经克隆在该设备上。PR CI 失败自动分析的
+   完整只读示例见 [`examples/pr-ci-analysis.yaml`](./examples/pr-ci-analysis.yaml)；CI 日志是不可信的
+   PR 控制数据，示例包含提示词约束，但处理外部 PR 时仍建议使用隔离的机器或容器。最小示例：
    ```yaml
    repo: me/my-repo
    environments:

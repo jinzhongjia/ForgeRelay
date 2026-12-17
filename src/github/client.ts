@@ -3,7 +3,12 @@
 // error handling and token hygiene live in one place. Never logs tokens.
 
 import type { Sql } from "../db/sql";
-import type { GitHubAppBotIdentity, GitHubClient, ReactionTarget } from "./types";
+import type {
+  GitHubAppBotIdentity,
+  GitHubClient,
+  GitHubPullRequestDetails,
+  ReactionTarget,
+} from "./types";
 import {
   InstallationTokens,
   createAppJwt,
@@ -19,6 +24,7 @@ import type { FetchLike, NowOption } from "./app-auth";
 export type {
   GitHubAppBotIdentity,
   GitHubClient,
+  GitHubPullRequestDetails,
   IssueCommentSummary,
   ReactionTarget,
   RepoRef,
@@ -63,6 +69,38 @@ function splitRepo(repo: string): [string, string] {
     throw new Error(`invalid GitHub repository: ${repo}`);
   }
   return [owner, name];
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function booleanOrNull(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+/** Normalize the REST pull-request object without trusting its shape blindly. */
+function pullRequestDetails(value: unknown): GitHubPullRequestDetails | null {
+  const record = recordOf(value);
+  const number = Number(record["number"] ?? NaN);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  const user = recordOf(record["user"]);
+  const head = recordOf(record["head"]);
+  const headRepo = recordOf(head["repo"]);
+  return {
+    number,
+    title: typeof record["title"] === "string" ? (record["title"] as string) : null,
+    body: typeof record["body"] === "string" ? (record["body"] as string) : null,
+    htmlUrl: stringOrNull(record["html_url"]),
+    authorLogin: stringOrNull(user["login"]),
+    authorAssociation: stringOrNull(record["author_association"]),
+    draft: booleanOrNull(record["draft"]),
+    state: stringOrNull(record["state"]),
+    headSha: stringOrNull(head["sha"]),
+    headRef: stringOrNull(head["ref"]),
+    headRepoFullName: stringOrNull(headRepo["full_name"]),
+    raw: record,
+  };
 }
 
 function isStatus(error: unknown, status: number): boolean {
@@ -314,6 +352,49 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
       return filenames.slice(0, max);
     },
 
+    async getPullRequest(installationId, repo, prNumber) {
+      const [owner, name] = splitRepo(repo);
+      try {
+        const result = await installationRequest(
+          installationId,
+          "GET",
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${prNumber}`,
+        );
+        return pullRequestDetails(result.data);
+      } catch (error) {
+        if (isStatus(error, 404)) return null;
+        throw error;
+      }
+    },
+
+    async listOpenPullRequestsByHead(installationId, repo, headOwner, headBranch) {
+      const [owner, name] = splitRepo(repo);
+      const query = new URLSearchParams({
+        state: "open",
+        head: `${headOwner}:${headBranch}`,
+        per_page: "100",
+      });
+      let url: string | undefined =
+        `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?${query.toString()}`;
+      const pullRequests: GitHubPullRequestDetails[] = [];
+      const seen = new Set<string>();
+      // Ten pages is the same defensive bound as delivery reconciliation:
+      // enough for every realistic same-owner branch collision, never an
+      // unbounded loop on a malformed/pinned Link header.
+      for (let page = 0; url !== undefined && page < 10; page += 1) {
+        if (seen.has(url)) break;
+        seen.add(url);
+        const result = await installationRequest(installationId, "GET", url);
+        for (const item of arrayOf(result.data)) {
+          const details = pullRequestDetails(item);
+          if (details !== null) pullRequests.push(details);
+        }
+        const next = nextLink(result.headers);
+        url = next !== undefined ? resolveNextUrl(next, apiBase) : undefined;
+      }
+      return pullRequests;
+    },
+
     async mintScopedToken(installationId, repos, permissions) {
       return tokens.mintScoped(installationId, repos, permissions);
     },
@@ -360,6 +441,7 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
         account: string;
         suspended: boolean;
         permissions: Record<string, string>;
+        events: string[];
       }> = [];
       let url: string | undefined = `${apiBase}/app/installations`;
       const seen = new Set<string>();
@@ -393,11 +475,16 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
               if (typeof level === "string") permissions[name] = level;
             }
           }
+          const events = arrayOf(record["events"]).filter(
+            (eventName): eventName is string =>
+              typeof eventName === "string" && eventName.length > 0,
+          );
           installations.push({
             id: Number.isFinite(id) ? id : 0,
             account,
             suspended,
             permissions,
+            events,
           });
         }
         const next = nextLink(result.headers);

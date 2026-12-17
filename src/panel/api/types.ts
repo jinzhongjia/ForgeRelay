@@ -534,6 +534,10 @@ export interface GithubInstallation {
   accountLogin: string;
   suspended: boolean;
   updatedAt: number;
+  /** Granted GitHub App permissions from the last sync; null before the first permission sync. */
+  permissions: Record<string, string> | null;
+  /** Webhook event subscriptions from the last sync; null before the first event sync. */
+  events: string[] | null;
 }
 
 export interface GithubRepository {

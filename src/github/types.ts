@@ -25,6 +25,23 @@ export type ReactionTarget =
   | { kind: "comment"; id: number }
   | { kind: "review_comment"; id: number };
 
+/** Current pull-request facts needed to associate a workflow run and classify its author. */
+export interface GitHubPullRequestDetails {
+  number: number;
+  title: string | null;
+  body: string | null;
+  htmlUrl: string | null;
+  authorLogin: string | null;
+  authorAssociation: string | null;
+  draft: boolean | null;
+  state: string | null;
+  headSha: string | null;
+  headRef: string | null;
+  headRepoFullName: string | null;
+  /** Raw GitHub response object; used to reconstruct webhook-shaped context. */
+  raw: Record<string, unknown>;
+}
+
 export interface IssueCommentSummary {
   id: number;
   body: string;
@@ -76,6 +93,24 @@ export interface GitHubClient {
     prNumber: number,
     max: number,
   ): Promise<string[]>;
+  /** Fetch one pull request; null on 404 (deleted or inaccessible to this installation). */
+  getPullRequest(
+    installationId: number,
+    repo: string,
+    prNumber: number,
+  ): Promise<GitHubPullRequestDetails | null>;
+  /**
+   * Reverse lookup used for workflow_run: open PRs in `repo` whose head is
+   * `headOwner:headBranch` (the form GitHub's pulls API accepts). The result
+   * may span multiple same-owner head repositories; callers must filter by
+   * the exact head repository full name.
+   */
+  listOpenPullRequestsByHead(
+    installationId: number,
+    repo: string,
+    headOwner: string,
+    headBranch: string,
+  ): Promise<GitHubPullRequestDetails[]>;
   mintScopedToken(
     installationId: number,
     repos: string[],
@@ -96,6 +131,8 @@ export interface GitHubClient {
       suspended: boolean;
       /** Granted App permissions object from GET /app/installations, e.g. { contents: "write" }. */
       permissions: Record<string, string>;
+      /** Webhook events reported for the installation by GET /app/installations. */
+      events: string[];
     }>
   >;
   listInstallationRepos(installationId: number): Promise<Array<{ id: number; fullName: string }>>;

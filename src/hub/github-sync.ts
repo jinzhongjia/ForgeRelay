@@ -8,7 +8,8 @@ import { audit } from "./audit";
 //
 // Semantics:
 //  - upsert every returned installation (account_login, suspended, updated_at,
-//    and the granted `permissions` object — Fix 9 preflight source);
+//    the granted `permissions` object — Fix 9 preflight source — and the
+//    subscribed webhook `events` array used by the panel's Workflow run check);
 //  - for each NON-suspended installation, list its repos and upsert them,
 //    preserving the existing `enabled` value for known repos (default 1 for
 //    new ones), and delete repo rows the installation no longer lists;
@@ -92,15 +93,17 @@ export async function syncGitHub(ctx: HubContext): Promise<GitHubSyncResult> {
       seenInstallations.add(installation.id);
       const now = ctx.now();
       ctx.sql.run(
-        "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at, permissions) " +
-          "VALUES (?, ?, ?, ?, ?) " +
+        "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at, permissions, events) " +
+          "VALUES (?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT(installation_id) DO UPDATE SET account_login = excluded.account_login, " +
-          "suspended = excluded.suspended, updated_at = excluded.updated_at, permissions = excluded.permissions",
+          "suspended = excluded.suspended, updated_at = excluded.updated_at, " +
+          "permissions = excluded.permissions, events = excluded.events",
         installation.id,
         installation.account,
         installation.suspended ? 1 : 0,
         now,
         JSON.stringify(installation.permissions ?? {}),
+        JSON.stringify(installation.events ?? []),
       );
 
       if (installation.suspended) continue;

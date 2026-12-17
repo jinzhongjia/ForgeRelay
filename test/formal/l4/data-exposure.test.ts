@@ -435,9 +435,16 @@ const EXPECTED: Record<string, TableSpec> = {
     debug: [],
   },
   github_installations: {
-    columns: ["installation_id", "account_login", "suspended", "updated_at", "permissions"],
-    api: ["installation_id", "account_login", "suspended", "updated_at"],
-    debug: ["installation_id", "account_login", "suspended", "updated_at", "permissions"],
+    columns: [
+      "installation_id",
+      "account_login",
+      "suspended",
+      "updated_at",
+      "permissions",
+      "events",
+    ],
+    api: ["installation_id", "account_login", "suspended", "updated_at", "permissions", "events"],
+    debug: ["installation_id", "account_login", "suspended", "updated_at", "permissions", "events"],
   },
   github_repositories: {
     columns: ["installation_id", "repository_id", "full_name", "enabled"],
@@ -1078,7 +1085,8 @@ async function seedCanaries(ctx: TestContext): Promise<{
     account_login: C("github_installations", "account_login"),
     suspended: 1,
     updated_at: N("github_installations", "updated_at"),
-    permissions: C("github_installations", "permissions"),
+    permissions: JSON.stringify({ actions: C("github_installations", "permissions") }),
+    events: JSON.stringify([C("github_installations", "events")]),
   });
   ins(ctx, "github_repositories", {
     installation_id: N("github_installations", "installation_id"),

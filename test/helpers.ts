@@ -1,5 +1,9 @@
 import type { HubContext, HubSecrets, SocketTransport } from "../src/hub/context";
-import type { GitHubClient, IssueCommentSummary } from "../src/github/types";
+import type {
+  GitHubClient,
+  GitHubPullRequestDetails,
+  IssueCommentSummary,
+} from "../src/github/types";
 import type { ClassifyInput, ClassifyResult, DeviceClassifier } from "../src/ai/types";
 import type { Dispatcher, DispatchOutcome } from "../src/daemons/types";
 import type { Sql } from "../src/db/sql";
@@ -45,6 +49,7 @@ export interface GitHubFakeResults {
   issueComments: IssueCommentSummary[];
   appBotLogin: string;
   listPullRequestFiles: string[];
+  pullRequests: GitHubPullRequestDetails[];
   mintScopedToken: { token: string; expiresAt: number };
   botIdentity: { slug: string; userId: number };
   listInstallations: Array<{
@@ -52,6 +57,7 @@ export interface GitHubFakeResults {
     account: string;
     suspended: boolean;
     permissions?: Record<string, string>;
+    events?: string[];
   }>;
   listInstallationRepos: Array<{ id: number; fullName: string }>;
   listFailedDeliveries: Array<{
@@ -148,6 +154,7 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     issueComments: [],
     appBotLogin: "forge-relay[bot]",
     listPullRequestFiles: [],
+    pullRequests: [],
     mintScopedToken: { token: "test-installation-token", expiresAt: now() + 3_600_000 },
     botIdentity: { slug: "forge-relay-test", userId: 987654 },
     listInstallations: [],
@@ -190,6 +197,18 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
       record("listPullRequestFiles", [installationId, repo, prNumber, max]);
       return results.listPullRequestFiles;
     },
+    async getPullRequest(installationId, repo, prNumber) {
+      record("getPullRequest", [installationId, repo, prNumber]);
+      return results.pullRequests.find((pr) => pr.number === prNumber) ?? null;
+    },
+    async listOpenPullRequestsByHead(installationId, repo, headOwner, headBranch) {
+      record("listOpenPullRequestsByHead", [installationId, repo, headOwner, headBranch]);
+      return results.pullRequests.filter(
+        (pr) =>
+          pr.headRef === headBranch &&
+          (pr.headRepoFullName === null || pr.headRepoFullName.split("/")[0] === headOwner),
+      );
+    },
     async mintScopedToken(installationId, repos, permissions) {
       record("mintScopedToken", [installationId, repos, permissions]);
       return results.mintScopedToken;
@@ -206,6 +225,7 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
       return results.listInstallations.map((entry) => ({
         ...entry,
         permissions: entry.permissions ?? {},
+        events: entry.events ?? [],
       }));
     },
     async listInstallationRepos(installationId) {

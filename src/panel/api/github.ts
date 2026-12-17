@@ -25,6 +25,34 @@ const setEnabledSchema = z.strictObject({
   enabled: z.boolean(),
 });
 
+function parsePermissions(raw: string | null): Record<string, string> | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const permissions: Record<string, string> = {};
+    for (const [name, level] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof level === "string") permissions[name] = level;
+    }
+    return permissions;
+  } catch {
+    return null;
+  }
+}
+
+function parseEvents(raw: string | null): string[] | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter(
+      (eventName): eventName is string => typeof eventName === "string" && eventName.length > 0,
+    );
+  } catch {
+    return null;
+  }
+}
+
 export function handleGithub(ac: PanelApiContext): Response {
   const flags = ac.secretFlags;
   const lastSync = getLastGitHubSync(ac.ctx);
@@ -38,6 +66,8 @@ export function handleGithub(ac: PanelApiContext): Response {
       accountLogin: row.account_login,
       suspended: row.suspended === 1,
       updatedAt: row.updated_at,
+      permissions: parsePermissions(row.permissions),
+      events: parseEvents(row.events),
     })),
     repositories: listGithubRepositories(ac.ctx.sql).map((row) => ({
       installationId: row.installation_id,

@@ -290,12 +290,14 @@ describe("pull request files and listings", () => {
           account: { login: "acme" },
           suspended_at: null,
           permissions: { contents: "write", issues: "write", metadata: "read" },
+          events: ["issues", "pull_request", "workflow_run"],
         },
         {
           id: 2,
           account: { login: "globex" },
           suspended_at: "2026-07-01T00:00:00Z",
           permissions: {},
+          events: [],
         },
       ]),
     );
@@ -307,8 +309,9 @@ describe("pull request files and listings", () => {
         account: "acme",
         suspended: false,
         permissions: { contents: "write", issues: "write", metadata: "read" },
+        events: ["issues", "pull_request", "workflow_run"],
       },
-      { id: 2, account: "globex", suspended: true, permissions: {} },
+      { id: 2, account: "globex", suspended: true, permissions: {}, events: [] },
     ]);
     const calls = requestsTo(recorded, "/app/installations");
     expect(calls).toHaveLength(1);
@@ -685,5 +688,82 @@ describe("delivery reconciliation", () => {
     expect(auth.startsWith("Bearer ")).toBe(true);
     expect(auth.slice("Bearer ".length).split(".")).toHaveLength(3);
     expect(auth).not.toContain("inst-token");
+  });
+});
+
+describe("pull request lookup for workflow_run resolution", () => {
+  const prResponse = {
+    number: 590,
+    title: "Fix analyzer",
+    body: "body",
+    html_url: "https://github.test/owner/repo/pull/590",
+    user: { login: "forker" },
+    author_association: "CONTRIBUTOR",
+    draft: false,
+    state: "open",
+    labels: [],
+    head: {
+      ref: "feature",
+      sha: "abc123",
+      repo: { full_name: "forker/repo" },
+    },
+  };
+
+  it("getPullRequest maps the current PR facts and preserves the raw object", async () => {
+    const { fetchFn, recorded } = makeFetch(() => Response.json(prResponse));
+    const client = makeClient(fetchFn);
+
+    const result = await client.getPullRequest(9, "owner/repo", 590);
+
+    expect(result).toMatchObject({
+      number: 590,
+      title: "Fix analyzer",
+      authorLogin: "forker",
+      authorAssociation: "CONTRIBUTOR",
+      state: "open",
+      headSha: "abc123",
+      headRef: "feature",
+      headRepoFullName: "forker/repo",
+    });
+    expect(result?.raw).toEqual(prResponse);
+    const calls = requestsTo(recorded, "/repos/owner/repo/pulls/590");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[0]?.headers.get("authorization")).toBe("Bearer inst-token");
+  });
+
+  it("getPullRequest returns null on 404 and propagates other errors", async () => {
+    const missing = makeClient(makeFetch(() => Response.json({}, { status: 404 })).fetchFn);
+    await expect(missing.getPullRequest(9, "owner/repo", 590)).resolves.toBeNull();
+
+    const failing = makeClient(makeFetch(() => Response.json({}, { status: 500 })).fetchFn);
+    await expect(failing.getPullRequest(9, "owner/repo", 590)).rejects.toBeInstanceOf(
+      GitHubApiError,
+    );
+  });
+
+  it("listOpenPullRequestsByHead queries head owner+branch and paginates", async () => {
+    const { fetchFn, recorded } = makeFetch((request) => {
+      const url = new URL(request.url);
+      if (url.searchParams.get("page") === "2") {
+        return Response.json([{ ...prResponse, number: 591 }]);
+      }
+      return Response.json([prResponse], {
+        headers: {
+          link: '<https://api.github.com/repos/owner/repo/pulls?page=2>; rel="next"',
+        },
+      });
+    });
+    const client = makeClient(fetchFn);
+
+    const result = await client.listOpenPullRequestsByHead(9, "owner/repo", "forker", "feature/x");
+
+    expect(result.map((pr) => pr.number)).toEqual([590, 591]);
+    const calls = requestsTo(recorded, "/repos/owner/repo/pulls");
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    const first = new URL(calls[0]!.url);
+    expect(first.searchParams.get("state")).toBe("open");
+    expect(first.searchParams.get("head")).toBe("forker:feature/x");
+    expect(first.searchParams.get("per_page")).toBe("100");
   });
 });

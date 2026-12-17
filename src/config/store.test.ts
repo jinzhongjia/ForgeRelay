@@ -208,6 +208,58 @@ describe("saveConfig preflight warnings (Fix 6 + Fix 9)", () => {
     expect(known.warnings).toEqual([]);
   });
 
+  it("warns specifically when CI log access (actions:read) is missing", () => {
+    const ctx = makeTestContext();
+    ctx.sql.run(
+      "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at, permissions) VALUES (42, 'owner', 0, ?, ?)",
+      ctx.now(),
+      JSON.stringify({ contents: "read", pull_requests: "read" }),
+    );
+    ctx.sql.run(
+      "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 100, 'owner/repo', 1)",
+    );
+    const yaml = stringify({
+      repo: "owner/repo",
+      environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+      triggers: [
+        {
+          name: "ci-analysis",
+          on: "github.pull_request_ci_failed",
+          max_runtime: "1h",
+          filters: { author_associations: ["CONTRIBUTOR"] },
+          steps: [
+            {
+              id: "analyze",
+              environment: "linux",
+              max_runtime: "30m",
+              idle_timeout: "10m",
+              agent: { provider: "claude", mode: "plan" },
+              prompt: [{ text: "analyze" }],
+              github: { permissions: { actions: "read", pull_requests: "read" } },
+            },
+          ],
+        },
+      ],
+    });
+
+    const result = saveConfig(ctx, { yaml, author: "me", baseVersion: null });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("save failed");
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]!.path).toEqual([
+      "triggers",
+      0,
+      "steps",
+      0,
+      "github",
+      "permissions",
+      "actions",
+    ]);
+    expect(result.warnings[0]!.message).toContain("actions:read");
+    expect(result.warnings[0]!.message).toContain("actions:none");
+  });
+
   it("warns when a step github permission is not granted by a covering installation", () => {
     const ctx = makeTestContext();
     ctx.sql.run(

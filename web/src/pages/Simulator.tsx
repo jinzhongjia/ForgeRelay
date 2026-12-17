@@ -7,6 +7,7 @@ import {
   Card,
   Checkbox,
   CodeBlock,
+  DropReasonPill,
   Field,
   Input,
   KeyValue,
@@ -24,7 +25,7 @@ interface TriggerCard {
   matched: boolean | null;
 }
 
-/** The 8 semantic events (mirrors src/github/classification.ts). */
+/** Semantic events (mirrors src/github/classification.ts). */
 export const SEMANTIC_EVENTS = [
   "github.issue_created",
   "github.pull_request_created",
@@ -34,6 +35,7 @@ export const SEMANTIC_EVENTS = [
   "github.pull_request_comment_created",
   "github.issue_label_added",
   "github.pull_request_label_added",
+  "github.pull_request_ci_failed",
 ] as const;
 
 const CUSTOM_EVENT = "__custom__";
@@ -201,6 +203,12 @@ export function SimulatorPage() {
     return current === null ? null : extractTriggers(current);
   };
 
+  const dropReason = () => {
+    const record = asRecord(result());
+    const value = record?.["dropReason"];
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+
   return (
     <>
       <PageHeader
@@ -308,6 +316,12 @@ export function SimulatorPage() {
       <Show when={result() !== null}>
         <section class="stack" aria-label="模拟结果">
           <h2 class="section-title">模拟结果</h2>
+          <Show when={dropReason() !== null}>
+            <p class="banner banner-warning">
+              事件会在匹配前丢弃：
+              <DropReasonPill value={dropReason()!} />
+            </p>
+          </Show>
           <Show
             when={triggers() !== null}
             fallback={<p class="muted">结果中没有逐触发器明细，请查看下方原始 JSON。</p>}

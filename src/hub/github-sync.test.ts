@@ -52,6 +52,7 @@ describe("syncGitHub", () => {
         account: "owner",
         suspended: false,
         permissions: { contents: "write", issues: "write" },
+        events: ["issues", "pull_request", "workflow_run"],
       },
       { id: 43, account: "newbie", suspended: false, permissions: { contents: "read" } },
       { id: 44, account: "sleepy", suspended: true, permissions: {} },
@@ -89,6 +90,14 @@ describe("syncGitHub", () => {
       contents: "write",
       issues: "write",
     });
+    const storedEvents = ctx.sql.one<{ events: string | null }>(
+      "SELECT events FROM github_installations WHERE installation_id = 42",
+    );
+    expect(JSON.parse(storedEvents?.events ?? "null")).toEqual([
+      "issues",
+      "pull_request",
+      "workflow_run",
+    ]);
 
     const installations = ctx.sql.all<{
       installation_id: number;

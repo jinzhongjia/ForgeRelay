@@ -3,6 +3,12 @@ import { isRecord, normalizeGitHubEvent, readGitHubTriggerUrl } from "../github/
 import { classifyGitHubEvent, type GitHubClassifiedEvent } from "../github/classification";
 import { matchTriggers } from "../github/match";
 import {
+  PULL_REQUEST_CI_FAILED_EVENT,
+  resolveWorkflowRunPullRequest,
+  workflowRunStaticDropReason,
+  workflowRunTriggerCouldMatch,
+} from "../github/workflow-run";
+import {
   matchesInputFilters,
   parseInvocation,
   readGitHubInvocationParserMessage,
@@ -123,6 +129,24 @@ function reviewKeyFor(
   event: NormalizedGitHubEvent,
   classified: GitHubClassifiedEvent,
 ): string | null {
+  if (trigger.on === PULL_REQUEST_CI_FAILED_EVENT) {
+    // PR CI dedup is inherent (unlike opt-in review_dedup): one analysis per
+    // PR + head SHA + workflow + trigger. The workflow id/path/key prevents
+    // independent failing workflows on the same commit from collapsing into
+    // one another, while rerun attempts of the same workflow share the key.
+    const workflowKey = classified.workflowRun?.workflowKey;
+    const prNumber = prNumberFor(event.payload, classified);
+    const headSha = headShaFor(event.payload, classified);
+    if (
+      workflowKey === null ||
+      workflowKey === undefined ||
+      prNumber === null ||
+      headSha === null
+    ) {
+      return null;
+    }
+    return `${event.repo}#${prNumber}@${headSha}#ci:${encodeURIComponent(workflowKey)}#${trigger.name}`;
+  }
   if (!trigger.reviewDedup) return null;
   const isPullRequest =
     classified.item?.type === "pull_request" ||
@@ -147,6 +171,17 @@ function buildContext(
   if (title.length > 0) lines.push(`Title: ${title}`);
   if (url !== null) lines.push(`URL: ${url}`);
   if (classified.labels.length > 0) lines.push(`Labels: ${classified.labels.join(", ")}`);
+  if (classified.workflowRun !== null) {
+    if (classified.workflowRun.name !== null)
+      lines.push(`Workflow: ${classified.workflowRun.name}`);
+    if (classified.workflowRun.runUrl !== null)
+      lines.push(`Workflow run: ${classified.workflowRun.runUrl}`);
+    if (classified.workflowRun.runId !== null)
+      lines.push(`Run ID: ${classified.workflowRun.runId}`);
+    if (classified.workflowRun.runAttempt !== null) {
+      lines.push(`Attempt: ${classified.workflowRun.runAttempt}`);
+    }
+  }
   if (body.length > 0) {
     if (lines.length > 0) lines.push("");
     lines.push(body);
@@ -158,6 +193,10 @@ function buildContext(
     url,
     actor: classified.actor,
     headSha: headShaFor(event.payload, classified),
+    workflowName: classified.workflowRun?.name ?? null,
+    workflowRunId: classified.workflowRun?.runId ?? null,
+    workflowRunUrl: classified.workflowRun?.runUrl ?? null,
+    workflowRunAttempt: classified.workflowRun?.runAttempt ?? null,
     labels: [...classified.labels],
     body,
     isPullRequest: item?.type === "pull_request",
@@ -291,13 +330,21 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       return;
     }
 
-    const event = normalizeGitHubEvent(receipt.event_name, receipt.delivery_id, payload, ctx.now);
+    let event = normalizeGitHubEvent(receipt.event_name, receipt.delivery_id, payload, ctx.now);
     if (event === undefined) {
       dropReceipt(ctx, receiptId, "invalid_event");
       return;
     }
 
-    const classified = classifyGitHubEvent(event);
+    if (event.type === "workflow_run") {
+      const staticDropReason = workflowRunStaticDropReason(event.payload);
+      if (staticDropReason !== null) {
+        dropReceipt(ctx, receiptId, staticDropReason);
+        return;
+      }
+    }
+
+    let classified = classifyGitHubEvent(event);
 
     // Per-repository enable switch (Fix 2c, design §8 GitHub page): a known
     // repo that is disabled never reaches matching. No row -> allowed, so a
@@ -327,6 +374,34 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       return;
     }
     const config = active.config;
+
+    if (event.type === "workflow_run") {
+      // Do not spend a GitHub API call when no configured CI trigger can
+      // match this workflow name; actor/label/text filters are evaluated
+      // after resolution because they depend on PR data.
+      const workflowPayload = event.payload;
+      const couldMatch = config.triggers.some((trigger) =>
+        workflowRunTriggerCouldMatch(trigger, workflowPayload),
+      );
+      if (!couldMatch) {
+        dropReceipt(ctx, receiptId, "no_match");
+        return;
+      }
+      const resolution = await resolveWorkflowRunPullRequest(ctx.github, event);
+      if (resolution.status === "drop") {
+        dropReceipt(ctx, receiptId, resolution.reason);
+        return;
+      }
+      event = resolution.event;
+      classified = classifyGitHubEvent(event);
+      // The loop guard normally runs on the initial payload above. For CI
+      // the PR title/body only becomes available after resolution, so apply
+      // the same guard to the enriched text before any matching.
+      if (classified.text.includes(HUB_REPLY_MARKER)) {
+        dropReceipt(ctx, receiptId, "hub_reply");
+        return;
+      }
+    }
 
     const matches = matchTriggers(config, event);
     if (matches.length === 0) {
@@ -439,6 +514,18 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
         continue;
       }
 
+      const reviewKey = reviewKeyFor(trigger, event, classified);
+      if (reviewKey !== null) {
+        const deduped = ctx.sql.one<RunRow>(
+          "SELECT id FROM trigger_runs WHERE review_key = ? LIMIT 1",
+          reviewKey,
+        );
+        if (deduped !== undefined) {
+          anyDedupSkipped = true;
+          continue;
+        }
+      }
+
       // Route first (AI may be consulted here, once), then accept.
       const runId = ctx.uuid();
       const decision = await routeRun(ctx, {
@@ -466,7 +553,6 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       const startupDeadlineAt =
         now + (trigger.steps[0]?.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS);
       const deadlineAt = now + trigger.maxRuntimeMs;
-      const reviewKey = reviewKeyFor(trigger, event, classified);
       const waitingForDaemonId = daemonIdForSlug(ctx, decision.daemonSlug);
       const contextJson = JSON.stringify(buildContext(event, classified));
       const prompt = classified.text;

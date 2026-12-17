@@ -467,6 +467,8 @@ export interface GithubInstallationRow {
   account_login: string;
   suspended: number;
   updated_at: number;
+  permissions: string | null;
+  events: string | null;
 }
 
 export interface GithubRepositoryRow {
@@ -494,7 +496,7 @@ export function webhookUrlFor(publicUrl: string): string {
 
 export function listGithubInstallations(sql: Sql): GithubInstallationRow[] {
   return sql.all<GithubInstallationRow>(
-    "SELECT installation_id, account_login, suspended, updated_at FROM github_installations ORDER BY installation_id ASC",
+    "SELECT installation_id, account_login, suspended, updated_at, permissions, events FROM github_installations ORDER BY installation_id ASC",
   );
 }
 

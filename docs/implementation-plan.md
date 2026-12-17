@@ -155,7 +155,7 @@ All times INTEGER epoch ms. JSON columns are TEXT.
 - `pending_rpcs(request_id TEXT PK, daemon_id TEXT NOT NULL, generation INTEGER NOT NULL, kind TEXT NOT NULL, execution_id TEXT, payload TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('sent','answered','timed_out','lost')), response TEXT, deadline_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`
 - `daemons(id TEXT PK, slug TEXT NOT NULL UNIQUE, machine_id TEXT UNIQUE, name TEXT NOT NULL, hostname TEXT, platform TEXT, version TEXT, permissions TEXT NOT NULL, credential_verifier TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('active','revoked')), generation INTEGER NOT NULL DEFAULT 0, max_concurrent INTEGER NOT NULL DEFAULT 1, connected INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER, created_at INTEGER NOT NULL)`
 - `enrollment_tokens(id TEXT PK, verifier TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`
-- `github_installations(installation_id INTEGER PK, account_login TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`
+- `github_installations(installation_id INTEGER PK, account_login TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, permissions TEXT, events TEXT)`
 - `github_repositories(installation_id INTEGER NOT NULL, repository_id INTEGER NOT NULL, full_name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(installation_id, repository_id))`
 - `token_leases(execution_id TEXT PK, installation_id INTEGER NOT NULL, token_ciphertext TEXT NOT NULL, expires_at INTEGER NOT NULL, revoking INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER)`
 - `installation_token_cache(installation_id INTEGER PK, token_ciphertext TEXT NOT NULL, expires_at INTEGER NOT NULL)`
@@ -174,7 +174,7 @@ environments:
   - { name: linux, kind: daemon, daemon: linux-box, cwd: /src/repo, profile: "...", worktree: { mode: branch-off, newBranch: "forge/${{ event.number }}" } }
 triggers:
   - name: fix
-    on: github.issue_comment_created   # one of the 8 semantic events (classification.ts)
+    on: github.issue_comment_created   # one of the 9 semantic events (classification.ts)
     max_runtime: 2h
     filters: { pattern: "@forge", from_users: [me], author_associations: [...], contains, exclude_contains, label, labels }
     inputs: { extra: { type: string, required: false } }
@@ -192,7 +192,7 @@ triggers:
         github: { permissions: { contents: write, issues: write, pull_requests: write } }
 ```
 
-Template variables (only these; unknown → compile error): `paseo.prompt`, `paseo.context`, `event.repo`, `event.number`, `event.title`, `event.url`, `event.actor`, `event.head_sha`, `inputs.<declared name>`, `routing.environment`, `routing.daemon`.
+`filters.workflows` is an additional non-empty exact workflow-display-name allowlist, valid only on `github.pull_request_ci_failed` triggers. Template variables (only these; unknown → compile error): `paseo.prompt`, `paseo.context`, `event.repo`, `event.number`, `event.title`, `event.url`, `event.actor`, `event.head_sha`, `event.workflow_name`, `event.workflow_run_id`, `event.workflow_run_url`, `event.workflow_run_attempt`, `inputs.<declared name>`, `routing.environment`, `routing.daemon`.
 
 Compile-time checks (each error has a `path` array and message): upstream checks we keep (from_users/author_associations required for external triggers, idle_timeout ≤ max_runtime, environments exist and are daemon kind, durations parse) plus §3.3 (routing.candidates non-empty, all are environments of this project, default ∈ candidates, `routing.input` name not also declared in `inputs`) plus §4.3 loop warning (trigger admits a `[bot]` login and a step has issues/pull_requests write → warning, not error). Upstream `values`, `if`, `output`, `tools`, `include` partials, fly/docker environments: **not supported** — reject with a clear error.
 

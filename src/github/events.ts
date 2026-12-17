@@ -29,6 +29,24 @@ export type GitHubSender = NonNullable<z.infer<typeof GitHubSenderSchema>>;
 const UserSchema = GitHubSenderSchema;
 const LabelSchema = z.object({ name: OptionalStringSchema }).passthrough();
 
+export const PullRequestObjectSchema = z.object({
+  number: OptionalNumberSchema,
+  draft: z.boolean().optional().catch(undefined),
+  title: OptionalStringSchema,
+  body: OptionalStringSchema,
+  html_url: OptionalStringSchema,
+  user: UserSchema,
+  author_association: OptionalStringSchema,
+  labels: z.array(LabelSchema).optional().catch(undefined),
+  head: z
+    .object({
+      ref: OptionalStringSchema,
+      sha: OptionalStringSchema,
+    })
+    .optional()
+    .catch(undefined),
+});
+
 export const WebhookPayloadSchema = z
   .object({
     repository: z
@@ -60,6 +78,7 @@ export function readGitHubTriggerUrl(payload: unknown): string | undefined {
     readNestedString(payload, "review", "html_url") ??
     readNestedString(payload, "issue", "html_url") ??
     readNestedString(payload, "pull_request", "html_url") ??
+    readNestedString(payload, "workflow_run", "html_url") ??
     readString(payload, "compare") ??
     readNestedString(payload, "repository", "html_url")
   );
@@ -145,26 +164,7 @@ export const IssuesPayloadSchema = z
 export const PullRequestPayloadSchema = z
   .object({
     action: OptionalStringSchema,
-    pull_request: z
-      .object({
-        number: OptionalNumberSchema,
-        draft: z.boolean().optional().catch(undefined),
-        title: OptionalStringSchema,
-        body: OptionalStringSchema,
-        html_url: OptionalStringSchema,
-        user: UserSchema,
-        author_association: OptionalStringSchema,
-        labels: z.array(LabelSchema).optional().catch(undefined),
-        head: z
-          .object({
-            ref: OptionalStringSchema,
-            sha: OptionalStringSchema,
-          })
-          .optional()
-          .catch(undefined),
-      })
-      .optional()
-      .catch(undefined),
+    pull_request: PullRequestObjectSchema.optional().catch(undefined),
     sender: UserSchema,
     label: LabelSchema.optional().catch(undefined),
   })
@@ -196,11 +196,69 @@ export const PullRequestReviewCommentPayloadSchema = PullRequestPayloadSchema.ex
     .catch(undefined),
 });
 
+const WorkflowRunPullRequestRefSchema = z
+  .object({
+    number: OptionalNumberSchema,
+    head: z
+      .object({
+        ref: OptionalStringSchema,
+        sha: OptionalStringSchema,
+        repo: z
+          .object({ full_name: OptionalStringSchema })
+          .passthrough()
+          .optional()
+          .catch(undefined),
+      })
+      .passthrough()
+      .optional()
+      .catch(undefined),
+  })
+  .passthrough();
+
+/**
+ * `workflow_run` webhook payload. The optional top-level `pull_request` is
+ * not sent by GitHub: process.ts adds it after resolving the run back to its
+ * current PR (fork PRs normally have an empty workflow_run.pull_requests
+ * array), so classification can treat the PR author as the actor.
+ */
+export const WorkflowRunPayloadSchema = z
+  .object({
+    action: OptionalStringSchema,
+    workflow_run: z
+      .object({
+        id: OptionalNumberSchema,
+        event: OptionalStringSchema,
+        name: OptionalStringSchema,
+        status: OptionalStringSchema,
+        conclusion: OptionalStringSchema,
+        head_branch: OptionalStringSchema,
+        head_sha: OptionalStringSchema,
+        html_url: OptionalStringSchema,
+        run_attempt: OptionalNumberSchema,
+        run_number: OptionalNumberSchema,
+        workflow_id: OptionalNumberSchema,
+        path: OptionalStringSchema,
+        head_repository: z
+          .object({ full_name: OptionalStringSchema, owner: UserSchema })
+          .passthrough()
+          .optional()
+          .catch(undefined),
+        pull_requests: z.array(WorkflowRunPullRequestRefSchema).optional().catch(undefined),
+      })
+      .passthrough()
+      .optional()
+      .catch(undefined),
+    pull_request: PullRequestObjectSchema.optional().catch(undefined),
+    sender: UserSchema,
+  })
+  .passthrough();
+
 export type IssueCommentPayload = z.infer<typeof IssueCommentPayloadSchema>;
 export type IssuesPayload = z.infer<typeof IssuesPayloadSchema>;
 export type PullRequestPayload = z.infer<typeof PullRequestPayloadSchema>;
 export type PullRequestReviewPayload = z.infer<typeof PullRequestReviewPayloadSchema>;
 export type PullRequestReviewCommentPayload = z.infer<typeof PullRequestReviewCommentPayloadSchema>;
+export type WorkflowRunPayload = z.infer<typeof WorkflowRunPayloadSchema>;
 
 /**
  * Build a `NormalizedGitHubEvent` from a verified webhook payload, mirroring upstream

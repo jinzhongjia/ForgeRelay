@@ -107,6 +107,13 @@ const DROP_REASON_MAP: Readonly<Record<string, StatusMeta>> = {
   installation_event: { label: "安装事件", tone: "neutral" },
   invocation_rejected: { label: "参数被拒", tone: "danger" },
   invalid_event: { label: "无法解析", tone: "danger" },
+  ci_action_ignored: { label: "CI 未完成", tone: "neutral" },
+  ci_not_pull_request: { label: "非 PR 触发 CI", tone: "neutral" },
+  ci_conclusion_ignored: { label: "CI 结果无需处理", tone: "neutral" },
+  ci_payload_incomplete: { label: "CI 数据不完整", tone: "danger" },
+  ci_pr_not_found: { label: "未找到对应 PR", tone: "warning" },
+  ci_pr_ambiguous: { label: "对应 PR 不唯一", tone: "warning" },
+  ci_pr_head_moved: { label: "PR 已有新提交", tone: "warning" },
   error: { label: "处理出错", tone: "danger" },
 };
 

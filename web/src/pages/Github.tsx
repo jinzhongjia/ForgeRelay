@@ -1,7 +1,11 @@
 import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { ExternalLink, RefreshCw, RotateCcw } from "lucide-solid";
 import { api } from "../api/client";
-import type { GithubRepository, ReceiptSummary } from "../../../src/panel/api/types";
+import type {
+  GithubInstallation,
+  GithubRepository,
+  ReceiptSummary,
+} from "../../../src/panel/api/types";
 import {
   Button,
   Card,
@@ -25,6 +29,35 @@ import {
   trackResourceUpdated,
   usePageTitle,
 } from "./format";
+
+const PERMISSION_RANK: Readonly<Record<string, number>> = { read: 1, write: 2, admin: 3 };
+
+function hasActionsRead(installation: GithubInstallation): boolean {
+  const level = installation.permissions?.["actions"];
+  return level !== undefined && (PERMISSION_RANK[level] ?? 0) >= PERMISSION_RANK["read"]!;
+}
+
+function permissionSummary(installation: GithubInstallation): string {
+  const entries = Object.entries(installation.permissions ?? {});
+  if (entries.length === 0) return "未同步权限";
+  return entries.map(([name, level]) => `${name}:${level}`).join("，");
+}
+
+function hasWorkflowRunEvent(installation: GithubInstallation): boolean {
+  return installation.events?.includes("workflow_run") === true;
+}
+
+function installationsMissingActions(installations: readonly GithubInstallation[]): string[] {
+  return installations
+    .filter((installation) => !installation.suspended && !hasActionsRead(installation))
+    .map((installation) => `${installation.accountLogin} (#${installation.installationId})`);
+}
+
+function installationsMissingWorkflowRun(installations: readonly GithubInstallation[]): string[] {
+  return installations
+    .filter((installation) => !installation.suspended && !hasWorkflowRunEvent(installation))
+    .map((installation) => `${installation.accountLogin} (#${installation.installationId})`);
+}
 
 function SecretFlagRow(props: { label: string; configured: boolean }) {
   return (
@@ -246,6 +279,21 @@ export function GithubPage() {
                       立即同步
                     </Button>
                   </div>
+                  <Show when={installationsMissingActions(data().installations).length > 0}>
+                    <p class="banner banner-warning" role="alert">
+                      以下安装未授予 <code>Actions: read</code>（或尚未同步权限）：
+                      {installationsMissingActions(data().installations).join("、")}。PR CI
+                      失败自动分析需要该权限读取日志；请在 GitHub App 中添加权限，到安装页接受更新，
+                      然后回到这里重新同步。
+                    </p>
+                  </Show>
+                  <Show when={installationsMissingWorkflowRun(data().installations).length > 0}>
+                    <p class="banner banner-warning" role="alert">
+                      以下安装未订阅 <code>Workflow run</code> webhook（或尚未同步事件）：
+                      {installationsMissingWorkflowRun(data().installations).join("、")}。请在
+                      GitHub App 的 webhook 订阅中启用该事件，接受安装更新后重新同步。
+                    </p>
+                  </Show>
                   <Table
                     caption="GitHub 安装"
                     empty={data().installations.length === 0}
@@ -255,6 +303,7 @@ export function GithubPage() {
                       { label: "安装 ID", align: "right" },
                       { label: "账号" },
                       { label: "状态" },
+                      { label: "权限 / CI 日志" },
                       { label: "更新时间" },
                     ]}
                   >
@@ -265,6 +314,31 @@ export function GithubPage() {
                           <td>{installation.accountLogin}</td>
                           <td>
                             <StatusPill value={installation.suspended ? "suspended" : "active"} />
+                          </td>
+                          <td>
+                            <span class="cell-stack">
+                              <span class="inline-flex">
+                                <span>Actions: read</span>
+                                <StatusPill
+                                  value={
+                                    hasActionsRead(installation) ? "configured" : "unconfigured"
+                                  }
+                                />
+                              </span>
+                              <span class="inline-flex">
+                                <span>Workflow run</span>
+                                <StatusPill
+                                  value={
+                                    hasWorkflowRunEvent(installation)
+                                      ? "configured"
+                                      : "unconfigured"
+                                  }
+                                />
+                              </span>
+                              <span class="muted" title={permissionSummary(installation)}>
+                                {permissionSummary(installation)}
+                              </span>
+                            </span>
                           </td>
                           <td>
                             <RelativeTime time={installation.updatedAt} />

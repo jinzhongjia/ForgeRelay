@@ -61,6 +61,9 @@ import type { Sql } from "./sql";
 // Schema v14 (additive): pending_notifications — durable terminal comment /
 // reaction tasks with retry counts, next-attempt times, claim leases and
 // delivered/abandoned outcomes. Notification rows contain no credentials.
+// Schema v15 (additive): github_installations.events — the webhook events
+// reported by GET /app/installations, used by the panel to show whether the
+// App installation subscribes to Workflow run.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -273,7 +276,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -735,6 +738,17 @@ function migrateV14(sql: Sql): void {
   );
 }
 
+/**
+ * v15 migration (additive only, idempotent): webhook event subscriptions
+ * reported per installation. NULL means the installation predates this
+ * column and needs a GitHub re-sync; sync writes a JSON array of strings.
+ */
+function migrateV15(sql: Sql): void {
+  if (!columnNames(sql, "github_installations").has("events")) {
+    sql.run("ALTER TABLE github_installations ADD COLUMN events TEXT");
+  }
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -750,6 +764,7 @@ export function migrate(sql: Sql): void {
   migrateV12(sql);
   migrateV13(sql);
   migrateV14(sql);
+  migrateV15(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

@@ -14,6 +14,11 @@ import {
   type InvocationParseResult,
 } from "../github/invocation";
 import { routeRun, type RoutingDecision } from "./routing";
+import {
+  resolveWorkflowRunPullRequest,
+  workflowRunStaticDropReason,
+  workflowRunTriggerCouldMatch,
+} from "../github/workflow-run";
 
 // Panel simulator (design §8 "模拟器", plan §7): a pure dry run of
 // classify → match → parse → route against a draft YAML or the active
@@ -39,6 +44,8 @@ export interface SimulatePerTrigger {
 export interface SimulateResult {
   classification: GitHubClassifiedEvent;
   perTrigger: SimulatePerTrigger[];
+  /** Receipt-processing drop reason when the event can never reach matching. */
+  dropReason?: string;
   /** Compile warnings plus daemon-slug warnings for the simulated config. */
   warnings?: ConfigIssue[];
   /** Present only when a draft yaml was given and failed to compile. */
@@ -60,6 +67,7 @@ const SEMANTIC_TO_RAW: Readonly<Record<string, string>> = {
   "github.pull_request_label_added": "pull_request",
   "github.issue_comment_created": "issue_comment",
   "github.pull_request_comment_created": "issue_comment",
+  "github.pull_request_ci_failed": "workflow_run",
 };
 
 function rawEventName(eventName: string): string {
@@ -80,6 +88,7 @@ function emptyClassification(): GitHubClassifiedEvent {
   return {
     semanticEvent: undefined,
     pullRequest: null,
+    workflowRun: null,
     actor: "",
     actorAssociation: undefined,
     isBot: false,
@@ -90,6 +99,20 @@ function emptyClassification(): GitHubClassifiedEvent {
     commentKind: null,
     item: null,
   };
+}
+
+function resultWithOptionalFields(
+  classification: GitHubClassifiedEvent,
+  perTrigger: SimulatePerTrigger[],
+  dropReason: string | undefined,
+  warnings: ConfigIssue[] | undefined,
+  errors?: ConfigIssue[],
+): SimulateResult {
+  const result: SimulateResult = { classification, perTrigger };
+  if (dropReason !== undefined) result.dropReason = dropReason;
+  if (warnings !== undefined && warnings.length > 0) result.warnings = warnings;
+  if (errors !== undefined) result.errors = errors;
+  return result;
 }
 
 function repoFromPayload(payload: unknown): string | undefined {
@@ -145,13 +168,15 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
     }
   }
 
-  const event: NormalizedGitHubEvent | undefined = normalizeGitHubEvent(
+  let event: NormalizedGitHubEvent | undefined = normalizeGitHubEvent(
     rawEventName(input.eventName),
     "simulate",
     payload,
     ctx.now,
   );
-  const classification = event !== undefined ? classifyGitHubEvent(event) : emptyClassification();
+  let classification = event !== undefined ? classifyGitHubEvent(event) : emptyClassification();
+  const staticWorkflowDropReason =
+    event?.type === "workflow_run" ? workflowRunStaticDropReason(event.payload) : null;
 
   let config: CompiledConfig | undefined;
   let errors: ConfigIssue[] | undefined;
@@ -181,14 +206,41 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
   }
 
   if (errors !== undefined) {
-    return warnings !== undefined && warnings.length > 0
-      ? { classification, perTrigger: [], errors, warnings }
-      : { classification, perTrigger: [], errors };
+    return resultWithOptionalFields(
+      classification,
+      [],
+      staticWorkflowDropReason ?? undefined,
+      warnings,
+      errors,
+    );
   }
   if (config === undefined || event === undefined) {
-    return warnings !== undefined && warnings.length > 0
-      ? { classification, perTrigger: [], warnings }
-      : { classification, perTrigger: [] };
+    return resultWithOptionalFields(
+      classification,
+      [],
+      staticWorkflowDropReason ?? undefined,
+      warnings,
+    );
+  }
+
+  let workflowDropReason: string | undefined = staticWorkflowDropReason ?? undefined;
+  if (event.type === "workflow_run" && workflowDropReason === undefined) {
+    // Simulation is side-effect-free, but read-only GitHub lookups are
+    // necessary here: CI authorization/matching is defined on the resolved
+    // PR author, never on the workflow_run sender.
+    const workflowPayload = event.payload;
+    const couldMatch = config.triggers.some((trigger) =>
+      workflowRunTriggerCouldMatch(trigger, workflowPayload),
+    );
+    if (couldMatch) {
+      const resolution = await resolveWorkflowRunPullRequest(ctx.github, event);
+      if (resolution.status === "drop") {
+        workflowDropReason = resolution.reason;
+      } else {
+        event = resolution.event;
+        classification = classifyGitHubEvent(event);
+      }
+    }
   }
 
   // Fix 6: warn when an environment's daemon slug is not an enrolled
@@ -196,7 +248,10 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
   const slugWarnings = daemonSlugWarnings(config, knownActiveDaemonSlugs(ctx));
   const allWarnings = [...(warnings ?? []), ...slugWarnings];
 
-  const matchedNames = new Set(matchTriggers(config, event).map((match) => match.trigger.name));
+  const matchedNames =
+    workflowDropReason === undefined
+      ? new Set(matchTriggers(config, event).map((match) => match.trigger.name))
+      : new Set<string>();
   const eventNames = new Set([`github.${event.type}`, classification.semanticEvent]);
 
   const perTrigger: SimulatePerTrigger[] = [];
@@ -204,7 +259,9 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
     if (!matchedNames.has(trigger.name)) {
       const reason = !eventNames.has(trigger.on)
         ? `event type mismatch: trigger is on ${trigger.on}`
-        : "filters do not match";
+        : workflowDropReason !== undefined
+          ? `dropped before matching: ${workflowDropReason}`
+          : "filters do not match";
       perTrigger.push({
         name: trigger.name,
         matched: false,
@@ -266,7 +323,5 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
     });
   }
 
-  return allWarnings.length > 0
-    ? { classification, perTrigger, warnings: allWarnings }
-    : { classification, perTrigger };
+  return resultWithOptionalFields(classification, perTrigger, workflowDropReason, allWarnings);
 }

@@ -12,7 +12,8 @@ It runs as one Worker plus one Durable Object (SQLite + alarms). No VPS and no e
 ## Features
 
 - **GitHub triggers**: issues, issue comments, pull requests, PR comments and reviews, labels, PR updates.
-  Filters cover text patterns, sender allowlists and labels.
+  Filters cover text patterns, sender allowlists and labels. `workflow_run` can also start read-only analysis
+  when a pull request's GitHub Actions CI fails (see [`examples/pr-ci-analysis.yaml`](./examples/pr-ci-analysis.yaml)).
 - **Runs on your own devices**: pair Paseo daemons with `paseo hub connect`. Jobs go to them over WebSocket using
   the upstream daemon protocol, and the Hub can route between several devices (manual, by label or by AI).
 - **Conversation continuity**: follow-up comments on the same issue or PR can resume the same agent session, and
@@ -57,9 +58,15 @@ pnpm exec wrangler login
 
 1. **Create a GitHub App** (Settings → Developer settings → GitHub Apps):
    - Repository permissions: Metadata (read), Issues (read & write) and Pull requests (read), plus anything your
-     config's `github.permissions` asks for (for example Contents: write to push).
+     config's `github.permissions` asks for (for example Contents: write to push). For automatic PR CI-failure
+     analysis, also grant **Actions: read**.
    - Webhook URL `https://<your-domain>/webhook` with a random secret. Subscribe to Issues, Issue comment,
      Pull request, Pull request review, Pull request review comment, Installation and Installation repositories.
+     For automatic PR CI-failure analysis, also subscribe to **Workflow run**.
+   - After adding permissions or event subscriptions to an existing App, **the App owner must manually accept
+     the update on the installation page**. Then sync again from the panel's GitHub page. The GitHub page calls
+     out installations missing `Actions: read` or the `Workflow run` subscription, and saving a config that declares
+     `github.permissions.actions: read` without that grant produces a warning.
    - Generate a private key. If it is PKCS#1 (`BEGIN RSA PRIVATE KEY`), convert it:
      `openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem`.
    - Install the App on your repositories.
@@ -85,7 +92,10 @@ pnpm exec wrangler login
    paseo hub connect https://<your-domain> --api-key <pairing-key> --permission hub.execute
    ```
 8. **Write a config**: on the Config page, create one for the repository. The repository must already be cloned
-   on the device. A minimal example:
+   on the device. A complete read-only PR CI-failure analysis example is in
+   [`examples/pr-ci-analysis.yaml`](./examples/pr-ci-analysis.yaml). CI logs are untrusted PR-controlled data;
+   the example includes prompt constraints, but use an isolated machine or container for external PRs.
+   A minimal example:
    ```yaml
    repo: me/my-repo
    environments:

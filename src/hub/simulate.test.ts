@@ -228,3 +228,152 @@ describe("simulate", () => {
     expect(ctx.fakes.classifier.inputs).toHaveLength(0);
   });
 });
+
+// --- workflow_run simulation (issue #31) -------------------------------------------------
+
+const SIM_CI_SHA = "12098e5387a5f4a5d00000000000000000000000";
+
+function ciSimulatorYaml(): string {
+  return stringify({
+    repo: "owner/repo",
+    environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+    triggers: [
+      {
+        name: "ci-analysis",
+        on: "github.pull_request_ci_failed",
+        max_runtime: "1h",
+        filters: { author_associations: ["CONTRIBUTOR"], workflows: ["CI"] },
+        steps: [
+          {
+            id: "analyze",
+            environment: "linux",
+            max_runtime: "30m",
+            idle_timeout: "10m",
+            agent: { provider: "claude", mode: "plan" },
+            prompt: [{ text: "Analyze ${{ event.workflow_name }}" }],
+            github: { permissions: { actions: "read" } },
+          },
+        ],
+      },
+    ],
+  });
+}
+
+function workflowRunPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const runOverrides =
+    typeof overrides["workflow_run"] === "object" &&
+    overrides["workflow_run"] !== null &&
+    !Array.isArray(overrides["workflow_run"])
+      ? (overrides["workflow_run"] as Record<string, unknown>)
+      : {};
+  return {
+    action: "completed",
+    installation: { id: 42 },
+    repository: { id: 123, full_name: "owner/repo" },
+    sender: { login: "rerunner", type: "User" },
+    workflow_run: {
+      id: 987654321,
+      event: "pull_request",
+      name: "CI",
+      status: "completed",
+      conclusion: "failure",
+      head_branch: "feature",
+      head_sha: SIM_CI_SHA,
+      html_url: "https://github.test/owner/repo/actions/runs/987654321",
+      run_attempt: 1,
+      workflow_id: 123456,
+      path: ".github/workflows/ci.yml",
+      head_repository: { full_name: "forker/repo", owner: { login: "forker" } },
+      pull_requests: [],
+      ...runOverrides,
+    },
+  };
+}
+
+function simulatedPr() {
+  return {
+    number: 590,
+    title: "Fix the analyzer",
+    body: "PR body",
+    htmlUrl: "https://github.test/owner/repo/pull/590",
+    authorLogin: "forker",
+    authorAssociation: "CONTRIBUTOR",
+    draft: false,
+    state: "open",
+    headSha: SIM_CI_SHA,
+    headRef: "feature",
+    headRepoFullName: "forker/repo",
+    raw: {
+      number: 590,
+      title: "Fix the analyzer",
+      body: "PR body",
+      html_url: "https://github.test/owner/repo/pull/590",
+      user: { login: "forker", type: "User" },
+      author_association: "CONTRIBUTOR",
+      draft: false,
+      state: "open",
+      labels: [],
+      head: { ref: "feature", sha: SIM_CI_SHA, repo: { full_name: "forker/repo" } },
+    },
+  };
+}
+
+describe("simulate: workflow_run", () => {
+  it("resolves the PR author read-only before evaluating CI filters", async () => {
+    const ctx = makeTestContext();
+    ctx.fakes.github.results.pullRequests = [simulatedPr()];
+    seedDaemon(ctx, "linux-box", "daemon-linux");
+    const before = snapshot(ctx);
+
+    const result = await simulate(ctx, {
+      eventName: "github.pull_request_ci_failed",
+      payload: workflowRunPayload(),
+      yaml: ciSimulatorYaml(),
+      callAi: false,
+    });
+
+    expect(result.dropReason).toBeUndefined();
+    expect(result.classification.actor).toBe("forker");
+    expect(result.classification.workflowRun).toMatchObject({
+      name: "CI",
+      runId: 987654321,
+      workflowKey: "id:123456",
+    });
+    expect(result.perTrigger[0]).toMatchObject({ name: "ci-analysis", matched: true });
+    expect(result.perTrigger[0]?.routing).toMatchObject({ environment: "linux" });
+    expect(
+      ctx.fakes.github.calls.some((call) => call.method === "listOpenPullRequestsByHead"),
+    ).toBe(true);
+    expect(snapshot(ctx)).toEqual(before);
+  });
+
+  it("reports the same explicit drop reason when no PR can be resolved", async () => {
+    const ctx = makeTestContext();
+    seedDaemon(ctx, "linux-box", "daemon-linux");
+    const result = await simulate(ctx, {
+      eventName: "github.pull_request_ci_failed",
+      payload: workflowRunPayload(),
+      yaml: ciSimulatorYaml(),
+      callAi: false,
+    });
+
+    expect(result.dropReason).toBe("ci_pr_not_found");
+    expect(result.perTrigger[0]).toMatchObject({ matched: false });
+    expect(result.perTrigger[0]?.reason).toContain("ci_pr_not_found");
+  });
+
+  it("reports ignored conclusions without spending a GitHub lookup", async () => {
+    const ctx = makeTestContext();
+    seedDaemon(ctx, "linux-box", "daemon-linux");
+    const result = await simulate(ctx, {
+      eventName: "github.pull_request_ci_failed",
+      payload: workflowRunPayload({ workflow_run: { conclusion: "success" } }),
+      yaml: ciSimulatorYaml(),
+      callAi: false,
+    });
+
+    expect(result.dropReason).toBe("ci_conclusion_ignored");
+    expect(ctx.fakes.github.calls).toEqual([]);
+    expect(result.perTrigger[0]?.matched).toBe(false);
+  });
+});

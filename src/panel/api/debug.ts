@@ -197,6 +197,7 @@ export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
     "suspended",
     "updated_at",
     "permissions",
+    "events",
   ],
   github_repositories: ["installation_id", "repository_id", "full_name", "enabled"],
   delivery_checks: ["delivery_guid", "checked_at"],

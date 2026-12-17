@@ -89,7 +89,7 @@ curl -s https://hub.example.com/api/v1/projects/<projectId>/config -H "Authoriza
 | Endpoint | Scope | Returns |
 | --- | --- | --- |
 | `GET /api/v1/whoami` | any config scope | `{name, scopes, expiresAt}` |
-| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including step `continuation`, `title`, `background`, `auto_archive`, and prompt `include` blocks), the 8 semantic GitHub events, a starter config, and the existing partial paths (`partials: string[]`) |
+| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including step `continuation`, `title`, `background`, `auto_archive`, and prompt `include` blocks), the 9 semantic GitHub events, a starter config, and the existing partial paths (`partials: string[]`) |
 | `GET /api/v1/projects` | `config:read` | `{projects:[{id, repo, activeVersion, updatedAt}]}` |
 | `GET /api/v1/projects/:id/config` | `config:read` | `{projectId, repo, version, yaml}` (404 if none) |
 | `GET /api/v1/projects/:id/revisions` | `config:read` | `{revisions:[{version, author, note, createdAt}]}` |

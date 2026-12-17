@@ -4,6 +4,7 @@ import {
   PullRequestPayloadSchema,
   PullRequestReviewCommentPayloadSchema,
   PullRequestReviewPayloadSchema,
+  WorkflowRunPayloadSchema,
 } from "./events";
 import type { GitHubSender, NormalizedGitHubEvent } from "./events";
 import { actorAssociation, type GitHubAuthorAssociation } from "./author-association";
@@ -33,6 +34,7 @@ export const GITHUB_SEMANTIC_TRIGGER_EVENT_NAMES = [
   "github.pull_request_comment_created",
   "github.issue_label_added",
   "github.pull_request_label_added",
+  "github.pull_request_ci_failed",
 ] as const;
 
 export type GitHubSemanticEvent = (typeof GITHUB_SEMANTIC_TRIGGER_EVENT_NAMES)[number];
@@ -49,9 +51,21 @@ export const GITHUB_TRIGGER_SOURCE_NAMES = [
   "github.push",
 ] as const;
 
+export interface GitHubClassifiedWorkflowRun {
+  readonly name: string | null;
+  readonly runId: number | null;
+  readonly runUrl: string | null;
+  readonly runAttempt: number | null;
+  readonly headSha: string | null;
+  readonly headBranch: string | null;
+  /** Stable dedup identity: workflow id when present, then path, then name. */
+  readonly workflowKey: string | null;
+}
+
 export interface GitHubClassifiedEvent {
   readonly semanticEvent: GitHubSemanticEvent | undefined;
   readonly pullRequest: { readonly draft: boolean | null; readonly headSha: string | null } | null;
+  readonly workflowRun: GitHubClassifiedWorkflowRun | null;
   readonly actor: string;
   /** The actor's standing in the repository, when GitHub reports it for this event. */
   readonly actorAssociation: GitHubAuthorAssociation | undefined;
@@ -83,6 +97,7 @@ export function classifyGitHubEvent(event: NormalizedGitHubEvent): GitHubClassif
   if (event.type === "issue_comment") return classifyIssueComment(event);
   if (event.type === "pull_request_review") return classifyReview(event);
   if (event.type === "pull_request_review_comment") return classifyReviewComment(event);
+  if (event.type === "workflow_run") return classifyWorkflowRun(event);
   return emptyClassification();
 }
 
@@ -93,6 +108,7 @@ function classifyIssue(event: NormalizedGitHubEvent): GitHubClassifiedEvent {
   return {
     semanticEvent: issueSemanticEvent(payload.action),
     pullRequest: null,
+    workflowRun: null,
     actor,
     actorAssociation: actorAssociation(actor, payload.issue),
     isBot: senderIsBot([payload.sender, event.sender], actor),
@@ -119,6 +135,7 @@ function classifyPullRequest(event: NormalizedGitHubEvent): GitHubClassifiedEven
             draft: payload.pull_request.draft ?? null,
             headSha: payload.pull_request.head?.sha ?? null,
           },
+    workflowRun: null,
     actor,
     actorAssociation: actorAssociation(actor, payload.pull_request),
     isBot: senderIsBot([payload.sender, event.sender], actor),
@@ -138,6 +155,7 @@ function classifyIssueComment(event: NormalizedGitHubEvent): GitHubClassifiedEve
   return {
     semanticEvent: commentSemanticEvent(payload.action, isPullRequest),
     pullRequest: null,
+    workflowRun: null,
     actor,
     actorAssociation: actorAssociation(actor, payload.comment),
     isBot: senderIsBot([payload.sender, event.sender, payload.comment?.user], actor),
@@ -197,10 +215,75 @@ function classifyReviewComment(event: NormalizedGitHubEvent): GitHubClassifiedEv
   };
 }
 
+function classifyWorkflowRun(event: NormalizedGitHubEvent): GitHubClassifiedEvent {
+  const payload = WorkflowRunPayloadSchema.parse(event.payload);
+  const run = payload.workflow_run;
+  const pullRequest = payload.pull_request;
+  const item = pullRequest === undefined ? null : itemFor("pull_request", pullRequest);
+  // The workflow_run sender may be whoever clicked "re-run". Authorization
+  // for this automatic event is always judged as the resolved PR author.
+  const actor = pullRequest?.user?.login ?? "";
+  const conclusion = run?.conclusion;
+  return {
+    semanticEvent:
+      payload.action === "completed" &&
+      run?.event === "pull_request" &&
+      (conclusion === "failure" || conclusion === "timed_out")
+        ? "github.pull_request_ci_failed"
+        : undefined,
+    pullRequest:
+      pullRequest === undefined
+        ? null
+        : {
+            draft: pullRequest.draft ?? null,
+            headSha: pullRequest.head?.sha ?? null,
+          },
+    workflowRun:
+      run === undefined
+        ? null
+        : {
+            name: run.name ?? null,
+            runId: run.id ?? null,
+            runUrl: run.html_url ?? null,
+            runAttempt: run.run_attempt ?? null,
+            headSha: run.head_sha ?? null,
+            headBranch: run.head_branch ?? null,
+            workflowKey: workflowKeyFor(run),
+          },
+    actor,
+    actorAssociation: actorAssociation(actor, pullRequest),
+    isBot: senderIsBot([pullRequest?.user], actor),
+    text: textFor(item),
+    labels: labelsFor(pullRequest?.labels),
+    changedLabel: undefined,
+    commentId: null,
+    commentKind: null,
+    item,
+  };
+}
+
+function workflowKeyFor(run: {
+  workflow_id?: number | undefined;
+  path?: string | undefined;
+  name?: string | undefined;
+}): string | null {
+  if (
+    typeof run.workflow_id === "number" &&
+    Number.isSafeInteger(run.workflow_id) &&
+    run.workflow_id > 0
+  ) {
+    return `id:${run.workflow_id}`;
+  }
+  if (typeof run.path === "string" && run.path.length > 0) return `path:${run.path}`;
+  if (typeof run.name === "string" && run.name.length > 0) return `name:${run.name}`;
+  return null;
+}
+
 function emptyClassification(): GitHubClassifiedEvent {
   return {
     semanticEvent: undefined,
     pullRequest: null,
+    workflowRun: null,
     actor: "",
     actorAssociation: undefined,
     isBot: false,

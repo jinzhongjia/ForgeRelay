@@ -32,6 +32,7 @@ const SEMANTIC_EVENTS = [
   "github.pull_request_synchronized",
   "github.issue_label_added",
   "github.pull_request_label_added",
+  "github.pull_request_ci_failed",
   "webhook.received",
 ] as const;
 
@@ -358,7 +359,21 @@ function TriggerCard(props: {
           <Select
             id={`gui-trigger-${props.triggerIndex}-on`}
             value={readString(trigger(), "on")}
-            onChange={(event) => onValue("on", event.currentTarget.value)}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              mutateTrigger((target) => {
+                setRequiredString(target, "on", value);
+                if (value === "github.pull_request_ci_failed") {
+                  delete target.review_dedup;
+                } else {
+                  const targetFilters = readRecord(target, "filters");
+                  delete targetFilters["workflows"];
+                  if (isRecord(target["filters"])) {
+                    pruneEmptyRecord(target, "filters");
+                  }
+                }
+              });
+            }}
           >
             <For each={onEventOptions()}>
               {(eventName) => <option value={eventName}>{eventName}</option>}
@@ -380,14 +395,16 @@ function TriggerCard(props: {
         </Field>
       </div>
 
-      <Checkbox
-        id={`gui-trigger-${props.triggerIndex}-review-dedup`}
-        label="Review 去重（同一 PR head SHA 只运行一次）"
-        checked={readBoolean(trigger(), "review_dedup")}
-        onChange={(checked) =>
-          mutateTrigger((target) => setOptionalBoolean(target, "review_dedup", checked))
-        }
-      />
+      <Show when={readString(trigger(), "on") !== "github.pull_request_ci_failed"}>
+        <Checkbox
+          id={`gui-trigger-${props.triggerIndex}-review-dedup`}
+          label="Review 去重（同一 PR head SHA 只运行一次）"
+          checked={readBoolean(trigger(), "review_dedup")}
+          onChange={(checked) =>
+            mutateTrigger((target) => setOptionalBoolean(target, "review_dedup", checked))
+          }
+        />
+      </Show>
 
       <fieldset class="config-fieldset">
         <legend>筛选条件</legend>
@@ -453,6 +470,20 @@ function TriggerCard(props: {
             }
           />
         </div>
+        <Show when={readString(trigger(), "on") === "github.pull_request_ci_failed"}>
+          <div class="field-row">
+            <CsvField
+              id={`gui-trigger-${props.triggerIndex}-workflows`}
+              label="允许的 workflow（workflows）"
+              help="GitHub Actions workflow 显示名称，精确匹配，逗号分隔；留空表示不过滤"
+              placeholder="CI, Lint"
+              value={readStringList(filters(), "workflows")}
+              onChange={(values) =>
+                mutateFilters((target) => setStringList(target, "workflows", values))
+              }
+            />
+          </div>
+        </Show>
         <div class="field-row">
           <Field label="标签（label）" id={`gui-trigger-${props.triggerIndex}-label`}>
             <Input
@@ -487,7 +518,9 @@ function TriggerCard(props: {
         <p class="field-help">
           可选关联身份列表：
           <code>{AUTHOR_ASSOCIATIONS.join(", ")}</code>。未在表单展示的高级字段（
-          <code>filters.inputs</code>、<code>inputs</code>）会保留。
+          <code>filters.inputs</code>、<code>inputs</code>）会保留。对
+          <code>github.pull_request_ci_failed</code>，用户与关联身份按 PR
+          作者判断，不按点击重跑的人判断。
         </p>
       </fieldset>
 

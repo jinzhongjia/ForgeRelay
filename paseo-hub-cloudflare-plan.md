@@ -23,7 +23,7 @@
 |---|---|---|
 | HTTP 入口 | `src/index.ts`、`src/http/hub-server.ts`（`node:http` 常驻进程） | Worker `fetch` 路由；静态资源走 Workers Static Assets |
 | Webhook 路由与验签 | `src/routes/webhook.ts`（`POST /webhook`）、`src/triggers/github/webhook.ts`：有界读 1 MiB、HMAC-SHA256、未配 secret 时 503 | 同逻辑用 WebCrypto 重写，在 Worker 中完成验签后再进 DO |
-| 事件分类 | `src/triggers/github/classification.ts`：8 种语义事件 | 纯函数原样移植 |
+| 事件分类 | `src/triggers/github/classification.ts`：9 种语义事件（含 PR CI 失败的 `workflow_run`） | 纯函数移植，并按本方案补充 CI 分类 |
 | 触发器匹配 | `src/triggers/github/match.ts`：`admitsActor` 在 `from_users` 与 `author_associations` 都未声明时拒绝 | 纯函数原样移植 |
 | 评论参数解析 | `src/triggers/invocation.ts`：mention 之后的 `key=value` 片段，校验类型/choices/必填/重复，返回 `InvocationRejection` | 原样移植，**是显式指定设备的入口**（第 3 节） |
 | 环境（设备 + cwd） | `src/config/compiler.ts:150-176`：`environments[]`（`kind: daemon`、`daemon: <slug>`、`cwd`、`worktree`）；step 按名字引用，可为 `${{ inputs.x }}`，编译期要求有限 choices 且都是 daemon 环境（`:840-858`、`:940-953`） | 沿用；在其上增加 `routing` 扩展（第 3.3 节） |
@@ -210,6 +210,11 @@ triggers:
   - fix 类触发器**不得**放行 bot，并用 `exclude_contains` 排除 Hub 自己回帖里的标记（回帖统一带一个隐藏标记如 `<!-- forge:reply -->`），防止 bot 回帖再次触发。
   - 编译期警告：同一项目里，若某个触发器放行 bot 且其 step 有 `issues: write` 或 `pull_requests: write`，提示可能形成循环。
 - **review 去重**：review 类触发器按 `(repo, pr_number, head_sha, trigger_name)` 去重（上游没有，本方案新增），同一个 SHA 只自动 review 一次。评论里手动要求再 review 不受此键约束。
+- **PR CI 失败自动分析**：新增语义事件 `github.pull_request_ci_failed`，来源是 `workflow_run` webhook。只处理 `action=completed`、`workflow_run.event=pull_request` 且结论为 `failure`/`timed_out` 的运行；`success`、`cancelled`、`skipped`、`action_required` 和非 PR 触发都在匹配前静态丢弃。可按 workflow 显示名称精确过滤。
+  - fork PR 的 `workflow_run.pull_requests` 常为空，因此为空时用 head 仓库 owner + 分支反查未关闭 PR；嵌入引用非空时取其中的 PR 编号并重新读取当前 PR。两种路径都要求恰好一个候选、head 仓库一致、当前 PR head SHA 与 workflow run 的 SHA 一致。找不到、候选不唯一或 head 已移动分别记录 `ci_pr_not_found`、`ci_pr_ambiguous`、`ci_pr_head_moved`；GitHub API 异常走普通重试而不是永久丢弃。
+  - `from_users`/`author_associations` 按 **PR 作者**判断，不按 `workflow_run` sender（可能只是点重跑的人）判断；未配置白名单仍是默认拒绝。
+  - CI 去重是内建的：同一 `(repo, PR, head SHA, workflow, trigger)` 只分析一次，重跑失败不重复；同一提交上不同 workflow 各自触发。step 可用 `continuation: { mode: conversation }` 把同一 PR 的多次分析合并到同一会话。
+  - CI 日志和 workflow 名称都由 PR 控制，和 PR 内容一样是不可信输入，`event.workflow_name` 不要放进可信指令。示例配置只做只读分析（`actions: read` + `git forge-gh run view --log-failed`），默认不改代码、不重跑 CI、不执行 PR 代码；处理外部 PR 时提示词约束不能替代隔离的机器或容器。
 - **编辑后的评论不触发**：只处理 `created`，避免"先发无害评论、通过后再编辑"的情况。
 - **提示注入**：外部文本一律视为不可信。需要注意，白名单用户在别人开的 issue 下评论时，agent 仍会读到那个 issue 的正文。review 类触发器默认 read-only 模式加最小 GitHub 权限，修复类触发器只在你自己的仓库上开启。
 
@@ -242,7 +247,7 @@ triggers:
 | `daemons` | `UNIQUE(slug)`、`UNIQUE(machine_id)` | 设备、权限、凭证验证器、代际、`max_concurrent` |
 | `enrollment_tokens` | 只存验证器 + 过期时间 | 配对码 |
 | `config_revisions` | `UNIQUE(project_id, version)` | 每次保存一行：作者、时间、备注、YAML 原文、编译结果、`base_version`；`projects.active_version` 指向生效版本 |
-| `github_installations` / `github_repositories` | `UNIQUE(installation_id)`、`UNIQUE(installation_id, repository_id)` | 仓库订阅范围 |
+| `github_installations` / `github_repositories` | `UNIQUE(installation_id)`、`UNIQUE(installation_id, repository_id)` | 仓库订阅范围；安装行另存已授予权限与 webhook 事件订阅，供配置保存警告和面板提示 |
 | `token_leases` | 主键 `execution_id`；`next_attempt_at`、`expires_at` | 安装 token 租约与撤销重试 |
 | `installation_token_cache` | 主键 `installation_id` | 安装 token 缓存，提前 60s 刷新 |
 | `delivery_checks` | 主键 `delivery_id` | 投递对账已处理过的条目 |
@@ -381,7 +386,7 @@ Workers AI 的 Neurons 换算因模型而异，上表是按小模型粗估的。
 
 - **wrangler 绑定**：HubDO（SQLite 类）、Workers AI（`ai` 绑定）、Static Assets、Cron `*/10 * * * *`、Secrets（webhook secret、pepper、completion secret、GitHub App 私钥）。
 - **自定义域名**：`hub.你的域名`。WebSocket 路径与 enrollment 返回的地址必须同 host 同协议（daemon 侧 `ensureWebSocketMatchesHubOrigin` 会校验）。
-- **GitHub App**：订阅 Issues、Issue comment、Pull request、Pull request review、Pull request review comment。安装到目标账号并勾选仓库。
+- **GitHub App**：订阅 Issues、Issue comment、Pull request、Pull request review、Pull request review comment；需要 PR CI 失败自动分析时再订阅 Workflow run，并授予 Actions: read。权限变更必须由 App 所有者在安装页接受；安装到目标账号并勾选仓库。面板 GitHub 页会提示缺少 Actions: read 或 Workflow run 订阅的安装。
 - **设备配对**：每台设备执行 `paseo hub connect https://hub.你的域名 --enroll <code>`。
 - **上线顺序**：部署 Worker 与 HubDO → 配置 GitHub App → 在面板里编写配置并用模拟器验证 → 配对设备并授予 `hub.execute` → 在测试仓库里端到端验收（第 11 节全部通过）→ 接入真实仓库。
 - **回滚**：Worker 用 `wrangler rollback`；DO SQLite 迁移只做加表/加列；配置回滚在面板里选历史版本"设为生效"。

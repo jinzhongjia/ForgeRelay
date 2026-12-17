@@ -31,6 +31,8 @@ export interface TriggerFilter {
   exclude_labels?: readonly string[] | undefined;
   from_users?: readonly string[] | undefined;
   author_associations?: readonly GitHubAuthorAssociation[] | undefined;
+  /** GitHub Actions workflow display names allowed for workflow_run CI triggers. */
+  workflows?: readonly string[] | undefined;
   /** Upstream compiled-filter compat: only matches this connection id, when set. */
   connectionId?: string | undefined;
   /** Upstream compiled-filter compat: only matches this repository id (as a string). */
@@ -122,6 +124,16 @@ function matchesFilter(
     excludeLabels?.some((labelName) =>
       classified.labels.some((current) => sameLabel(labelName, current)),
     )
+  ) {
+    return false;
+  }
+
+  const workflows = filter.workflows;
+  if (
+    workflows !== undefined &&
+    (classified.workflowRun?.name === null ||
+      classified.workflowRun?.name === undefined ||
+      !workflows.includes(classified.workflowRun.name))
   ) {
     return false;
   }

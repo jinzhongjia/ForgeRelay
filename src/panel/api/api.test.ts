@@ -494,8 +494,9 @@ function seedEverything(
   const daemonId = seedDaemon(ctx);
   services.connectedIds.add(daemonId);
   ctx.sql.run(
-    "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at, permissions) VALUES (42, 'owner', 0, ?, '{}')",
+    "INSERT INTO github_installations (installation_id, account_login, suspended, updated_at, permissions, events) VALUES (42, 'owner', 0, ?, '{}', ?)",
     ctx.now(),
+    JSON.stringify(["issues", "workflow_run"]),
   );
   ctx.sql.run(
     "INSERT INTO github_repositories (installation_id, repository_id, full_name, enabled) VALUES (42, 100, 'owner/repo', 1)",
@@ -951,6 +952,8 @@ describe("panel API: github", () => {
       installationId: 42,
       accountLogin: "owner",
       suspended: false,
+      permissions: {},
+      events: ["issues", "workflow_run"],
     });
     expect(body.repositories[0]).toMatchObject({
       installationId: 42,

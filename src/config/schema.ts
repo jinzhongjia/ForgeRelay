@@ -281,6 +281,8 @@ export const AuthoredTriggerFilterSchema = z
     from_users: z.array(z.string().min(1)).optional(),
     /** GitHub repository associations whose holders may invoke the trigger. */
     author_associations: z.array(GitHubAuthorAssociationSchema).min(1).optional(),
+    /** Workflow display names allowed for github.pull_request_ci_failed triggers. */
+    workflows: z.array(z.string().min(1)).min(1).optional(),
     inputs: z.record(z.string(), InputValueSchema).optional(),
   })
   .strict();

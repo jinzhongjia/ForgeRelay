@@ -175,6 +175,12 @@ function buildTemplateVars(
         : typeof context["head_sha"] === "string"
           ? context["head_sha"]
           : "",
+    "event.workflow_name":
+      typeof context["workflowName"] === "string" ? context["workflowName"] : "",
+    "event.workflow_run_id": context["workflowRunId"] ?? "",
+    "event.workflow_run_url":
+      typeof context["workflowRunUrl"] === "string" ? context["workflowRunUrl"] : "",
+    "event.workflow_run_attempt": context["workflowRunAttempt"] ?? "",
     "routing.environment": environmentName,
     "routing.daemon": decision?.daemon_slug ?? daemonSlug,
   };

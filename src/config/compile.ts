@@ -106,7 +106,7 @@ export interface CompiledConfig {
   triggers: CompiledTrigger[];
 }
 
-/** The 8 semantic GitHub events (upstream GITHUB_SEMANTIC_TRIGGER_EVENT_NAMES). */
+/** The semantic GitHub events (classification.ts GITHUB_SEMANTIC_TRIGGER_EVENT_NAMES). */
 export const GITHUB_SEMANTIC_EVENTS = [
   "github.issue_created",
   "github.pull_request_created",
@@ -116,6 +116,7 @@ export const GITHUB_SEMANTIC_EVENTS = [
   "github.pull_request_comment_created",
   "github.issue_label_added",
   "github.pull_request_label_added",
+  "github.pull_request_ci_failed",
 ] as const;
 
 export type GitHubSemanticEvent = (typeof GITHUB_SEMANTIC_EVENTS)[number];
@@ -172,6 +173,7 @@ const PULL_REQUEST_EVENTS: readonly string[] = [
   "github.pull_request_synchronized",
   "github.pull_request_comment_created",
   "github.pull_request_label_added",
+  "github.pull_request_ci_failed",
 ];
 const PULL_REQUEST_EVENT_SET: ReadonlySet<string> = new Set(PULL_REQUEST_EVENTS);
 const DEFAULT_MIN_CONFIDENCE = 0.6;
@@ -491,7 +493,24 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
       });
     }
 
-    if (trigger.review_dedup === true && !REVIEW_DEDUP_EVENTS.includes(trigger.on)) {
+    if (
+      trigger.filters?.workflows !== undefined &&
+      trigger.on !== "github.pull_request_ci_failed"
+    ) {
+      errors.push({
+        path: [...triggerPath, "filters", "workflows"],
+        message: `trigger ${trigger.name} filters.workflows is only valid with on: github.pull_request_ci_failed`,
+      });
+    }
+
+    if (trigger.review_dedup === true && trigger.on === "github.pull_request_ci_failed") {
+      errors.push({
+        path: [...triggerPath, "review_dedup"],
+        message:
+          `trigger ${trigger.name} review_dedup must not be set on github.pull_request_ci_failed; ` +
+          `CI failure dedup is inherent and keys on PR + head SHA + workflow`,
+      });
+    } else if (trigger.review_dedup === true && !REVIEW_DEDUP_EVENTS.includes(trigger.on)) {
       errors.push({
         path: [...triggerPath, "review_dedup"],
         message:

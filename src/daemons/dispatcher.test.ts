@@ -99,7 +99,7 @@ function configYaml(secondStep = false): string {
     "        agent: { provider: claude, model: m1 }",
     '        title: "Fix #${{ event.number }}"',
     "        prompt:",
-    '          - text: "Do it: ${{ paseo.prompt }} in ${{ event.repo }}"',
+    '          - text: "Do it: ${{ paseo.prompt }} in ${{ event.repo }}; CI ${{ event.workflow_name }} ${{ event.workflow_run_id }} ${{ event.workflow_run_url }} attempt ${{ event.workflow_run_attempt }} sha ${{ event.head_sha }}"',
     "        github: { permissions: { contents: write, issues: write } }",
     ...(secondStep
       ? [
@@ -163,6 +163,10 @@ function seedRun(
       url: "https://github.test/issues/7",
       actor: "me",
       headSha: "abc123",
+      workflowName: "CI",
+      workflowRunId: 987654321,
+      workflowRunUrl: "https://github.test/actions/runs/987654321",
+      workflowRunAttempt: 2,
       labels: [],
       body: "it broke",
       isPullRequest: false,
@@ -636,6 +640,9 @@ describe("dispatcher", () => {
       activeTurnBehavior: "steer",
     });
     expect(promptMessage?.["text"]).toContain("Do it: fix it please in owner/repo");
+    expect(promptMessage?.["text"]).toContain(
+      "CI CI 987654321 https://github.test/actions/runs/987654321 attempt 2 sha abc123",
+    );
     // Fix 5: the delivered prompt carries the fixed Hub-tools instructions.
     expect(promptMessage?.["text"]).toContain(
       "You are running as a ForgeRelay Hub task for owner/repo#7",

@@ -264,6 +264,8 @@ describe("v1 config API", () => {
     expect(body.schemaReference).toContain('"conversation"');
     expect(body.schemaReference).toContain("- title:");
     expect(body.schemaReference).toContain("- background:");
+    expect(body.schemaReference).toContain("github.pull_request_ci_failed");
+    expect(body.schemaReference).toContain("event.workflow_run_url");
     expect(body.events).toEqual([
       "github.issue_created",
       "github.pull_request_created",
@@ -273,6 +275,7 @@ describe("v1 config API", () => {
       "github.pull_request_comment_created",
       "github.issue_label_added",
       "github.pull_request_label_added",
+      "github.pull_request_ci_failed",
       "webhook.received",
     ]);
     expect(body.starterYaml).toContain("repo: owner/repo");

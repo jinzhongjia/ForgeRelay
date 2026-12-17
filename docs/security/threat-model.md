@@ -88,8 +88,9 @@ installation token under a lease, while `webhook.received` runs never mint one.
   assumed leakable: verifiers/hashes/ciphertext only, export allowlist
   default-deny (S21, S23).
 - **TB8 HubDO → agent environment on a daemon.** Prompt text (attacker-
-  influenced issue/comment bodies), scoped GitHub token/credential
-  capability, git/gh config, completion-token MCP config. The agent is
+  influenced issue/comment/PR bodies) plus attacker-influenced data the
+  agent may read while running (notably PR-controlled CI logs), scoped
+  GitHub token/credential capability, git/gh config, completion-token MCP config. The agent is
   prompt-injectable; containment is token scope, mode, and the completion
   binding (S12, S13), not prompt hygiene. The env/git config steers
   well-behaved git/gh away from device-owner personal credentials; it is
@@ -136,9 +137,11 @@ installation token under a lease, while `webhook.received` runs never mint one.
   runs its own agents locally — hub guarantees are about hub state and
   about what the hub asks it to create (S6).
 - **C7 Prompt-injected agent.** Reads attacker text (issue/comment/PR
-  bodies via `paseo.context`) with a scoped GitHub token and a completion
+  bodies via `paseo.context`, or PR-controlled CI logs/output when a
+  CI-analysis step reads them) with a scoped GitHub token and a completion
   token. Worst cases bounded by S5 (routing), S12 (cannot finish another
-  execution), S13 (token scope/TTL/revocation), S25 (bot-loop guard).
+  execution), S13 (token scope/TTL/revocation), S25 (bot-loop guard), and
+  the operator's isolation of the daemon environment.
 - **C8 Cross-site web page in the owner's browser.** Can cause the browser
   to issue requests (forms, fetches) but cannot read responses or set
   cookies for the hub origin. Must not be able to mutate state without
@@ -191,8 +194,8 @@ a fully compromised owner device *outside* its daemon protocol role
 |---|---|---|
 | S1 | **Webhook fail-closed authenticity.** Only requests passing bounded read + HMAC-SHA256 verification (secret configured; 503 otherwise, 401 on failure) reach `hub.ingest`; a tampered body/signature creates no receipt, run, or any state. | L3 primary; L4 (tamper tests); L2 assumes verified ingest |
 | S2 | **Receipt at most once.** Per `delivery_id` (and `signature_hash`) at most one receipt exists; duplicates, GitHub redeliveries, reconciliation redeliveries, and manual replays never create a second receipt or pending-work row. | L2 `ReceiptAtMostOnce`; L5 |
-| S3 | **Run at most once.** Per `(receipt_id, project_id, trigger_name)` at most one run (plus steps/wakeup) is created; concurrent/replayed processing converges. Review triggers additionally dedup on `(repo, PR, head_sha, trigger)`. | L2 `RunAtMostOnce`; L5 |
-| S4 | **Sender allowlist default-deny.** A trigger with neither `from_users` nor `author_associations` admits nobody (compile-time rejected; runtime `admitsActor` denies); a non-allowlisted sender, and any event containing the hub reply marker, creates no run. The App bot is admitted only where explicitly listed. | L2 `AllowlistDefaultDeny`; L4 (compile checks); L5 |
+| S3 | **Run at most once.** Per `(receipt_id, project_id, trigger_name)` at most one run (plus steps/wakeup) is created; concurrent/replayed processing converges. Review triggers additionally dedup on `(repo, PR, head_sha, trigger)`; PR CI failure triggers inherently dedup on `(repo, PR, head SHA, workflow, trigger)`. | L2 `RunAtMostOnce`; L5 |
+| S4 | **Sender allowlist default-deny.** A trigger with neither `from_users` nor `author_associations` admits nobody (compile-time rejected; runtime `admitsActor` denies); a non-allowlisted sender, and any event containing the hub reply marker, creates no run. The App bot is admitted only where explicitly listed. For `workflow_run` CI events the allowlisted actor is the resolved PR author, never the possibly unrelated sender/rerun actor. | L2 `AllowlistDefaultDeny`; L4 (compile checks); L5 |
 | S5 | **Routing is stable, in-candidates, and non-escalating.** The routing decision is written once per run and never recomputed (retries/replays read it); its environment is always a configured candidate (`device=`/label validated against choices); AI output is revalidated hub-side and cannot change permissions, agent mode, prompt, repo scope, or whether to dispatch. Prompt injection can at worst pick another allowed device. | L2 `RoutingImmutable`, `RoutingDecisionInCandidates`; L5 (injection cases) |
 | S6 | **Agent created at most once per execution (honest daemon).** `executionId` is a deterministic function of the persisted intent and is persisted before any `create_agent`; resends (timeout, disconnect, eviction, reconnect) reuse `idempotencyKey = executionId` (tool-policy fallback suffix only after a no-agent failure), and the daemon dedupes; prompt resends reuse `messageId = executionId`. | L2 `AgentAtMostOncePerExecution`, `PromptEffectAtMostOnce`; L5 (simulated daemon) |
 | S7 | **Generation fencing.** Messages from a stale socket generation never change hub state: frames are dropped unless generation matches the daemon row, and RPC responses additionally require the persisted row to be `sent` for that generation/daemon. Closing a superseded socket is a no-op. | L2 `StaleGenerationNeverApplies`; L5 |

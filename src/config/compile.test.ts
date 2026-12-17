@@ -324,13 +324,57 @@ describe("compileConfig: document-level errors", () => {
 });
 
 describe("compileConfig: trigger validation", () => {
-  it("rejects events outside the 8 semantic events", () => {
+  it("rejects events outside the semantic events", () => {
     const doc = validDoc();
     triggersOf(doc)[0]!["on"] = "github.push";
     expectIssue(
       expectErrors(compileDoc(doc)),
       ["triggers", 0, "on"],
       /unsupported trigger event: github\.push/,
+    );
+  });
+
+  it("accepts workflow filters only on the pull_request_ci_failed trigger", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_ci_failed";
+    triggersOf(doc)[0]!["filters"] = {
+      author_associations: ["CONTRIBUTOR"],
+      workflows: ["CI", "Lint"],
+    };
+    stepsOf(doc)[0]!["environment"] = "linux";
+    stepsOf(doc)[0]!["prompt"] = [
+      {
+        text:
+          "Analyze ${{ event.workflow_name }} ${{ event.workflow_run_id }} " +
+          "${{ event.workflow_run_url }} attempt ${{ event.workflow_run_attempt }}",
+      },
+    ];
+    delete triggersOf(doc)[0]!["routing"];
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.filters?.workflows).toEqual(["CI", "Lint"]);
+
+    const wrongEvent = validDoc();
+    triggersOf(wrongEvent)[0]!["filters"] = {
+      pattern: "@forge",
+      from_users: ["me"],
+      workflows: ["CI"],
+    };
+    expectIssue(
+      expectErrors(compileDoc(wrongEvent)),
+      ["triggers", 0, "filters", "workflows"],
+      /only valid with on: github\.pull_request_ci_failed/,
+    );
+  });
+
+  it("keeps review_dedup invalid on CI triggers because CI dedup is inherent", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_ci_failed";
+    triggersOf(doc)[0]!["review_dedup"] = true;
+    triggersOf(doc)[0]!["filters"] = { author_associations: ["CONTRIBUTOR"] };
+    expectIssue(
+      expectErrors(compileDoc(doc)),
+      ["triggers", 0, "review_dedup"],
+      /CI failure dedup is inherent/,
     );
   });
 
@@ -733,6 +777,7 @@ describe("compileConfig: checkout-pr templated prNumber", () => {
     "github.pull_request_synchronized",
     "github.pull_request_comment_created",
     "github.pull_request_label_added",
+    "github.pull_request_ci_failed",
   ] as const;
 
   function envOf(doc: Doc, index = 0): Record<string, unknown> {

@@ -376,6 +376,42 @@ describe("ConfigGuiForm", () => {
     expect((doc()["triggers"] as unknown[]).length).toBe(1);
   });
 
+  it("exposes exact workflow-name filtering for the PR CI failure trigger", () => {
+    const parsed = parseGuiConfig(YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+
+    expect(document.getElementById("gui-trigger-0-workflows")).toBeNull();
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "github.pull_request_ci_failed" },
+    });
+
+    const trigger = () => (doc()["triggers"] as Array<Record<string, unknown>>)[0]!;
+    expect(trigger()["on"]).toBe("github.pull_request_ci_failed");
+    expect(document.getElementById("gui-trigger-0-review-dedup")).toBeNull();
+
+    fireEvent.input(document.getElementById("gui-trigger-0-workflows")!, {
+      target: { value: "CI, Lint" },
+    });
+    const filters = trigger()["filters"] as Record<string, unknown>;
+    expect(filters["workflows"]).toEqual(["CI", "Lint"]);
+
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "github.issue_comment_created" },
+    });
+    const filtersAfterSwitch = trigger()["filters"] as Record<string, unknown>;
+    expect(filtersAfterSwitch["workflows"]).toBeUndefined();
+  });
+
   it("renders include prompt blocks as an editable path field without corrupting them", () => {
     const includeYaml = YAML.replace(
       '- text: "${{ paseo.context }}"',

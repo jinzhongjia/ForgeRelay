@@ -10,6 +10,7 @@ import { compileConfig } from "../config/compile";
 import { normalizeGitHubEvent } from "../github/events";
 import { HUB_REPLY_MARKER, rejectionNotice } from "./replies";
 import type { InvocationRejection } from "../github/invocation";
+import type { GitHubPullRequestDetails } from "../github/types";
 
 interface HubYamlOptions {
   candidates?: string[];
@@ -961,5 +962,468 @@ describe("processReceipt: github sync gating (Fix 2b/2c)", () => {
     }
     expect(count(ctx, "trigger_runs")).toBe(0);
     expect(count(ctx, "pending_work")).toBe(0);
+  });
+});
+
+// --- github.pull_request_ci_failed (issue #31) -------------------------------------------
+
+const CI_HEAD_SHA = "12098e5387a5f4a5d00000000000000000000000";
+
+interface CiYamlOptions {
+  filters?: Record<string, unknown>;
+}
+
+function ciYaml(options: CiYamlOptions = {}): string {
+  return stringify({
+    repo: "owner/repo",
+    environments: [{ name: "linux", kind: "daemon", daemon: "linux-box", cwd: "/src/repo" }],
+    triggers: [
+      {
+        name: "ci-analysis",
+        on: "github.pull_request_ci_failed",
+        max_runtime: "1h",
+        filters: options.filters ?? {
+          author_associations: ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"],
+          workflows: ["CI"],
+        },
+        steps: [
+          {
+            id: "analyze",
+            environment: "linux",
+            max_runtime: "30m",
+            idle_timeout: "10m",
+            agent: { provider: "claude", mode: "plan" },
+            continuation: { mode: "conversation" },
+            prompt: [
+              {
+                text:
+                  "Analyze ${{ event.workflow_name }} run ${{ event.workflow_run_id }} " +
+                  "(${{ event.workflow_run_url }}, attempt ${{ event.workflow_run_attempt }}) " +
+                  "for PR #${{ event.number }} at ${{ event.head_sha }}",
+              },
+            ],
+            github: { permissions: { actions: "read", pull_requests: "read" } },
+          },
+        ],
+      },
+    ],
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function ciPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const runOverrides = isRecord(overrides["workflow_run"])
+    ? (overrides["workflow_run"] as Record<string, unknown>)
+    : {};
+  const rest = Object.fromEntries(
+    Object.entries(overrides).filter(([key]) => key !== "workflow_run"),
+  );
+  return {
+    action: "completed",
+    installation: { id: 42 },
+    repository: { id: 123, full_name: "owner/repo" },
+    sender: { login: "rerunner", type: "User" },
+    ...rest,
+    workflow_run: {
+      id: 987654321,
+      event: "pull_request",
+      name: "CI",
+      status: "completed",
+      conclusion: "failure",
+      head_branch: "feature",
+      head_sha: CI_HEAD_SHA,
+      html_url: "https://github.test/owner/repo/actions/runs/987654321",
+      run_attempt: 1,
+      run_number: 88,
+      workflow_id: 123456,
+      path: ".github/workflows/ci.yml",
+      head_repository: {
+        full_name: "forker/repo",
+        owner: { login: "forker", type: "User" },
+      },
+      pull_requests: [],
+      ...runOverrides,
+    },
+  };
+}
+
+function ciPrDetails(overrides: Partial<GitHubPullRequestDetails> = {}): GitHubPullRequestDetails {
+  const merged: GitHubPullRequestDetails = {
+    number: 590,
+    title: "Fix the analyzer",
+    body: "PR body",
+    htmlUrl: "https://github.test/owner/repo/pull/590",
+    authorLogin: "forker",
+    authorAssociation: "CONTRIBUTOR",
+    draft: false,
+    state: "open",
+    headSha: CI_HEAD_SHA,
+    headRef: "feature",
+    headRepoFullName: "forker/repo",
+    raw: {},
+    ...overrides,
+  };
+  return {
+    ...merged,
+    raw: {
+      number: merged.number,
+      title: merged.title,
+      body: merged.body,
+      html_url: merged.htmlUrl,
+      user: { login: merged.authorLogin, type: "User" },
+      author_association: merged.authorAssociation,
+      draft: merged.draft,
+      state: merged.state,
+      labels: [],
+      head: {
+        ref: merged.headRef,
+        sha: merged.headSha,
+        repo: { full_name: merged.headRepoFullName },
+      },
+      ...overrides.raw,
+    },
+  };
+}
+
+function seedCiConfig(ctx: TestContext, options: CiYamlOptions = {}): void {
+  seedConfig(ctx, ciYaml(options));
+}
+
+async function processCi(
+  ctx: TestContext,
+  deliveryId: string,
+  payload: Record<string, unknown> = ciPayload(),
+) {
+  return await ingestAndProcess(ctx, deliveryId, "workflow_run", payload);
+}
+
+describe("processReceipt: pull_request_ci_failed", () => {
+  it("associates a fork PR by reverse lookup and accepts once with PR-author context", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx, { filters: { from_users: ["forker"], workflows: ["CI"] } });
+    ctx.fakes.github.results.pullRequests = [ciPrDetails()];
+
+    const receipt = await processCi(ctx, "ci-fork-1");
+
+    expect(receipt).toMatchObject({ status: "processed", drop_reason: null });
+    expect(count(ctx, "trigger_runs")).toBe(1);
+    expect(
+      ctx.fakes.github.calls.filter((call) => call.method === "listOpenPullRequestsByHead")[0]
+        ?.args,
+    ).toEqual([42, "owner/repo", "forker", "feature"]);
+
+    const run = onlyRun(ctx);
+    expect(run.trigger_name).toBe("ci-analysis");
+    expect(run.prompt).toBe("Fix the analyzer\nPR body");
+    const context = JSON.parse(run.context) as Record<string, unknown>;
+    expect(context).toMatchObject({
+      repo: "owner/repo",
+      number: 590,
+      title: "Fix the analyzer",
+      actor: "forker",
+      headSha: CI_HEAD_SHA,
+      workflowName: "CI",
+      workflowRunId: 987654321,
+      workflowRunUrl: "https://github.test/owner/repo/actions/runs/987654321",
+      workflowRunAttempt: 1,
+      isPullRequest: true,
+    });
+    expect(String(context["contextText"])).toContain("Workflow: CI");
+    expect(String(context["contextText"])).toContain("Attempt: 1");
+    const keyed = ctx.sql.one<{ review_key: string | null; item_number: number | null }>(
+      "SELECT review_key, item_number FROM trigger_runs WHERE id = ?",
+      run.id,
+    );
+    expect(keyed?.item_number).toBe(590);
+    expect(keyed?.review_key).toBe(
+      `owner/repo#590@${CI_HEAD_SHA}#ci:${encodeURIComponent("id:123456")}#ci-analysis`,
+    );
+    // 👀 falls back to the PR itself: there is no triggering comment to react to.
+    expect(githubCalls(ctx, "addReaction")).toEqual([
+      [42, "owner/repo", { kind: "issue", number: 590 }, "eyes"],
+    ]);
+  });
+
+  it("reverse-looks-up same-repository PRs when pull_requests is empty", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx, { filters: { author_associations: ["MEMBER"], workflows: ["CI"] } });
+    ctx.fakes.github.results.pullRequests = [
+      ciPrDetails({
+        authorLogin: "me",
+        authorAssociation: "MEMBER",
+        headRepoFullName: "owner/repo",
+      }),
+    ];
+    const payload = ciPayload({
+      workflow_run: {
+        head_repository: { full_name: "owner/repo", owner: { login: "owner" } },
+        pull_requests: [],
+      },
+    });
+
+    const receipt = await processCi(ctx, "ci-same-repo-reverse", payload);
+
+    expect(receipt.status).toBe("processed");
+    expect(count(ctx, "trigger_runs")).toBe(1);
+    expect(githubCalls(ctx, "listOpenPullRequestsByHead")).toEqual([
+      [42, "owner/repo", "owner", "feature"],
+    ]);
+    expect(githubCalls(ctx, "getPullRequest")).toEqual([]);
+  });
+
+  it("uses a non-empty same-repository pull_requests association", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    ctx.fakes.github.results.pullRequests = [
+      ciPrDetails({
+        authorLogin: "me",
+        authorAssociation: "MEMBER",
+        headRepoFullName: "owner/repo",
+      }),
+    ];
+    const payload = ciPayload({
+      workflow_run: {
+        head_repository: { full_name: "owner/repo", owner: { login: "owner" } },
+        pull_requests: [
+          {
+            number: 590,
+            head: {
+              ref: "feature",
+              sha: CI_HEAD_SHA,
+              repo: { id: 123, name: "repo" },
+            },
+          },
+        ],
+      },
+    });
+
+    const receipt = await processCi(ctx, "ci-same-repo", payload);
+
+    expect(receipt.status).toBe("processed");
+    expect(count(ctx, "trigger_runs")).toBe(1);
+    expect(githubCalls(ctx, "getPullRequest")).toEqual([[42, "owner/repo", 590]]);
+    expect(githubCalls(ctx, "listOpenPullRequestsByHead")).toEqual([]);
+  });
+
+  it("does not trigger for success/cancelled/skipped or non-PR workflows", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    const cases: Array<[string, Record<string, unknown>, string]> = [
+      ["success", { workflow_run: { conclusion: "success" } }, "ci_conclusion_ignored"],
+      ["cancelled", { workflow_run: { conclusion: "cancelled" } }, "ci_conclusion_ignored"],
+      ["skipped", { workflow_run: { conclusion: "skipped" } }, "ci_conclusion_ignored"],
+      ["push", { workflow_run: { event: "push" } }, "ci_not_pull_request"],
+    ];
+    for (const [name, overrides, reason] of cases) {
+      const receipt = await processCi(ctx, `ci-ignore-${name}`, ciPayload(overrides));
+      expect(receipt).toMatchObject({ status: "dropped", drop_reason: reason });
+    }
+    expect(count(ctx, "trigger_runs")).toBe(0);
+    expect(ctx.fakes.github.calls).toEqual([]);
+  });
+
+  it("accepts timed_out failures", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    ctx.fakes.github.results.pullRequests = [ciPrDetails()];
+
+    const receipt = await processCi(
+      ctx,
+      "ci-timed-out",
+      ciPayload({ workflow_run: { conclusion: "timed_out" } }),
+    );
+
+    expect(receipt.status).toBe("processed");
+    expect(count(ctx, "trigger_runs")).toBe(1);
+  });
+
+  it("does not call GitHub or match when the workflow name is filtered out", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx, {
+      filters: { author_associations: ["CONTRIBUTOR"], workflows: ["Lint"] },
+    });
+
+    const receipt = await processCi(ctx, "ci-wrong-workflow");
+
+    expect(receipt).toMatchObject({ status: "dropped", drop_reason: "no_match" });
+    expect(ctx.fakes.github.calls).toEqual([]);
+    expect(count(ctx, "trigger_runs")).toBe(0);
+  });
+
+  it("dedups rerun failures for the same PR, head SHA and workflow across deliveries", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    ctx.fakes.github.results.pullRequests = [ciPrDetails()];
+
+    const first = await processCi(ctx, "ci-first");
+    const second = await processCi(
+      ctx,
+      "ci-rerun",
+      ciPayload({ workflow_run: { id: 987654999, run_attempt: 2 } }),
+    );
+
+    expect(first.status).toBe("processed");
+    expect(second.status).toBe("processed");
+    expect(count(ctx, "trigger_runs")).toBe(1);
+    expect(githubCalls(ctx, "addReaction")).toHaveLength(1);
+    // Both receipts converge; only the first produced a run.
+    expect(
+      ctx.sql.all<{ status: string }>("SELECT status FROM receipts ORDER BY received_at ASC"),
+    ).toEqual([{ status: "processed" }, { status: "processed" }]);
+  });
+
+  it("allows independent failing workflows on the same PR commit", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx, {
+      filters: { author_associations: ["CONTRIBUTOR"] },
+    });
+    ctx.fakes.github.results.pullRequests = [ciPrDetails()];
+
+    await processCi(ctx, "ci-workflow-one");
+    await processCi(
+      ctx,
+      "ci-workflow-two",
+      ciPayload({
+        workflow_run: {
+          id: 987654777,
+          name: "Lint",
+          workflow_id: 654321,
+          path: ".github/workflows/lint.yml",
+        },
+      }),
+    );
+
+    expect(count(ctx, "trigger_runs")).toBe(2);
+    const keys = ctx.sql.all<{ review_key: string | null }>(
+      "SELECT review_key FROM trigger_runs ORDER BY created_at ASC, id ASC",
+    );
+    expect(new Set(keys.map((row) => row.review_key)).size).toBe(2);
+  });
+
+  it("analyzes a new head SHA even after the same workflow was analyzed for an older commit", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    ctx.fakes.github.results.pullRequests = [ciPrDetails()];
+    await processCi(ctx, "ci-old-sha");
+    expect(count(ctx, "trigger_runs")).toBe(1);
+
+    const newSha = "2f85d4b0cde0c50c65c6498c7691a8f87d67a0ba";
+    ctx.fakes.github.results.pullRequests = [ciPrDetails({ headSha: newSha })];
+    const second = await processCi(
+      ctx,
+      "ci-new-sha",
+      ciPayload({ workflow_run: { id: 987654888, head_sha: newSha } }),
+    );
+
+    expect(second.status).toBe("processed");
+    expect(count(ctx, "trigger_runs")).toBe(2);
+  });
+
+  it("retries transient PR lookup failures instead of permanently dropping the receipt", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    const originalLookup = ctx.fakes.github.listOpenPullRequestsByHead.bind(ctx.fakes.github);
+    ctx.fakes.github.listOpenPullRequestsByHead = async () => {
+      throw new Error("temporary GitHub API failure");
+    };
+
+    const first = ingest(ctx, {
+      deliveryId: "ci-api-retry",
+      eventName: "workflow_run",
+      signatureHash: "sig-ci-api-retry",
+      payload: ciPayload(),
+    });
+    expect(first.status).toBe("accepted");
+    const receiptId = receiptByDelivery(ctx, "ci-api-retry").id;
+    await processReceipt(ctx, receiptId);
+
+    expect(receiptByDelivery(ctx, "ci-api-retry")).toMatchObject({
+      status: "received",
+      drop_reason: null,
+    });
+    expect(count(ctx, "pending_work")).toBe(1);
+    expect(count(ctx, "trigger_runs")).toBe(0);
+
+    ctx.fakes.github.listOpenPullRequestsByHead = originalLookup;
+    ctx.fakes.github.results.pullRequests = [ciPrDetails()];
+    await processReceipt(ctx, receiptId);
+
+    expect(receiptByDelivery(ctx, "ci-api-retry")).toMatchObject({
+      status: "processed",
+      drop_reason: null,
+    });
+    expect(count(ctx, "trigger_runs")).toBe(1);
+    expect(count(ctx, "pending_work")).toBe(0);
+  });
+
+  it("drops a stale failure when the PR head has moved on", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    ctx.fakes.github.results.pullRequests = [
+      ciPrDetails({ headSha: "57335b9100000000000000000000000000000000" }),
+    ];
+
+    const receipt = await processCi(ctx, "ci-stale");
+
+    expect(receipt).toMatchObject({ status: "dropped", drop_reason: "ci_pr_head_moved" });
+    expect(count(ctx, "trigger_runs")).toBe(0);
+  });
+
+  it("drops explicit reasons when no PR or multiple PRs are found", async () => {
+    const notFoundCtx = makeTestContext();
+    seedCiConfig(notFoundCtx);
+    const notFound = await processCi(notFoundCtx, "ci-no-pr");
+    expect(notFound).toMatchObject({ status: "dropped", drop_reason: "ci_pr_not_found" });
+
+    const ambiguousCtx = makeTestContext();
+    seedCiConfig(ambiguousCtx);
+    ambiguousCtx.fakes.github.results.pullRequests = [ciPrDetails(), ciPrDetails({ number: 591 })];
+    const ambiguous = await processCi(ambiguousCtx, "ci-many-prs");
+    expect(ambiguous).toMatchObject({ status: "dropped", drop_reason: "ci_pr_ambiguous" });
+  });
+
+  it("judges authorization by the PR author, not the workflow_run sender", async () => {
+    const deniedCtx = makeTestContext();
+    seedCiConfig(deniedCtx, { filters: { from_users: ["maintainer"], workflows: ["CI"] } });
+    deniedCtx.fakes.github.results.pullRequests = [ciPrDetails()];
+    const denied = await processCi(deniedCtx, "ci-denied-author");
+    expect(denied).toMatchObject({ status: "dropped", drop_reason: "no_match" });
+    expect(count(deniedCtx, "trigger_runs")).toBe(0);
+
+    const allowedCtx = makeTestContext();
+    seedCiConfig(allowedCtx, { filters: { from_users: ["forker"], workflows: ["CI"] } });
+    allowedCtx.fakes.github.results.pullRequests = [ciPrDetails()];
+    const allowed = await processCi(allowedCtx, "ci-allowed-author");
+    // The webhook sender is "rerunner" in the fixture; acceptance proves the
+    // resolver substituted the PR author before from_users was evaluated.
+    expect(allowed.status).toBe("processed");
+    expect(count(allowedCtx, "trigger_runs")).toBe(1);
+  });
+
+  it("duplicate webhook delivery ids are ingested once", async () => {
+    const ctx = makeTestContext();
+    seedCiConfig(ctx);
+    ctx.fakes.github.results.pullRequests = [ciPrDetails()];
+    const payload = ciPayload();
+    const first = ingest(ctx, {
+      deliveryId: "ci-dup",
+      eventName: "workflow_run",
+      signatureHash: "sig-ci-dup",
+      payload,
+    });
+    const second = ingest(ctx, {
+      deliveryId: "ci-dup",
+      eventName: "workflow_run",
+      signatureHash: "sig-ci-dup",
+      payload,
+    });
+    expect(first.status).toBe("accepted");
+    expect(second.status).toBe("duplicate");
+    await processReceipt(ctx, receiptByDelivery(ctx, "ci-dup").id);
+    expect(count(ctx, "trigger_runs")).toBe(1);
+    expect(count(ctx, "receipts")).toBe(1);
   });
 });

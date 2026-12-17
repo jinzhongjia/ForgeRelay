@@ -50,14 +50,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 14 (v2..v14)", () => {
+  it("migrate() is idempotent and records schema_version = 15 (v2..v15)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("14");
+    expect(meta?.value).toBe("15");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -224,7 +224,7 @@ describe("schema", () => {
     const ghCols = sql
       .all<{ name: string }>("PRAGMA table_info(github_installations)")
       .map((row) => row.name);
-    expect(ghCols).toContain("permissions");
+    expect(ghCols).toEqual(expect.arrayContaining(["permissions", "events"]));
 
     // v2 additive columns (F10/F16): enrollment_tokens.permissions with the
     // ["hub.execute"] default, daemons.idempotency_key nullable.
@@ -393,7 +393,7 @@ describe("schema", () => {
     ).toBeDefined();
   });
 
-  it("v13/v14 migrations keep v12 rows and yield a schema identical to a fresh DB", () => {
+  it("v13/v14/v15 migrations keep v12 rows and yield a schema identical to a fresh DB", () => {
     // A v12-shaped executions table (v1 columns + v6/v9/v10 ALTERs).
     const migrated = nodeSql();
     migrated.script(`
@@ -451,7 +451,7 @@ describe("schema", () => {
     ).toEqual({ status: "running", last_activity_at: null, created_at: 1000 });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "14" });
+    ).toEqual({ value: "15" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));

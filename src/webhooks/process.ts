@@ -120,6 +120,7 @@ function syntheticEvent(
   const classified: GitHubClassifiedEvent = {
     semanticEvent: undefined,
     pullRequest: null,
+    workflowRun: null,
     actor: "webhook",
     actorAssociation: undefined,
     isBot: false,
