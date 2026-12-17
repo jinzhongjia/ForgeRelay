@@ -60,6 +60,7 @@ import {
   handleRevokeDevice,
   handleSetDeviceExecute,
   handleSetDeviceMaxConcurrent,
+  handleStopRun,
 } from "./devices";
 import {
   handleGithub,
@@ -372,6 +373,10 @@ async function dispatch(ac: PanelApiContext): Promise<Response> {
       if (a !== undefined && rest.length === 3 && b === "cancel") {
         assertMethod(request, "POST");
         return handleCancelRun(ac, a, await mutationBody());
+      }
+      if (a !== undefined && rest.length === 3 && b === "stop") {
+        assertMethod(request, "POST");
+        return handleStopRun(ac, a, await mutationBody());
       }
       if (a !== undefined && rest.length === 2) {
         assertMethod(request, "GET");

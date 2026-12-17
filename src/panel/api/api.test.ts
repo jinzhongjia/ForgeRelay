@@ -84,6 +84,7 @@ interface FakeServices extends PanelServices {
     setDaemonExecute: Array<[string, boolean, string]>;
     setDaemonMaxConcurrent: Array<[string, number, string]>;
     cancelQueuedRun: Array<[string, string]>;
+    stopRun: Array<[string, string]>;
     replayReceipt: string[];
     simulate: Array<{ eventName: string; payload: unknown; yaml?: string; callAi: boolean }>;
     enrollPermissions: Array<string[] | undefined>;
@@ -105,6 +106,7 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     setDaemonExecute: [],
     setDaemonMaxConcurrent: [],
     cancelQueuedRun: [],
+    stopRun: [],
     replayReceipt: [],
     simulate: [],
     enrollPermissions: [],
@@ -176,6 +178,22 @@ function makeFakeServices(ctx: TestContext): FakeServices {
     async cancelQueuedRun(runId, actor) {
       calls.cancelQueuedRun.push([runId, actor]);
       ctx.sql.run("UPDATE trigger_runs SET status = 'rejected' WHERE id = ?", runId);
+    },
+    async stopRun(runId, actor) {
+      calls.stopRun.push([runId, actor]);
+      const row = ctx.sql.one<{ status: string }>(
+        "SELECT status FROM trigger_runs WHERE id = ?",
+        runId,
+      );
+      if (row === undefined) return false;
+      if (["succeeded", "failed", "timed_out", "rejected", "cancelled"].includes(row.status)) {
+        return false;
+      }
+      ctx.sql.run(
+        "UPDATE trigger_runs SET status = 'cancelled', error = 'stopped_by_user' WHERE id = ?",
+        runId,
+      );
+      return true;
     },
     async replayReceipt(receiptId) {
       calls.replayReceipt.push(receiptId);
@@ -927,6 +945,33 @@ describe("panel API: devices", () => {
     expect(
       auditRows(ctx).some((row) => row.action === "run.cancel_queued" && row.actor === USERNAME),
     ).toBe(true);
+  });
+
+  it("stop cancels a live run, returns 404 for unknown and 409 conflict for already finished", async () => {
+    const ctx = makeTestContext();
+    const services = makeFakeServices(ctx);
+    const { runId } = seedEverything(ctx, services);
+    const deps = makeDeps(ctx, services);
+
+    const stopped = await api(postJson(`/panel/api/runs/${runId}/stop`, {}), deps);
+    expect(stopped.status).toBe(200);
+    expect(await jsonBody(stopped)).toEqual({ ok: true, runId });
+    expect(services.calls.stopRun).toEqual([[runId, USERNAME]]);
+    expect(ctx.sql.one("SELECT status, error FROM trigger_runs WHERE id = ?", runId)).toEqual({
+      status: "cancelled",
+      error: "stopped_by_user",
+    });
+
+    const missing = await api(postJson("/panel/api/runs/nope/stop", {}), deps);
+    expect(missing.status).toBe(404);
+    expect((await jsonBody(missing)).error.code).toBe("not_found");
+    expect(services.calls.stopRun).toHaveLength(1);
+
+    ctx.sql.run("UPDATE trigger_runs SET status = 'succeeded' WHERE id = 'run-queued'");
+    const finished = await api(postJson("/panel/api/runs/run-queued/stop", {}), deps);
+    expect(finished.status).toBe(409);
+    expect((await jsonBody(finished)).error.code).toBe("conflict");
+    expect(services.calls.stopRun).toHaveLength(1);
   });
 });
 

@@ -26,7 +26,7 @@ scripts/formal/tlc.sh          # L2，需要 tools/tla/tla2tools.jar（v1.8.0，
 | L1 威胁模型 | 文档 | 资产、10 条信任边界、C1–C9、T1–T7、S1–S29 + S-WH-1–S-WH-4、L1–L13 | — | 完成 | — |
 | L2 状态机 | TLA+ tools v1.8.0（TLC），jar SHA-256 `23fd7a…091d`（官方发布值） | `Auth.tla`、`Dispatch.tla`、`InboundWebhook.tla`、`AlarmDedupe.tla` | Auth：生成 7,924,035 个状态 / 1,260,665 个不同状态；Dispatch：19,684,745 / 3,048,204；InboundWebhook：32,779 / 7,020；AlarmDedupe：180,407 / 38,026 | 全部不变量和时序性质成立 | 23 个改坏版本，每个都被 TLC 找到反例：TOTP 重放、恢复码重用、二次设置、吊销/过期会话仍可用、API key 执行修改、旧代际消息、随机幂等键、白名单关闭、路由被覆盖、回执去重关闭、监听前发送 prompt、向已吊销设备派发、他人完成 token；Inbound Webhook 的鉴权跳过、禁用端点仍接受、轮换后旧 secret 仍接受、超出限流、幂等键重复建 run、幂等键复用不同 body；Alarm 去重模型的失效、宽松跳过、失败态遗忘和无条件重写 |
 | L3 协议 | ProVerif 2.05（opam，OCaml 5.2.0） | GitHub webhook、inbound webhook 触发器、daemon 认证、完成 token、登录（密码→MFA→会话）、API key | 12 个模型，34 条查询，不限会话数（登录重放场景为有界顺序模型） | 所有针对真实设计的查询为 true | 每个模型都有改坏或泄露版本，被针对的查询必须为 false，由脚本断言；其中包括已修复的历史漏洞"把校验值直接当凭证"，以及 inbound webhook 的"把存储校验值当 Bearer secret 接受"；ProVerif 均给出了攻击路径 |
-| L4 真实代码穷举 | vitest | 面板 API 路由、数据库 schema、全部端点和派发流程 | 鉴权判定表 18,600 格（从路由代码中解析出 62 条路由 × 12 种身份 × 25 种方法与 CSRF 组合）；35 张表逐列分类；金丝雀值覆盖全部秘密字段，含 webhook secret 的创建/轮换一次性显示、日志、审计、GitHub 请求、daemon 消息与调试导出 | 全部一致，无泄露 | 人工注入 4 个漏洞（关闭 CSRF、导出 `credential_verifier`、API key 越权、去掉 TOTP 防重放），每个都导致测试失败 |
+| L4 真实代码穷举 | vitest | 面板 API 路由、数据库 schema、全部端点和派发流程 | 鉴权判定表 18,900 格（从路由代码中解析出 63 条路由 × 12 种身份 × 25 种方法与 CSRF 组合）；35 张表逐列分类；金丝雀值覆盖全部秘密字段，含 webhook secret 的创建/轮换一次性显示、日志、审计、GitHub 请求、daemon 消息与调试导出 | 全部一致，无泄露 | 人工注入 4 个漏洞（关闭 CSRF、导出 `credential_verifier`、API key 越权、去掉 TOTP 防重放），每个都导致测试失败 |
 | L5 模型对应测试 | fast-check 4.11.0 | 在真实实现上随机执行操作序列或性质输入，检查与 L2 相同的不变量；issue #21 增加终态通知重试/去重/替换不变量 | 认证：种子 20261215，1,000 组，每组最多 28 步；派发：种子 20261216，1,000 组，每组最多 16 步，包含 DO 驱逐、重连、旧代际消息、乱序响应；alarm 去重：种子 20261216，每条性质 1,000 次运行；inbound webhook：种子 20261217，1,000 组，每组最多 16 步，含创建/轮换/启用禁用/删除/错误与旧 secret/幂等键重放与冲突；终态通知：种子 20261221，1,000 组，每组最多 24 步，包含网络/5xx/限流/永久错误、响应丢失、外部伪造标记、时间推进和重启等价形态 | 全部通过 | 同上，人工注入的 TOTP 重放漏洞被检出；终态通知检查器的“先标记后 API”旧形状和重复 bot 终评负例均被检出 |
 
 ## 4. 性质与证据
@@ -39,7 +39,7 @@ scripts/formal/tlc.sh          # L2，需要 tools/tla/tla2tools.jar（v1.8.0，
 | S5 | 路由决策只写一次、只在候选内；AI 不能提权 | L2 `RoutingImmutable`、`RoutingDecisionInCandidates`；L5（提示注入用例） |
 | S6、S9、S10 | 每次执行至多创建一个 agent；先持久化再发送；监听之后才发 prompt | L2 `AgentAtMostOncePerExecution`、`RpcPersistedBeforeAgent`、`PromptOnlyAfterWatch`；L5（驱逐和重连） |
 | S7、S8 | 旧代际消息不改变状态；已吊销或无权限设备收不到派发 | L2 `StaleGenerationNeverApplies`、`RevokedDaemonNeverReceivesCreate`；L3 `daemon.pv`；L5 |
-| S11 | 终态不可被迟到或重复的消息改变 | L2 `TerminalExecutionStable`、`TerminalRunStable`；L5 |
+| S11 | 终态不可被迟到或重复的消息改变（含面板手动停止 `stopped_by_user`） | L2 `TerminalExecutionStable`、`TerminalRunStable`；L5；issue #25 单元/验收测试 |
 | S12 | 执行 A 的完成 token 不能结束执行 B | L3 `completion.pv`；L2 `CompletionTokenBinding`；L4、L5 |
 | S13 | GitHub token 最小作用域、先落租约、最终撤销 | L2 `LeaseBeforeAgent`、`LeaseBounded`、`LeaseEventuallyDeleted`；L4；L5 |
 | S14 | 首次设置只能一次，应急重置是唯一的重开方式 | L2 `SetupAtMostOnce`；L4（端点表）；L5 |

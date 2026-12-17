@@ -160,6 +160,7 @@ triggers:
 
 - 每台设备配置 `max_concurrent`（默认 1）。超过上限的 run 在 HubDO 里按 FIFO 排队，前一个结束后由同一个 Alarm 循环取下一个。
 - 面板设备页显示每台设备的运行中与排队列表，可取消排队项（置 `rejected` 并留痕）。
+- 面板活动页可手动停止执行中的 run（`POST /panel/api/runs/:id/stop`，审计 `run.stop`）：同一事务把 run、活动执行和未完成步骤置 `cancelled`/`stopped_by_user`，持久记录待发的 daemon `cancel_agent_request` 并投递中文停止评论与 👎；取消最多重试 5 次且不超过停止后 30 分钟（离线等重连，已有更新 turn/其它活动执行时永久跳过），不影响 run/执行终态；`auto_archive` 等取消到达终态后再归档。超时不会自动触发停止。
 - AI 路由的输入里带排队深度，所以在两台设备都合适时，倾向于选空闲的那台。
 
 ### 3.5 回帖反馈
@@ -242,7 +243,7 @@ triggers:
 | `routing_decisions` | 主键 `run_id` | 来源（explicit / label / single / ai / default）、environment、AI 的 confidence 与 reason、模型名 |
 | `step_runs` | `UNIQUE(run_id, ordinal)`、`UNIQUE(execution_id)` | 步骤 |
 | `wakeups` | 主键 `run_id`；`waiting_for_daemon_id` 索引 | 待派发与离线等待 |
-| `executions` | 主键 = 确定性 `executionId` | 状态、截止期、launch intent、完成 token 哈希 |
+| `executions` | 主键 = 确定性 `executionId` | 状态、截止期、launch intent、完成 token 哈希、auto_archive 与手动停止的 agent 取消状态（`cancel_*`，v16） |
 | `pending_rpcs` | 主键 `request_id` | 发往 daemon 的请求，用于休眠后对账 |
 | `daemons` | `UNIQUE(slug)`、`UNIQUE(machine_id)` | 设备、权限、凭证验证器、代际、`max_concurrent` |
 | `enrollment_tokens` | 只存验证器 + 过期时间 | 配对码 |
@@ -267,6 +268,7 @@ DO 只有一个 Alarm，所以维护一张"下次要做什么"的时间表，Ala
 | 派发 / 补发 | 设备重连、上一个任务结束、wakeup 到期 |
 | 执行截止期（硬截止、空闲、启动超时） | 各执行的最早截止时刻 |
 | pending RPC 超时 | 最早的 RPC 截止 |
+| agent 取消（手动停止，issue #25） | 最早的 `cancel_due_at` / 停止后 30 分钟上限（离线等待重连，在途不重复唤醒） |
 | token 租约撤销重试 | 最早的 `next_attempt_at` |
 | **GitHub 投递对账** | 每 10 分钟 |
 | 数据保留清理 | 每天一次 |

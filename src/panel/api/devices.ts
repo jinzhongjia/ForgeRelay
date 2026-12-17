@@ -32,6 +32,7 @@ import type {
   RevokeDeviceResponse,
   SetDeviceExecuteResponse,
   SetDeviceMaxConcurrentResponse,
+  StopRunResponse,
 } from "./types";
 
 // Devices (§3): list, one-time pairing key, execute/max-concurrent/rename/
@@ -286,5 +287,38 @@ export async function handleCancelRun(
   await ac.services.cancelQueuedRun(runId, ac.username);
   audit(ac.ctx, ac.username, "run.cancel_queued", runId, {});
   const body: CancelRunResponse = { ok: true, runId };
+  return jsonResponse(body);
+}
+
+const TERMINAL_RUN_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "rejected",
+  "cancelled",
+]);
+
+/**
+ * Manual stop for a live run (issue #25). 404 for unknown runs and 409
+ * conflict for already-finished runs; the core stopRun transaction writes
+ * the audit row itself.
+ */
+export async function handleStopRun(
+  ac: PanelApiContext,
+  runId: string,
+  rawBody: unknown,
+): Promise<Response> {
+  parseWith(emptySchema, rawBody);
+  const run = ac.ctx.sql.one<{ status: string }>(
+    "SELECT status FROM trigger_runs WHERE id = ?",
+    runId,
+  );
+  if (run === undefined) throw notFound("run not found");
+  if (TERMINAL_RUN_STATUSES.has(run.status)) {
+    throw new ApiError(409, "conflict", "run is already finished");
+  }
+  const stopped = await ac.services.stopRun(runId, ac.username);
+  if (!stopped) throw new ApiError(409, "conflict", "run is already finished");
+  const body: StopRunResponse = { ok: true, runId };
   return jsonResponse(body);
 }

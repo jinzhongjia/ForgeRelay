@@ -64,6 +64,12 @@ import type { Sql } from "./sql";
 // Schema v15 (additive): github_installations.events — the webhook events
 // reported by GET /app/installations, used by the panel to show whether the
 // App installation subscribes to Workflow run.
+// Schema v16 (additive): per-execution agent-cancel bookkeeping — cancel_state
+// (NULL = no stop cancel owed | 'pending' | 'sent' | 'done' | 'failed' |
+// 'skipped'), cancel_due_at (epoch ms; earliest time a retry may be sent),
+// cancel_attempts (sends/retries so far) and cancel_requested_at (epoch ms
+// the panel stopped the run). Persisted so DO eviction/reconnect cannot lose
+// a manual stop's interrupt (issue #25, src/executions/agent-cancel.ts).
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -276,7 +282,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -749,6 +755,29 @@ function migrateV15(sql: Sql): void {
   }
 }
 
+/**
+ * v16 migration (additive only, idempotent): agent-cancel bookkeeping for a
+ * manual stop (issue #25). Existing rows keep NULL/0 (no cancel owed).
+ */
+function migrateV16(sql: Sql): void {
+  const columns = columnNames(sql, "executions");
+  if (!columns.has("cancel_state")) {
+    sql.run("ALTER TABLE executions ADD COLUMN cancel_state TEXT");
+  }
+  if (!columns.has("cancel_due_at")) {
+    sql.run("ALTER TABLE executions ADD COLUMN cancel_due_at INTEGER");
+  }
+  if (!columns.has("cancel_attempts")) {
+    sql.run("ALTER TABLE executions ADD COLUMN cancel_attempts INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!columns.has("cancel_requested_at")) {
+    sql.run("ALTER TABLE executions ADD COLUMN cancel_requested_at INTEGER");
+  }
+  sql.script(
+    "CREATE INDEX IF NOT EXISTS idx_executions_cancel_state ON executions(cancel_state, cancel_due_at);",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -765,6 +794,7 @@ export function migrate(sql: Sql): void {
   migrateV13(sql);
   migrateV14(sql);
   migrateV15(sql);
+  migrateV16(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

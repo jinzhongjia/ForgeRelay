@@ -10,7 +10,9 @@ import { closeSession, getDaemonFeatures, handleFrame, hasAgentRpcSupport } from
 import {
   completeWatchFetch,
   continueWatch,
+  nextCancelTimerAt,
   resubscribeLiveExecutions,
+  runAgentCancels,
   runWorkspaceArchives,
   sendCreateAgentRequest,
 } from "./rpc";
@@ -1042,10 +1044,6 @@ export async function dispatchWaitingRuns(
 
   await resendSpawningExecutions(ctx, daemonId);
 
-  // Workspace auto-archive: owed archives that were lost on the previous
-  // connection or waited for this daemon to come back (idempotent).
-  runWorkspaceArchives(ctx, daemonId);
-
   const waiting = ctx.sql.all<{ run_id: string }>(
     "SELECT w.run_id AS run_id FROM wakeups w JOIN trigger_runs r ON r.id = w.run_id " +
       "WHERE w.waiting_for_daemon_id = ? ORDER BY r.created_at ASC, w.available_at ASC, w.run_id ASC",
@@ -1055,6 +1053,16 @@ export async function dispatchWaitingRuns(
     const outcome = await tryDispatchRun(ctx, row.run_id);
     if (outcome === "queued" || outcome === "offline") break;
   }
+
+  // Issue #25: owed agent cancels wait for this daemon to reconnect. Run
+  // after queued work above so a newer message in the same conversation has
+  // created its execution and the cancel skips permanently; go out before
+  // any auto-archive that depends on them.
+  await runAgentCancels(ctx, daemonId);
+
+  // Workspace auto-archive: owed archives that were lost on the previous
+  // connection or waited for this daemon to come back (idempotent).
+  runWorkspaceArchives(ctx, daemonId);
 }
 
 interface DueRpcRow {
@@ -1188,6 +1196,11 @@ async function runTimersImpl(ctx: HubContext): Promise<void> {
   // Token lease revocation retries.
   await runLeaseRevocations(ctx);
 
+  // Issue #25: owed agent cancels (due retries, reconnect recovery of a
+  // stopped create_agent answer, or the 30-minute stop bound), then the
+  // auto-archive sweep so a cancel that just finished unblocks its archive.
+  await runAgentCancels(ctx);
+
   // Workspace auto-archive: due archives (agent idle grace elapsed, run
   // just ended by a deadline) and retries of timed-out/lost requests.
   runWorkspaceArchives(ctx);
@@ -1211,6 +1224,8 @@ function nextTimerAtImpl(ctx: HubContext): number | null {
   if (lease !== null) candidates.push(lease);
   const archive = nextArchiveTimerAt(ctx);
   if (archive !== null) candidates.push(archive);
+  const cancel = nextCancelTimerAt(ctx);
+  if (cancel !== null) candidates.push(cancel);
   if (candidates.length === 0) return null;
   return Math.min(...candidates);
 }

@@ -23,6 +23,7 @@ import {
 } from "../ui";
 import { formatDateTime } from "../ui/time";
 import { buttonClass } from "../ui/Button";
+import { errorCodeLabelFor } from "../ui/status";
 import {
   createLastUpdated,
   errorMessage,
@@ -209,6 +210,8 @@ export function ActivityDetailPage() {
   const toast = useToast();
   const [confirmCancel, setConfirmCancel] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
+  const [confirmStop, setConfirmStop] = createSignal(false);
+  const [stopping, setStopping] = createSignal(false);
 
   usePageTitle("运行详情");
 
@@ -229,12 +232,48 @@ export function ActivityDetailPage() {
     markUpdated();
   };
 
+  const hasLiveExecution = createMemo(() => {
+    const detail = detailRes();
+    if (detail === undefined) return false;
+    return detail.executions.some(
+      (execution) =>
+        execution.status === "pending" ||
+        execution.status === "spawning" ||
+        execution.status === "running",
+    );
+  });
+
+  const canStop = createMemo(() => {
+    const detail = detailRes();
+    if (detail === undefined) return false;
+    if (detail.run.status === "running") return true;
+    return (
+      (detail.run.status === "queued" || detail.run.status === "accepted") && hasLiveExecution()
+    );
+  });
+
   const canCancel = createMemo(() => {
     const detail = detailRes();
     return (
-      detail !== undefined && (detail.run.status === "queued" || detail.run.status === "accepted")
+      detail !== undefined &&
+      (detail.run.status === "queued" || detail.run.status === "accepted") &&
+      !hasLiveExecution()
     );
   });
+
+  const doStop = async () => {
+    setStopping(true);
+    try {
+      await api.stopRun(runId());
+      toast.success("已停止运行");
+      setConfirmStop(false);
+      await refetch();
+    } catch (error) {
+      toast.error(`停止失败：${errorMessage(error)}`);
+    } finally {
+      setStopping(false);
+    }
+  };
 
   const doCancel = async () => {
     setCancelling(true);
@@ -283,6 +322,13 @@ export function ActivityDetailPage() {
                     <p>
                       <Button variant="danger" onClick={() => setConfirmCancel(true)}>
                         取消排队
+                      </Button>
+                    </p>
+                  </Show>
+                  <Show when={canStop()}>
+                    <p>
+                      <Button variant="danger" onClick={() => setConfirmStop(true)}>
+                        停止
                       </Button>
                     </p>
                   </Show>
@@ -384,7 +430,13 @@ export function ActivityDetailPage() {
                           </span>
                         ),
                       },
-                      { label: "错误", value: detail().run.error ?? "—" },
+                      {
+                        label: "错误",
+                        value:
+                          detail().run.error === null
+                            ? "—"
+                            : errorCodeLabelFor(detail().run.error!),
+                      },
                       {
                         label: "启动截止期",
                         value: <RelativeTime time={detail().run.startupDeadlineAt} />,
@@ -569,7 +621,9 @@ export function ActivityDetailPage() {
                             </span>
                           </td>
                           <td>{execution.summary ?? "—"}</td>
-                          <td>{execution.error ?? "—"}</td>
+                          <td>
+                            {execution.error === null ? "—" : errorCodeLabelFor(execution.error)}
+                          </td>
                         </tr>
                       )}
                     </For>
@@ -592,6 +646,25 @@ export function ActivityDetailPage() {
                         onClick={() => void doCancel()}
                       >
                         确认取消排队
+                      </Button>
+                    </>
+                  }
+                >
+                  <p class="muted">运行 ID：{detail().run.id}</p>
+                </Dialog>
+
+                <Dialog
+                  open={confirmStop()}
+                  title="停止运行"
+                  description="停止后 Agent 会被中断，未完成的工作会保留在工作区，后续步骤不会再启动。"
+                  onClose={() => setConfirmStop(false)}
+                  footer={
+                    <>
+                      <Button variant="ghost" onClick={() => setConfirmStop(false)}>
+                        返回
+                      </Button>
+                      <Button variant="danger" loading={stopping()} onClick={() => void doStop()}>
+                        确认停止
                       </Button>
                     </>
                   }

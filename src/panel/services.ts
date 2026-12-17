@@ -37,6 +37,8 @@ export interface PanelServices {
   setDaemonExecute(daemonId: string, enabled: boolean, actor: string): Promise<void>;
   setDaemonMaxConcurrent(daemonId: string, n: number, actor: string): Promise<void>;
   cancelQueuedRun(runId: string, actor: string): Promise<void>;
+  /** Stop a running run/execution (issue #25); false when missing/already terminal. */
+  stopRun(runId: string, actor: string): Promise<boolean>;
   replayReceipt(receiptId: string): Promise<void>;
   simulate(input: {
     eventName: string;

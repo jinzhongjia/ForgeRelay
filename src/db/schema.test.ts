@@ -50,14 +50,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 15 (v2..v15)", () => {
+  it("migrate() is idempotent and records schema_version = 16 (v2..v16)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("15");
+    expect(meta?.value).toBe("16");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -196,6 +196,19 @@ describe("schema", () => {
     );
     // v13: deadline-extension activity stamp (nullable).
     expect(columnsOf("executions")).toContain("last_activity_at");
+    // v16: manual-stop agent-cancel bookkeeping (issue #25).
+    expect(columnsOf("executions")).toEqual(
+      expect.arrayContaining([
+        "cancel_state",
+        "cancel_due_at",
+        "cancel_attempts",
+        "cancel_requested_at",
+      ]),
+    );
+    const cancelIndexes = sql.all<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'executions'",
+    );
+    expect(cancelIndexes.map((row) => row.name)).toContain("idx_executions_cancel_state");
     // v14: durable terminal-notification queue.
     expect(columnsOf("pending_notifications")).toEqual([
       "id",
@@ -393,7 +406,7 @@ describe("schema", () => {
     ).toBeDefined();
   });
 
-  it("v13/v14/v15 migrations keep v12 rows and yield a schema identical to a fresh DB", () => {
+  it("v13/v14/v15/v16 migrations keep v12 rows and yield a schema identical to a fresh DB", () => {
     // A v12-shaped executions table (v1 columns + v6/v9/v10 ALTERs).
     const migrated = nodeSql();
     migrated.script(`
@@ -422,6 +435,14 @@ describe("schema", () => {
       sql.all<{ name: string }>("PRAGMA table_info(executions)").map((row) => row.name);
     expect(columns(migrated)).toEqual(columns(fresh));
     expect(columns(migrated)).toContain("last_activity_at");
+    expect(columns(migrated)).toEqual(
+      expect.arrayContaining([
+        "cancel_state",
+        "cancel_due_at",
+        "cancel_attempts",
+        "cancel_requested_at",
+      ]),
+    );
     // Every table's full column definition and the object-name set match.
     const schemaShape = (sql: ReturnType<typeof nodeSql>): Record<string, unknown> => {
       const tables = sql
@@ -445,13 +466,29 @@ describe("schema", () => {
     expect(objectNames(migrated)).toEqual(objectNames(fresh));
     // Existing rows survive with a NULL stamp (baseline = created_at).
     expect(
-      migrated.one<{ status: string; last_activity_at: number | null; created_at: number }>(
-        "SELECT status, last_activity_at, created_at FROM executions WHERE id = 'surviving-exec'",
+      migrated.one<{
+        status: string;
+        last_activity_at: number | null;
+        created_at: number;
+        cancel_state: string | null;
+        cancel_due_at: number | null;
+        cancel_attempts: number;
+        cancel_requested_at: number | null;
+      }>(
+        "SELECT status, last_activity_at, created_at, cancel_state, cancel_due_at, cancel_attempts, cancel_requested_at FROM executions WHERE id = 'surviving-exec'",
       ),
-    ).toEqual({ status: "running", last_activity_at: null, created_at: 1000 });
+    ).toEqual({
+      status: "running",
+      last_activity_at: null,
+      created_at: 1000,
+      cancel_state: null,
+      cancel_due_at: null,
+      cancel_attempts: 0,
+      cancel_requested_at: null,
+    });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "15" });
+    ).toEqual({ value: "16" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));

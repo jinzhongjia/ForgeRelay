@@ -95,6 +95,31 @@ export function routingSourceLabelFor(raw: string): string {
   return routingSourceMeta(raw).label;
 }
 
+// --- Run/execution error codes ---------------------------------------------------
+// Human labels for stored error codes; unknown codes render raw.
+
+const ERROR_CODE_MAP: Readonly<Record<string, string>> = {
+  stopped_by_user: "已被手动停止",
+  superseded_by_newer_message: "已被新消息取代",
+  cancelled_by_panel: "已取消排队",
+  run_timeout: "运行超时",
+  startup_timeout: "启动超时",
+  step_hard_timeout: "步骤执行超时",
+  step_idle_timeout: "步骤空闲超时",
+  agent_interrupted: "Agent 被中断",
+  agent_create_failed: "Agent 创建失败",
+  agent_message_failed: "提示词发送失败",
+  workspace_restore_failed: "工作区恢复失败",
+  workspace_recovery_failed: "工作区恢复失败",
+  github_token_mint_failed: "GitHub 令牌签发失败",
+  github_token_lease_failed: "GitHub 令牌租约失败",
+};
+
+export function errorCodeLabelFor(raw: string): string {
+  const hit = ERROR_CODE_MAP[raw.trim().toLowerCase()];
+  return hit ?? raw;
+}
+
 // --- Receipt drop reasons (receipts.drop_reason) ---------------------------------
 // One mapping, reused by GitHub receipts and the inbox. Unknown reasons
 // ("others") render as the raw value.

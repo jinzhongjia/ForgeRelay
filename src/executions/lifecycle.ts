@@ -44,6 +44,8 @@ export const ACTIVITY_THROTTLE_MS = 60_000;
 export type ExecutionStatus =
   "pending" | "spawning" | "running" | "succeeded" | "failed" | "cancelled";
 
+export type ExecutionCancelState = "pending" | "sent" | "done" | "failed" | "skipped";
+
 export interface LaunchIntent {
   runId?: string;
   stepRunId?: string;
@@ -85,6 +87,10 @@ export interface ExecutionRecord {
   error: string | null;
   createdAt: number;
   updatedAt: number;
+  cancelState: ExecutionCancelState | null;
+  cancelDueAt: number | null;
+  cancelAttempts: number;
+  cancelRequestedAt: number | null;
 }
 
 interface ExecutionRow {
@@ -106,12 +112,17 @@ interface ExecutionRow {
   error: string | null;
   created_at: number;
   updated_at: number;
+  cancel_state?: string | null;
+  cancel_due_at?: number | null;
+  cancel_attempts?: number;
+  cancel_requested_at?: number | null;
 }
 
 const EXECUTION_COLUMNS =
   "id, run_id, step_run_id, daemon_id, status, agent_id, workspace_id, agent_session_id, launch_intent, " +
   "completion_token_hash, startup_deadline_at, idle_deadline_at, hard_deadline_at, " +
-  "summary, error, created_at, updated_at, last_activity_at";
+  "summary, error, created_at, updated_at, last_activity_at, cancel_state, cancel_due_at, " +
+  "cancel_attempts, cancel_requested_at";
 
 export function parseLaunchIntent(text: string): LaunchIntent {
   try {
@@ -146,6 +157,10 @@ export function rowToExecution(row: ExecutionRow): ExecutionRecord {
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    cancelState: (row.cancel_state ?? null) as ExecutionCancelState | null,
+    cancelDueAt: row.cancel_due_at ?? null,
+    cancelAttempts: row.cancel_attempts ?? 0,
+    cancelRequestedAt: row.cancel_requested_at ?? null,
   };
 }
 
@@ -307,6 +322,13 @@ export function tryExtendExecutionDeadline(ctx: HubContext, executionId: string)
 
 /** Error code stored on runs/executions superseded by a newer steering message. */
 export const SUPERSEDED_REASON = "superseded_by_newer_message";
+/** Error code stored on runs/executions stopped manually from the panel (issue #25). */
+export const STOPPED_BY_USER_REASON = "stopped_by_user";
+
+export interface SupersedeExecutionOptions {
+  /** Keep an in-flight create_agent RPC answerable so a manual stop can cancel the agent it creates. */
+  preserveCreateAgent?: boolean;
+}
 
 export interface SupersededExecution {
   executionId: string;
@@ -326,6 +348,7 @@ export function supersedeLiveExecutionsInTransaction(
   ctx: HubContext,
   executionIds: readonly string[],
   reason: string = SUPERSEDED_REASON,
+  options: SupersedeExecutionOptions = {},
 ): SupersededExecution[] {
   const now = ctx.now();
   const results: SupersededExecution[] = [];
@@ -346,10 +369,20 @@ export function supersedeLiveExecutionsInTransaction(
       now,
       execution.stepRunId,
     );
-    ctx.sql.run(
-      "UPDATE pending_rpcs SET status = 'lost' WHERE execution_id = ? AND status = 'sent'",
-      executionId,
-    );
+    if (options.preserveCreateAgent === true) {
+      // Manual stop (issue #25): a sent create_agent_request stays answerable
+      // so its late response can attach the agent/workspace ids and then be
+      // cancelled; every other in-flight RPC is dropped as usual.
+      ctx.sql.run(
+        "UPDATE pending_rpcs SET status = 'lost' WHERE execution_id = ? AND status = 'sent' AND kind != 'create_agent'",
+        executionId,
+      );
+    } else {
+      ctx.sql.run(
+        "UPDATE pending_rpcs SET status = 'lost' WHERE execution_id = ? AND status = 'sent'",
+        executionId,
+      );
+    }
     let runTransitioned = false;
     const runRow = ctx.sql.one<{ status: string }>(
       "SELECT status FROM trigger_runs WHERE id = ?",
@@ -637,6 +670,42 @@ const RUN_TERMINAL_STATUSES = new Set([
 /** Delay before the scheduler retries a next-step dispatch (F3). */
 export const NEXT_STEP_RETRY_DELAY_MS = 60_000;
 
+/**
+ * Release GitHub token leases for a terminal execution, keeping a continued
+ * session's scoped lease until its last active execution finishes.
+ */
+export function releaseLeasesForTerminalExecution(
+  ctx: HubContext,
+  execution: ExecutionRecord,
+): void {
+  if (execution.agentSessionId !== null) {
+    const remaining = sessionActiveExecutionIds(ctx, execution.agentSessionId);
+    if (remaining.length === 0) {
+      for (const row of listSessionExecutions(ctx, execution.agentSessionId)) {
+        releaseLease(ctx, row.id);
+      }
+    }
+  } else {
+    releaseLease(ctx, execution.id);
+  }
+}
+
+/** Record the durable workspace auto-archive decision (failure never fails the run). */
+export function planArchiveForTerminalExecution(
+  ctx: HubContext,
+  execution: ExecutionRecord,
+  options: FinalizeExecutionOptions = {},
+): void {
+  try {
+    planWorkspaceArchive(ctx, execution, options);
+  } catch (archiveError) {
+    ctx.log("warn", "execution.archive_plan_failed", {
+      executionId: execution.id,
+      error: archiveError instanceof Error ? archiveError.message : String(archiveError),
+    });
+  }
+}
+
 export interface FinalizeExecutionOptions {
   /** MCP finish: the agent is still finishing its turn, so archive waits for idle. */
   agentReported?: boolean;
@@ -771,29 +840,13 @@ async function finalizeExecution(
   // A continued agent shares the creation execution's scoped token while
   // other turns on the same session are still active, so keep the lease
   // until the last active execution in the session finishes.
-  if (execution.agentSessionId !== null) {
-    const remaining = sessionActiveExecutionIds(ctx, execution.agentSessionId);
-    if (remaining.length === 0) {
-      for (const row of listSessionExecutions(ctx, execution.agentSessionId)) {
-        releaseLease(ctx, row.id);
-      }
-    }
-  } else {
-    releaseLease(ctx, executionId);
-  }
+  releaseLeasesForTerminalExecution(ctx, execution);
 
   // Workspace auto-archive (issue #3): record the decision durably; the
   // request is sent by the dispatcher's archive sweep once the run is
   // terminal (and, for agent-reported completions, after the agent idles).
   // Archive problems are logged and never change the run outcome.
-  try {
-    planWorkspaceArchive(ctx, execution, options);
-  } catch (archiveError) {
-    ctx.log("warn", "execution.archive_plan_failed", {
-      executionId: execution.id,
-      error: archiveError instanceof Error ? archiveError.message : String(archiveError),
-    });
-  }
+  planArchiveForTerminalExecution(ctx, execution, options);
 
   if (runFinal && !outcome.runAlreadyTerminal) {
     // First delivery is attempted immediately, after the terminal transaction
@@ -1085,3 +1138,5 @@ export function nextRunDeadlineAt(ctx: HubContext): number | null {
   if (row === undefined || row.earliest === null) return null;
   return row.earliest;
 }
+
+export { stopRun } from "./stop";

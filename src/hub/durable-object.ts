@@ -44,6 +44,7 @@ import {
 import { handleDeviceRequest } from "../api/device";
 import { handleV1Request } from "../api/v1";
 import { handlePanel } from "../panel/router";
+import { stopRun } from "../executions/stop";
 import type { PanelDeps, PanelServices } from "../panel/services";
 import { pickCurrentSocket } from "./socket-select";
 import { setRepositoryEnabled as setGithubRepositoryEnabled, syncGitHub } from "./github-sync";
@@ -698,6 +699,7 @@ export class HubDO extends DurableObject<Env> {
         // cancelQueuedRun enqueued atomically; failures stay pending.
         if (cancelled) await processDueNotifications(hub);
       },
+      stopRun: (runId, actor) => stopRun(hub, runId, actor),
       replayReceipt: async (receiptId) => {
         replayReceipt(hub, receiptId);
       },

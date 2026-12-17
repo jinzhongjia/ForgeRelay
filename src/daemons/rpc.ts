@@ -20,6 +20,7 @@ import {
   getExecution,
   handleAgentSnapshot,
   isTerminalExecutionStatus,
+  STOPPED_BY_USER_REASON,
   supersedeLiveExecutionsInTransaction,
   type ExecutionRecord,
 } from "../executions/lifecycle";
@@ -29,6 +30,15 @@ import {
   processWorkspaceArchives,
   recordArchiveResponse,
 } from "../executions/archive";
+import {
+  CANCEL_RPC_KIND,
+  CANCEL_RPC_TIMEOUT_MS,
+  nextCancelTimerAt,
+  processAgentCancels,
+  recordCancelResponse,
+  recordStoppedCreateWithoutAgent,
+  type CancelSender,
+} from "../executions/agent-cancel";
 
 // Persisted daemon RPCs (design §9 I8, plan §5). A pending_rpc row is
 // written BEFORE the frame is sent; the response is matched later from the
@@ -421,6 +431,14 @@ export async function sendCreateAgentRequest(
 
 /** Alias. */
 export const resendCreateAgent = sendCreateAgentRequest;
+
+function isStoppedCancelAwaitingCreate(execution: ExecutionRecord): boolean {
+  return (
+    execution.status === "cancelled" &&
+    execution.error === STOPPED_BY_USER_REASON &&
+    execution.cancelState === "pending"
+  );
+}
 
 /**
  * Fixed instruction block appended to every delivered agent prompt (Fix 5):
@@ -896,6 +914,39 @@ export function runWorkspaceArchives(ctx: HubContext, daemonId?: string): void {
   }
 }
 
+/** Send one daemon control `cancel_agent_request` (issue #25). */
+export function sendCancelAgentRequest(
+  ctx: HubContext,
+  daemonId: string,
+  agentId: string,
+  executionId: string,
+): string | null {
+  return sendRpc(
+    ctx,
+    daemonId,
+    CANCEL_RPC_KIND,
+    { type: "cancel_agent_request", agentId },
+    executionId,
+    CANCEL_RPC_TIMEOUT_MS,
+  );
+}
+
+const agentCancelSender: CancelSender = sendCancelAgentRequest;
+
+/** Send every owed + due agent cancel (optionally for one daemon). */
+export async function runAgentCancels(ctx: HubContext, daemonId?: string): Promise<void> {
+  try {
+    await processAgentCancels(ctx, agentCancelSender, daemonId);
+  } catch (error) {
+    ctx.log("warn", "execution.cancel_sweep_failed", {
+      ...(daemonId !== undefined ? { daemonId } : {}),
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export { nextCancelTimerAt };
+
 function markExecutionRunning(ctx: HubContext, execution: ExecutionRecord): void {
   if (execution.status !== "spawning" && execution.status !== "pending") return;
   const now = ctx.now();
@@ -1011,12 +1062,26 @@ export async function resolveRpc(
   const isCreateFailed = type === "status" && payload["status"] === "agent_create_failed";
 
   if (pending.kind === "create_agent") {
+    const pendingExecution =
+      pending.executionId === null ? undefined : getExecution(ctx, pending.executionId);
+    const stoppedCancelPending =
+      pendingExecution !== undefined && isStoppedCancelAwaitingCreate(pendingExecution);
     if (isCreateFailed) {
+      if (stoppedCancelPending && pending.executionId !== null) {
+        recordStoppedCreateWithoutAgent(ctx, pending.executionId);
+        runWorkspaceArchives(ctx, daemonId);
+        return true;
+      }
       await handleCreateFailure(ctx, pending, payload, genericError);
       return true;
     }
     if (isRpcError || genericError !== null || acceptedFalse) {
       if (pending.executionId !== null) {
+        if (stoppedCancelPending) {
+          recordStoppedCreateWithoutAgent(ctx, pending.executionId);
+          runWorkspaceArchives(ctx, daemonId);
+          return true;
+        }
         const execution = getExecution(ctx, pending.executionId);
         if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {
           await failExecution(ctx, execution.id, genericError ?? "agent_create_failed");
@@ -1032,6 +1097,11 @@ export async function resolveRpc(
     const agentId = agent === null ? null : stringField(agent, "id");
     if (agentId === null || pending.executionId === null) {
       if (pending.executionId !== null) {
+        if (stoppedCancelPending) {
+          recordStoppedCreateWithoutAgent(ctx, pending.executionId);
+          runWorkspaceArchives(ctx, daemonId);
+          return true;
+        }
         const execution = getExecution(ctx, pending.executionId);
         if (execution !== undefined && !isTerminalExecutionStatus(execution.status)) {
           await failExecution(ctx, execution.id, "agent_create_failed");
@@ -1100,6 +1170,14 @@ export async function resolveRpc(
       // F4: watch/subscribe BEFORE the prompt; the prompt is sent only
       // after the subscription RPCs are answered (completeWatchFetch).
       await continueWatch(ctx, execution.id);
+    }
+    if (execution.status === "cancelled" && execution.error === STOPPED_BY_USER_REASON) {
+      // Issue #25: the agent now exists (or the late answer arrived); the
+      // stopped execution never sends a prompt. Send the owed cancel (or
+      // skip permanently if a newer turn owns this session) and let an
+      // auto-archive workspace proceed once the cancel is final.
+      await runAgentCancels(ctx, execution.daemonId);
+      runWorkspaceArchives(ctx, daemonId);
     }
     return true;
   }
@@ -1227,6 +1305,30 @@ export async function resolveRpc(
         : { ok: true },
       daemonId,
     );
+    return true;
+  }
+
+  if (pending.kind === CANCEL_RPC_KIND) {
+    if (pending.executionId === null) return true;
+    // Any answer is final: ok -> done; rpc_error/error -> failed + warn.
+    const rejected =
+      isRpcError ||
+      genericError !== null ||
+      acceptedFalse ||
+      payload["ok"] === false ||
+      payload["success"] === false;
+    recordCancelResponse(
+      ctx,
+      pending.executionId,
+      rejected
+        ? {
+            ok: false,
+            error: genericError ?? (isRpcError ? "rpc_error" : "daemon request rejected"),
+          }
+        : { ok: true },
+      daemonId,
+    );
+    runWorkspaceArchives(ctx, daemonId);
     return true;
   }
 

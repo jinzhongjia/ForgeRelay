@@ -38,7 +38,11 @@ import { sessionActiveExecutionIds } from "./sessions";
 //   - when the agent itself reported completion (MCP finish_execution) the
 //     agent is still finishing its turn, so the archive waits for its next
 //     idle update or ARCHIVE_AGENT_FINISH_GRACE_MS, whichever comes first
-//     (upstream defers the hub action until the agent goes idle).
+//     (upstream defers the hub action until the agent goes idle);
+//   - issue #25: when a manual stop owes an agent cancel (cancel_state
+//     pending/sent), the archive waits until the cancel reaches a final
+//     state (done/failed/skipped). A workspace that only becomes known from
+//     the late create_agent response is therefore not marked skipped.
 
 export const ARCHIVE_RPC_KIND = "archive_workspace";
 export const ARCHIVE_RPC_TIMEOUT_MS = 30_000;
@@ -49,6 +53,7 @@ export const ARCHIVE_RETRY_DELAY_MS = 30_000;
 export type ArchiveState = "pending" | "sent" | "done" | "failed" | "skipped";
 
 const RUN_TERMINAL_SQL = "('succeeded', 'failed', 'timed_out', 'rejected', 'cancelled')";
+const CANCEL_FINAL_SQL = "('done', 'failed', 'skipped')";
 
 export interface ArchivePlanInput {
   id: string;
@@ -79,19 +84,28 @@ export function planWorkspaceArchive(
     return null;
   }
 
-  const current = ctx.sql.one<{ archive_state: string | null }>(
-    "SELECT archive_state FROM executions WHERE id = ?",
-    execution.id,
-  );
+  const current = ctx.sql.one<{
+    archive_state: string | null;
+    cancel_state: string | null;
+  }>("SELECT archive_state, cancel_state FROM executions WHERE id = ?", execution.id);
   if (current === undefined) return null;
   if (current.archive_state !== null) return current.archive_state as ArchiveState;
 
   const now = ctx.now();
   let state: ArchiveState = "pending";
   let dueAt: number | null = null;
+  const cancelPending = current.cancel_state === "pending" || current.cancel_state === "sent";
   if (execution.workspaceId === null || execution.workspaceId === "") {
-    state = "skipped";
-  } else if (hasActiveTurn) {
+    if (cancelPending) {
+      // Issue #25: the stopped execution's in-flight create_agent may still
+      // yield a workspace; wait for cancel to reach a final state (waking
+      // this archive then) instead of permanently skipping it now.
+      state = "pending";
+      dueAt = null;
+    } else {
+      state = "skipped";
+    }
+  } else if (hasActiveTurn || cancelPending) {
     // Another turn still steers this agent: wait (due_at NULL) until the
     // session's last active execution finishes.
     dueAt = null;
@@ -164,6 +178,7 @@ interface ArchiveRow {
   archive_state: string;
   archive_due_at: number | null;
   archive_attempts: number;
+  cancel_state: string | null;
 }
 
 function setArchive(
@@ -209,13 +224,26 @@ export function processWorkspaceArchives(
   const now = ctx.now();
   const rows = ctx.sql.all<ArchiveRow>(
     "SELECT e.id, e.daemon_id, e.workspace_id, e.agent_session_id, e.archive_state, " +
-      "e.archive_due_at, e.archive_attempts FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
+      "e.archive_due_at, e.archive_attempts, e.cancel_state FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
       `WHERE e.archive_state IN ('pending', 'sent') AND r.status IN ${RUN_TERMINAL_SQL}` +
       (daemonId !== undefined ? " AND e.daemon_id = ?" : "") +
       " ORDER BY e.updated_at ASC, e.id ASC",
     ...(daemonId !== undefined ? [daemonId] : []),
   );
   for (const row of rows) {
+    // Issue #25: a manual stop cancels the agent before archiving; wait for
+    // the cancel to settle (its final transition wakes archive_due_at).
+    if (
+      row.cancel_state !== null &&
+      row.cancel_state !== "done" &&
+      row.cancel_state !== "failed" &&
+      row.cancel_state !== "skipped"
+    ) {
+      if (row.archive_state === "pending" && row.archive_due_at !== null) {
+        setArchive(ctx, row.id, "pending", "pending", null);
+      }
+      continue;
+    }
     let attempts = row.archive_attempts;
     if (row.archive_state === "sent") {
       const inFlight = ctx.sql.one<{ request_id: string }>(
@@ -306,7 +334,8 @@ export function recordArchiveResponse(
 export function nextArchiveTimerAt(ctx: HubContext): number | null {
   const row = ctx.sql.one<{ earliest: number | null }>(
     "SELECT MIN(e.archive_due_at) AS earliest FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
-      `WHERE e.archive_state = 'pending' AND e.archive_due_at IS NOT NULL AND r.status IN ${RUN_TERMINAL_SQL}`,
+      `WHERE e.archive_state = 'pending' AND e.archive_due_at IS NOT NULL AND r.status IN ${RUN_TERMINAL_SQL} ` +
+      `AND (e.cancel_state IS NULL OR e.cancel_state IN ${CANCEL_FINAL_SQL})`,
   );
   if (row === undefined || row.earliest === null) return null;
   return row.earliest;

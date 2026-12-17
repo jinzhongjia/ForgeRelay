@@ -527,6 +527,11 @@ export interface CancelRunResponse {
   runId: string;
 }
 
+export interface StopRunResponse {
+  ok: true;
+  runId: string;
+}
+
 // --- GitHub --------------------------------------------------------------------
 
 export interface GithubInstallation {

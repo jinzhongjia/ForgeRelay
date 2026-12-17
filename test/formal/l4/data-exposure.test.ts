@@ -303,6 +303,10 @@ const EXPECTED: Record<string, TableSpec> = {
       "archive_due_at",
       "archive_attempts",
       "last_activity_at",
+      "cancel_state",
+      "cancel_due_at",
+      "cancel_attempts",
+      "cancel_requested_at",
     ],
     api: [
       "id",

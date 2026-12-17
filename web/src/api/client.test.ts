@@ -40,6 +40,21 @@ describe("api client mutations", () => {
     expect(JSON.parse(String(init.body))).toEqual({ execute: true });
   });
 
+  it("stopRun posts to /runs/:id/stop with JSON + CSRF", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      return fakeResponse(200, { ok: true, runId: "run/1" });
+    }) as typeof fetch;
+    const client = createApiClient({ fetchFn, onUnauthorized: () => undefined });
+
+    await expect(client.stopRun("run/1")).resolves.toEqual({ ok: true, runId: "run/1" });
+    expect(calls[0]!.url).toBe("/panel/api/runs/run%2F1/stop");
+    expect(calls[0]!.init.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({});
+    expect((calls[0]!.init.headers as Record<string, string>)["x-forge-csrf"]).toBe("1");
+  });
+
   it("GET sends no CSRF header and no body", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {

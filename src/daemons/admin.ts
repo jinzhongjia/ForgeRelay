@@ -242,3 +242,4 @@ export function listDaemonQueue(ctx: HubContext, daemonId: string): DaemonQueueI
 }
 
 export { getDaemonRow };
+export { stopRun } from "../executions/stop";

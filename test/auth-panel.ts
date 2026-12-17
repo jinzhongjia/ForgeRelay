@@ -44,6 +44,9 @@ export function makeStubServices(ctx: TestContext): StubServices {
     },
     async setDaemonMaxConcurrent() {},
     async cancelQueuedRun() {},
+    async stopRun() {
+      return false;
+    },
     async replayReceipt() {},
     async simulate() {
       return {};

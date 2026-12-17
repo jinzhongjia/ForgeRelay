@@ -1,7 +1,12 @@
 import type { RunDetailResponse } from "../../../src/panel/api/types";
-import { render } from "solid-js/web";
-import { describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { MemoryRouter, Route } from "@solidjs/router";
+import type { MemoryHistory } from "@solidjs/router";
+import { render as renderSolid } from "solid-js/web";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { errorCodeLabelFor } from "../ui/status";
 import {
+  ActivityDetailPage,
   agentLabel,
   buildTimeline,
   parseRunContext,
@@ -217,11 +222,187 @@ describe("run context", () => {
 
   it("shows the text with real line breaks, as text only, and folds the record", () => {
     const root = document.createElement("div");
-    const dispose = render(() => <RunContext context={stored} />, root);
+    const dispose = renderSolid(() => <RunContext context={stored} />, root);
     expect(root.querySelector("pre")?.textContent).toBe('Title: t\n\nline 1\n<img src="x">');
     expect(root.querySelector("img")).toBeNull();
     expect(root.querySelector("details")?.open).toBe(false);
     expect(root.querySelector("details pre")?.textContent).toContain('"number": 593');
     dispose();
+  });
+});
+
+function executionSummary(status: string) {
+  return {
+    id: "exec-1",
+    status,
+    daemonId: "daemon-1",
+    agentId: "agent-1",
+    workspaceId: "ws-1",
+    agent: { provider: "claude", model: "sonnet", mode: null, thinkingOptionId: null },
+    startupDeadlineAt: 1_700_000_100_000,
+    idleDeadlineAt: null,
+    hardDeadlineAt: 1_700_003_600_000,
+    lastActivityAt: null,
+    summary: null,
+    error: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_001_000,
+  };
+}
+
+function makeHistory(initial: string): MemoryHistory {
+  let current = initial;
+  const listeners = new Set<(value: string) => void>();
+  return {
+    get: () => current,
+    set: ({ value }) => {
+      current = value;
+      for (const listener of listeners) listener(value);
+    },
+    go: () => undefined,
+    listen: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+function fakeResponse(status: number, body: unknown): Response {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+describe("ActivityDetail manual stop action", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("running run: stop button confirms the consequence text, posts /stop, refetches and shows Chinese stopped_by_user", async () => {
+    let stopped = false;
+    let getCalls = 0;
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, init });
+        if (url === "/panel/api/runs/run-1/stop" && init?.method === "POST") {
+          stopped = true;
+          return fakeResponse(200, { ok: true, runId: "run-1" });
+        }
+        if (url === "/panel/api/runs/run-1") {
+          getCalls += 1;
+          const detail = detailWith({
+            status: stopped ? "cancelled" : "running",
+            dispatchedAt: 1_700_000_000_000,
+            startedAt: 1_700_000_001_000,
+            finishedAt: stopped ? 1_700_000_005_000 : null,
+          });
+          detail.executions = [
+            {
+              ...executionSummary(stopped ? "cancelled" : "running"),
+              error: stopped ? "stopped_by_user" : null,
+            },
+          ];
+          if (stopped) detail.run.error = "stopped_by_user";
+          return fakeResponse(200, detail);
+        }
+        return fakeResponse(404, { error: { code: "not_found", message: "not found" } });
+      }),
+    );
+
+    render(() => (
+      <MemoryRouter history={makeHistory("/activity/run-1")}>
+        <Route path="/activity/:runId" component={ActivityDetailPage} />
+      </MemoryRouter>
+    ));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "停止" })).not.toBeNull();
+    });
+    expect(screen.queryByRole("button", { name: "取消排队" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "确认停止" })).not.toBeNull();
+    });
+    const dialogText = document.body.textContent ?? "";
+    expect(dialogText).toContain("Agent 会被中断");
+    expect(dialogText).toContain("未完成的工作会保留在工作区");
+    expect(dialogText).toContain("后续步骤不会再启动");
+
+    fireEvent.click(screen.getByRole("button", { name: "确认停止" }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("已被手动停止");
+    });
+    const stopCall = calls.find((call) => call.url === "/panel/api/runs/run-1/stop");
+    expect(stopCall?.init?.method).toBe("POST");
+    expect(JSON.parse(String(stopCall?.init?.body))).toEqual({});
+    expect(getCalls).toBeGreaterThanOrEqual(2);
+    expect(document.body.textContent).not.toContain("stopped_by_user");
+  });
+
+  it("queued/accepted keeps 取消排队 without live execution, and shows 停止 instead when a live execution exists", async () => {
+    const details: Record<string, RunDetailResponse> = {
+      "run-queued": detailWith({
+        status: "queued",
+        dispatchedAt: null,
+        startedAt: null,
+        finishedAt: null,
+      }),
+      "run-live": {
+        ...detailWith({
+          status: "accepted",
+          dispatchedAt: 1_700_000_000_000,
+          startedAt: null,
+          finishedAt: null,
+        }),
+        executions: [executionSummary("spawning")],
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const match = /^\/panel\/api\/runs\/(.+)$/u.exec(String(input));
+        const run = match?.[1] ?? "";
+        return fakeResponse(200, details[run] ?? details["run-queued"]);
+      }),
+    );
+
+    const { unmount } = render(() => (
+      <MemoryRouter history={makeHistory("/activity/run-queued")}>
+        <Route path="/activity/:runId" component={ActivityDetailPage} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "取消排队" })).not.toBeNull();
+    });
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
+    unmount();
+
+    render(() => (
+      <MemoryRouter history={makeHistory("/activity/run-live")}>
+        <Route path="/activity/:runId" component={ActivityDetailPage} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "停止" })).not.toBeNull();
+    });
+    expect(screen.queryByRole("button", { name: "取消排队" })).toBeNull();
+  });
+});
+
+describe("error code labels", () => {
+  it("translates stopped_by_user to readable Chinese and leaves unknown codes raw", () => {
+    expect(errorCodeLabelFor("stopped_by_user")).toBe("已被手动停止");
+    expect(errorCodeLabelFor("stopped_by_user")).not.toContain("stopped_by_user");
+    expect(errorCodeLabelFor("some_new_code")).toBe("some_new_code");
   });
 });

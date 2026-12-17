@@ -154,6 +154,7 @@ async function main() {
   const daemon = {
     createAgentRequests: [],
     promptRequests: [],
+    cancelRequests: [],
     workspaceTitleFrames: [],
     frames: [],
     // Completion auth captured from create_agent_request mcpServers.hub.
@@ -542,6 +543,22 @@ async function main() {
                 },
               }),
             );
+          } else if (message?.type === "cancel_agent_request") {
+            daemon.cancelRequests.push(message);
+            ws.send(
+              JSON.stringify({
+                type: "session",
+                message: {
+                  type: "cancel_agent_response",
+                  payload: {
+                    requestId: message.requestId,
+                    agentId: message.agentId,
+                    agent: null,
+                    error: null,
+                  },
+                },
+              }),
+            );
           } else if (message?.type === "workspace.title.set.request") {
             // F18: persisted RPC, failure ignored by the hub.
             daemon.workspaceTitleFrames.push(message);
@@ -805,6 +822,168 @@ async function main() {
         `expected ${before} create_agent_request(s), got ${daemon.createAgentRequests.length}`,
       );
     });
+
+    // (g2) manual stop from the panel -------------------------------------
+    await step(
+      "(g2) POST /runs/:id/stop cancels the live run, sends cancel_agent and posts the Chinese stop comment with -1",
+      async () => {
+        const deliveryId2 = randomUUID();
+        const rawPayload2 = JSON.stringify({
+          action: "created",
+          issue: {
+            number: 2,
+            title: "Stop me",
+            body: "A second task.",
+            html_url: "https://github.com/tester/repo/issues/2",
+            user: { login: "tester" },
+            author_association: "OWNER",
+            labels: [],
+          },
+          comment: {
+            id: 556,
+            body: "@forge stop me",
+            html_url: "https://github.com/tester/repo/issues/2#issuecomment-556",
+            user: { login: "tester" },
+            author_association: "OWNER",
+          },
+          repository: { id: 100, full_name: "tester/repo" },
+          installation: { id: 1 },
+          sender: { login: "tester", type: "User" },
+        });
+        const signature2 = `sha256=${createHmac("sha256", webhookSecret).update(rawPayload2, "utf8").digest("hex")}`;
+        const res2 = await fetch(`${base}/webhook`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-github-event": "issue_comment",
+            "x-github-delivery": deliveryId2,
+            "x-hub-signature-256": signature2,
+          },
+          body: rawPayload2,
+        });
+        const text2 = await res2.text();
+        assert(
+          res2.ok && JSON.parse(text2).status === "accepted",
+          `second webhook failed: ${res2.status} ${text2.slice(0, 300)}`,
+        );
+        await waitFor(
+          () => daemon.createAgentRequests.length >= 2 && daemon.promptRequests.length >= 2,
+          15_000,
+          "second run create + prompt frames",
+        );
+        let runId2 = null;
+        await waitFor(
+          async () => {
+            const runsRes = await panelGetJson(base, "/panel/api/runs", { cookie: sessionCookie });
+            if (!runsRes.ok) return false;
+            const body = await runsRes.json().catch(() => null);
+            const run = Array.isArray(body?.runs)
+              ? body.runs.find((r) => r.itemNumber === 2)
+              : undefined;
+            if (run !== undefined && run.status === "running") {
+              runId2 = run.id;
+              return true;
+            }
+            return false;
+          },
+          15_000,
+          "second run to be running",
+        );
+        const stopRes = await panelPostJson(
+          base,
+          `/panel/api/runs/${encodeURIComponent(runId2)}/stop`,
+          {},
+          { cookie: sessionCookie },
+        );
+        const stopText = await stopRes.text();
+        assert(stopRes.status === 200, `stop failed: ${stopRes.status} ${stopText.slice(0, 300)}`);
+        assert(JSON.parse(stopText).ok === true, `unexpected stop body: ${stopText.slice(0, 200)}`);
+        await waitFor(
+          () => daemon.cancelRequests.length >= 1,
+          15_000,
+          "cancel_agent_request frame",
+        );
+        assert(
+          daemon.cancelRequests[0].agentId === AGENT_ID,
+          `cancel frame agentId was ${daemon.cancelRequests[0].agentId}`,
+        );
+        let detailText = "";
+        await waitFor(
+          async () => {
+            const r = await panelGetJson(base, `/panel/api/runs/${encodeURIComponent(runId2)}`, {
+              cookie: sessionCookie,
+            });
+            if (!r.ok) return false;
+            detailText = await r.text();
+            const parsed = JSON.parse(detailText);
+            return parsed.run?.status === "cancelled" && parsed.run?.error === "stopped_by_user";
+          },
+          15_000,
+          "run detail after stop",
+        );
+        const detail = JSON.parse(detailText);
+        assert(
+          detail.run.status === "cancelled" && detail.run.error === "stopped_by_user",
+          `unexpected stopped run: ${JSON.stringify(detail.run)}`,
+        );
+        assert(
+          detail.executions.every((e) => e.status === "cancelled" && e.error === "stopped_by_user"),
+          `unexpected stopped executions: ${JSON.stringify(detail.executions)}`,
+        );
+        await waitFor(
+          () =>
+            fake.requests.some(
+              (r) =>
+                r.method === "POST" &&
+                /\/issues\/2\/comments$/u.test(r.path) &&
+                typeof r.body?.body === "string" &&
+                r.body.body.includes("运行已在面板中手动停止"),
+            ),
+          15_000,
+          "Chinese stop comment on GitHub",
+        );
+        await waitFor(
+          () =>
+            fake.requests.some(
+              (r) =>
+                r.method === "POST" && r.path.includes("/reactions") && r.body?.content === "-1",
+            ),
+          15_000,
+          "-1 terminal reaction for stop",
+        );
+        const conflictRes = await panelPostJson(
+          base,
+          `/panel/api/runs/${encodeURIComponent(runId2)}/stop`,
+          {},
+          { cookie: sessionCookie },
+        );
+        const conflictText = await conflictRes.text();
+        assert(
+          conflictRes.status === 409,
+          `second stop expected 409, got ${conflictRes.status}: ${conflictText.slice(0, 200)}`,
+        );
+        const missingRes = await panelPostJson(
+          base,
+          "/panel/api/runs/no-such-run/stop",
+          {},
+          { cookie: sessionCookie },
+        );
+        const missingText = await missingRes.text();
+        assert(
+          missingRes.status === 404,
+          `missing stop expected 404, got ${missingRes.status}: ${missingText.slice(0, 200)}`,
+        );
+        const unauthStop = await panelPostJson(
+          base,
+          `/panel/api/runs/${encodeURIComponent(runId2)}/stop`,
+          {},
+        );
+        assert(
+          unauthStop.status === 401,
+          `unauthenticated stop expected 401, got ${unauthStop.status}`,
+        );
+      },
+    );
 
     // (h) SPA shell headers ------------------------------------------------
     await step(

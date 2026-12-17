@@ -68,6 +68,7 @@ import type {
   SetRepositoryEnabledResponse,
   SetWebhookEnabledRequest,
   SetWebhookEnabledResponse,
+  StopRunResponse,
   SimulateRequest,
   SimulateResponse,
   SyncGithubResponse,
@@ -438,6 +439,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       ),
     cancelRun: (runId: string): Promise<CancelRunResponse> =>
       post(`/runs/${seg(runId)}/cancel`, {}),
+    stopRun: (runId: string): Promise<StopRunResponse> => post(`/runs/${seg(runId)}/stop`, {}),
 
     github: (): Promise<GithubResponse> => get("/github"),
     syncGithub: (): Promise<SyncGithubResponse> => post("/github/sync", {}),
