@@ -106,6 +106,8 @@ describe("config generator prompt", () => {
     expect(CONFIG_SCHEMA_REFERENCE).toContain("- title:");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("- background:");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("- auto_archive:");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("- rerun_failed_ci:");
+    expect(CONFIG_SCHEMA_REFERENCE).toContain("actions: write");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("default false");
     expect(CONFIG_SCHEMA_REFERENCE).toContain("github.issue_comment_created");
   });

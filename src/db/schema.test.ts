@@ -7,6 +7,7 @@ const EXPECTED_TABLES = [
   "agent_sessions",
   "api_keys",
   "audit_log",
+  "ci_reruns",
   "config_revisions",
   "daemons",
   "delivery_checks",
@@ -50,14 +51,14 @@ function insertReceipt(sql: ReturnType<typeof nodeSql>, id: string, deliveryId: 
 }
 
 describe("schema", () => {
-  it("migrate() is idempotent and records schema_version = 19 (v2..v19)", () => {
+  it("migrate() is idempotent and records schema_version = 20 (v2..v20)", () => {
     const sql = nodeSql();
     migrate(sql);
     migrate(sql);
     migrate(sql);
 
     const meta = sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'");
-    expect(meta?.value).toBe("19");
+    expect(meta?.value).toBe("20");
 
     // v4 (auth-plan §2): own-auth tables with the specified columns.
     const columnsOf = (table: string): string[] =>
@@ -502,7 +503,7 @@ describe("schema", () => {
     });
     expect(
       migrated.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
-    ).toEqual({ value: "19" });
+    ).toEqual({ value: "20" });
     // Idempotent on the migrated DB too.
     migrate(migrated);
     expect(columns(migrated)).toEqual(columns(fresh));
@@ -522,6 +523,55 @@ describe("schema", () => {
       .all<{ name: string }>("PRAGMA table_info(device_authorizations)")
       .map((row) => row.name);
     expect(columns).toContain("token_lifetime_seconds");
+  });
+
+  it("v20 migrates from v19 by adding ci_reruns with its unique claim key and check", () => {
+    const sql = nodeSql();
+    migrate(sql);
+    // Simulate a v19 database: remove the v20 table and restore its version.
+    sql.run("DROP TABLE ci_reruns");
+    sql.run("UPDATE meta SET value = '19' WHERE key = 'schema_version'");
+    insertReceipt(sql, "pre-v20-receipt", "pre-v20-delivery");
+    migrate(sql);
+
+    expect(
+      sql.one<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'"),
+    ).toEqual({ value: "20" });
+    const columns = sql
+      .all<{ name: string }>("PRAGMA table_info(ci_reruns)")
+      .map((row) => row.name);
+    expect(columns).toEqual([
+      "id",
+      "repo_full_name",
+      "head_sha",
+      "workflow_key",
+      "workflow_run_id",
+      "run_id",
+      "execution_id",
+      "status",
+      "created_at",
+      "updated_at",
+    ]);
+    expect(sql.one("SELECT id FROM receipts WHERE id = 'pre-v20-receipt'")).toEqual({
+      id: "pre-v20-receipt",
+    });
+    const insertRerun = (id: string, status: string): void => {
+      sql.run(
+        "INSERT INTO ci_reruns (id, repo_full_name, head_sha, workflow_key, workflow_run_id, run_id, execution_id, status, created_at, updated_at) " +
+          "VALUES (?, 'owner/repo', 'abcdef', 'id:1', 10, 'run-1', 'exec-1', ?, 1000, 1000)",
+        id,
+        status,
+      );
+    };
+    insertRerun("claim-1", "requested");
+    expect(() => insertRerun("claim-2", "started")).toThrow(/UNIQUE/);
+    expect(() => insertRerun("claim-3", "bogus")).toThrow(/CHECK/);
+    // Idempotent re-run keeps the claim and accepts a valid status update.
+    sql.run("UPDATE ci_reruns SET status = 'started' WHERE id = 'claim-1'");
+    migrate(sql);
+    expect(sql.one("SELECT status FROM ci_reruns WHERE id = 'claim-1'")).toEqual({
+      status: "started",
+    });
   });
 
   it("v19 adds sent_prompt to executions and keeps existing rows NULL", () => {

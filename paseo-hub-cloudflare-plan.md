@@ -78,6 +78,7 @@ Cron（每 10 分钟）─▶ hub.reconcile()  兜底唤醒 ──────�
 | `/agent-executions/{id}/mcp`、`/agent-sessions/{id}/mcp` | agent 完成回调 / 会话工具 | 按执行/会话派生的 HMAC token（沿用 `completion-token.ts`） |
 
 两个 MCP 端点（issue #4）在 Bearer 鉴权和 JSON 解析之后、按请求选择协议纪元，不持久化任何客户端纪元状态：`initialize` 永远按旧版处理（支持 `2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`，最新优先，未知或缺失版本回退 `2025-11-25`，结果永不声明 `2026-07-28`）；其他请求若 `params._meta["io.modelcontextprotocol/protocolVersion"]` 存在或 `MCP-Protocol-Version` 头为 `2026-07-28`，则按无状态的 `2026-07-28` 校验收敛（Origin 必须属于 `PUBLIC_URL`；`Mcp-Method`、`Mcp-Name` 必填且与请求元数据镜像一致，`Mcp-Name` 支持 `=?base64?…?=` UTF-8；版本不匹配 `-32022`，`clientCapabilities` 必须为对象；仅支持 `server/discover`、`tools/list`、`tools/call`，通知返回 202；结果带 `resultType: "complete"` 与 `serverInfo`，`server/discover`/`tools/list` 带 `ttlMs`/`cacheScope`，现代纪元未知工具返回 `-32602`）。没有这些信号的请求完全保持旧版行为（`server/discover` 为方法不存在）。已鉴权的 GET/DELETE 返回 405 + `Allow: POST` 且不记录活动。两纪元共享同一套工具语义（reply 限额、live/归属检查、活动记录）；会话端点的未知工具检查不得绕过 executionId/会话归属检查，也不泄露外部执行是否存在。
+条件工具 `rerun_failed_ci` 仅在执行冻结的 `launch_intent.rerunFailedCi` 为 true 时列出（会话端点：会话中任一 live 执行带该标记时列出）；列表只是提示，每次调用都按目标执行自己的冻结 intent 复查，没有标记时与未知工具完全一致。它不接受参数（会话端点同样追加 `executionId`），未知参数返回工具错误。真正的重跑判断全部来自 Hub 服务端状态与新的 GitHub 读取，见第 4.3 节。
 
 ### 2.3 关键流程（以"评论派发修复并开 PR"为例）
 
@@ -199,7 +200,7 @@ triggers:
 | enrollment token | 32 字节随机，只存验证器，10 分钟过期，消费即删 |
 | 执行完成 token | `HMAC-SHA256(completion_secret, executionId)`，库内只存哈希；与执行一一绑定 |
 | GitHub App JWT | RS256（GitHub 协议固定），有效期 600s、`iat` 回拨 60s |
-| 安装 token | 作用域 = 触发仓库 × 触发器声明的权限；最长 1 小时；执行终态后主动撤销 |
+| 安装 token | 作用域 = 触发仓库 × 触发器声明的权限；最长 1 小时；执行终态后主动撤销。App 级权限是上限，每个 token 单独收窄（`rerun_failed_ci` 的单次重跑 token 只含该仓库 × `actions: write`，不缓存、不落库、用后即撤销） |
 | 面板登录 | Cloudflare Access + WebAuthn，策略只放行你自己的身份；Worker 校验 Access JWT |
 | 会话与 CSRF | `__Host-` Cookie、Secure、HttpOnly、SameSite=Lax；写请求校验 Origin + 自定义头 |
 
@@ -219,6 +220,7 @@ triggers:
   - `from_users`/`author_associations` 按 **PR 作者**判断，不按 `workflow_run` sender（可能只是点重跑的人）判断；未配置白名单仍是默认拒绝。
   - CI 去重是内建的：同一 `(repo, PR, head SHA, workflow, trigger)` 只分析一次，重跑失败不重复；同一提交上不同 workflow 各自触发。step 可用 `continuation: { mode: conversation }` 把同一 PR 的多次分析合并到同一会话。
   - CI 日志和 workflow 名称都由 PR 控制，和 PR 内容一样是不可信输入，`event.workflow_name` 不要放进可信指令。示例配置只做只读分析（`actions: read` + `git forge-gh run view --log-failed`），默认不改代码、不重跑 CI、不执行 PR 代码；处理外部 PR 时提示词约束不能替代隔离的机器或容器。
+  - **`rerun_failed_ci` 工具（Hub 代跑一次）**：步骤可设 `rerun_failed_ci: true`（默认 false），仅允许 `github.pull_request_ci_failed` 触发器，否则编译错误；旧编译配置缺该字段按 false 处理。dispatch 仅在该值为 true 时把 `rerunFailedCi: true` 冻结进 `launch_intent`、把 `rerun_failed_ci` 加入 `toolPolicy.preapproved`，并把它加入 continuation fingerprint（为 false 时不加入，既有 fingerprint 不变）。设置后提示词末尾追加一句固定说明（只对非 PR 原因导致的失败使用、至多一次、不等新 run、在总结里说明是否已启动重跑），未设置时提示词逐字节不变。编译时对 `github.permissions.actions: write` 给出警告（agent 将能取消/删除 run、禁用和触发 workflow），建议用 `rerun_failed_ci: true` 代替。工具不带参数；服务端只信执行→trigger_runs 的 repo、installation id、item_number 和 context 的 headSha/workflowRunId/workflowRunAttempt，校验执行/run 仍 live、触发事件是 CI 事件、值均为正安全整数/hex SHA；随后 `getPullRequest` 要求 PR 仍 open 且当前 head SHA 等于分析时 SHA（否则拒绝并提示 "the PR has newer commits"），`getWorkflowRun` 要求 completed、failure/timed_out、event 为 pull_request、head SHA 一致且 `run_attempt` 仍等于分析时的 attempt（不同 attempt 说明已有人重跑过，拒绝）；响应形状严格校验。`ci_reruns` 表（v20，`UNIQUE(repo_full_name, head_sha, workflow_key)`，repo/SHA 转小写，workflow_key 沿用 CI 去重 key 生成方式）在任何异步之后、API 调用之前在事务内复查执行仍 live 并占位，并发或重复调用返回 "already re-run once" 且不会发第二次 POST。占位后用 `mintScopedToken` 只为本仓库申请完全等于 `{actions: "write"}` 的临时 token（绝不用缓存的安装 token），只发一次 `POST /repos/{repo}/actions/runs/{id}/rerun-failed-jobs`（不自动重试），`finally` 中尽力撤销（撤销失败不改变结果；token 不存储也不使用 token_leases，自然过期兜底）。2xx 记为 `started`；确定的 4xx 释放占位并返回固定文案（403 或权限导致的 mint 失败提示 GitHub App 缺少 Actions write 权限）；网络错误、超时或 5xx 结果未知，占位保留为 `failed` 以防跑第二次，并告知调用方结果未知。响应和日志只用既有 failure helpers 的固定文案，不透传上游响应体。每次尝试写审计 `ci.rerun`（actor `execution:<id>`、target 为 run id、detail 含 repo/workflowRunId/status）。agent 的 GitHub 凭据端点仍只发步骤声明的权限（例如 `actions: read`）。保留期删除 90 天前的 `ci_reruns` 行；调试导出白名单包含该表全部列（无 token）。同一 workflow/head SHA 的新 attempt 仍被现有 CI 去重 key 覆盖，不会再次自动分析。
 - **编辑后的评论不触发**：只处理 `created`，避免"先发无害评论、通过后再编辑"的情况。
 - **提示注入**：外部文本一律视为不可信。需要注意，白名单用户在别人开的 issue 下评论时，agent 仍会读到那个 issue 的正文。review 类触发器默认 read-only 模式加最小 GitHub 权限，修复类触发器只在你自己的仓库上开启。
 
@@ -256,8 +258,9 @@ triggers:
 | `installation_token_cache` | 主键 `installation_id` | 安装 token 缓存，提前 60s 刷新 |
 | `delivery_checks` | 主键 `delivery_id` | 投递对账已处理过的条目 |
 | `audit_log` | 自增主键 | 审计 |
+| `ci_reruns` | `UNIQUE(repo_full_name, head_sha, workflow_key)`（repo/SHA 小写） | v20：Hub `rerun_failed_ci` 至多一次重跑凭据（无 token），状态 `requested`/`started`/`failed`；90 天保留期 |
 
-存储上限：DO SQLite 单对象上限远大于本场景用量；回执保留 7 天，运行记录保留 90 天，由 Alarm 清理。备份：面板提供整库导出（JSON），恢复时导入新 DO，Secrets 不变即可继续验证凭证。
+存储上限：DO SQLite 单对象上限远大于本场景用量；回执保留 7 天，运行记录与 `ci_reruns` 保留 90 天，由 Alarm 清理。备份：面板提供整库导出（JSON），恢复时导入新 DO，Secrets 不变即可继续验证凭证。
 
 ---
 
@@ -379,7 +382,9 @@ Hub 在发送给 agent 的提示词里附加的内容必须可见、可追溯，
   - `step`：步骤模板渲染后的提示词（`launch_intent.prompt`），不做任何改写。
   - `suffix`：`\n\n` 后接固定 Hub 说明（完成/回复工具、回复语言、提交与 PR 不写 AI 署名）；若执行的
     `github` intent 有有效权限（`githubPermissionsFromIntent` 非空；空 permissions 对象不算），再追加 GitHub
-    凭据使用说明。永远附加，不再根据提示词里是否包含标记句跳过；文本永远从 `launch_intent.prompt` 重新拼装，
+    凭据使用说明；若冻结意图 `rerunFailedCi` 为 true，再追加一句关于 `rerun_failed_ci` 工具的固定说明
+    （仅用于非 PR 原因导致的失败、至多一次、不等新 run、总结里说明是否已启动重跑），为 false 或缺失时逐字节不变。
+    永远附加，不再根据提示词里是否包含标记句跳过；文本永远从 `launch_intent.prompt` 重新拼装，
     因此重发不会重复附加。
 - **单一来源与持久化**：拼装在纯模块 `src/executions/prompt.ts`（`composeAgentPrompt` / `hubToolInstructions`），
   发送与面板预览共用。首次发送前把 `{prefix, step, suffix}` 写入 `executions.sent_prompt`（迁移 v19，TEXT JSON，
@@ -421,7 +426,7 @@ Hub 在发送给 agent 的提示词里附加的内容必须可见、可追溯，
 
 - **wrangler 绑定**：HubDO（SQLite 类）、Workers AI（`ai` 绑定）、Static Assets、Cron `*/10 * * * *`、Secrets（webhook secret、pepper、completion secret、GitHub App 私钥）。
 - **自定义域名**：`hub.你的域名`。WebSocket 路径与 enrollment 返回的地址必须同 host 同协议（daemon 侧 `ensureWebSocketMatchesHubOrigin` 会校验）。
-- **GitHub App**：订阅 Issues、Issue comment、Pull request、Pull request review、Pull request review comment；需要 PR CI 失败自动分析时再订阅 Workflow run，并授予 Actions: read。权限变更必须由 App 所有者在安装页接受；安装到目标账号并勾选仓库。面板 GitHub 页会提示缺少 Actions: read 或 Workflow run 订阅的安装。
+- **GitHub App**：订阅 Issues、Issue comment、Pull request、Pull request review、Pull request review comment；需要 PR CI 失败自动分析时再订阅 Workflow run，并授予 Actions: read。若要在 CI 分析步骤启用 `rerun_failed_ci: true`，App 还需要 Actions: write（App 级权限是上限，Hub 每次重跑仍只签发该仓库 × `actions: write` 的临时 token，agent 自己永远拿不到 Actions: write）。权限变更必须由 App 所有者在安装页接受；安装到目标账号并勾选仓库。面板 GitHub 页会提示缺少 Actions: read 或 Workflow run 订阅的安装。
 - **设备配对**：每台设备执行 `paseo hub connect https://hub.你的域名 --enroll <code>`。
 - **上线顺序**：部署 Worker 与 HubDO → 配置 GitHub App → 在面板里编写配置并用模拟器验证 → 配对设备并授予 `hub.execute` → 在测试仓库里端到端验收（第 11 节全部通过）→ 接入真实仓库。
 - **回滚**：Worker 用 `wrangler rollback`；DO SQLite 迁移只做加表/加列；配置回滚在面板里选历史版本"设为生效"。

@@ -767,3 +767,82 @@ describe("pull request lookup for workflow_run resolution", () => {
     expect(first.searchParams.get("per_page")).toBe("100");
   });
 });
+
+describe("workflow run lookup and hub CI rerun call", () => {
+  const runResponse = {
+    id: 980001,
+    status: "completed",
+    conclusion: "failure",
+    event: "pull_request",
+    head_sha: "1f85d4b0cde0c50c65c6498c7691a8f87d67a0ba",
+    run_attempt: 2,
+    workflow_id: 555,
+    path: ".github/workflows/ci.yml",
+    name: "CI",
+  };
+
+  it("getWorkflowRun validates and maps the REST shape; 404 and malformed become null", async () => {
+    const { fetchFn, recorded } = makeFetch(() => Response.json(runResponse));
+    const client = makeClient(fetchFn);
+
+    const result = await client.getWorkflowRun(9, "owner/repo", 980001);
+    expect(result).toEqual({
+      id: 980001,
+      status: "completed",
+      conclusion: "failure",
+      event: "pull_request",
+      headSha: "1f85d4b0cde0c50c65c6498c7691a8f87d67a0ba",
+      runAttempt: 2,
+      workflowId: 555,
+      path: ".github/workflows/ci.yml",
+      name: "CI",
+    });
+    const calls = requestsTo(recorded, "/repos/owner/repo/actions/runs/980001");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[0]?.headers.get("authorization")).toBe("Bearer inst-token");
+
+    const notFound = makeFetch(() => Response.json({ message: "Not Found" }, { status: 404 }));
+    await expect(makeClient(notFound.fetchFn).getWorkflowRun(9, "owner/repo", 1)).resolves.toBe(
+      null,
+    );
+
+    const malformed = makeFetch(() =>
+      Response.json({ id: 1, status: "completed", head_sha: "", run_attempt: 0 }),
+    );
+    await expect(makeClient(malformed.fetchFn).getWorkflowRun(9, "owner/repo", 1)).resolves.toBe(
+      null,
+    );
+  });
+
+  it("rerunFailedJobs makes exactly one POST with the supplied scoped token (no retry)", async () => {
+    const { fetchFn, recorded } = makeFetch(() => new Response(null, { status: 201 }));
+    const client = makeClient(fetchFn);
+
+    await client.rerunFailedJobs("owner/repo", 980001, "scoped-actions-token");
+
+    const calls = requestsTo(recorded, "/repos/owner/repo/actions/runs/980001/rerun-failed-jobs");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.headers.get("authorization")).toBe("Bearer scoped-actions-token");
+    expect(calls[0]?.headers.get("authorization")).not.toContain("inst-token");
+    // Only the scoped-token POST reached GitHub; the client never minted or cached.
+    expect(recorded.filter((r) => r.url.endsWith("/access_tokens"))).toEqual([]);
+  });
+
+  it("rerunFailedJobs propagates a 4xx/5xx as GitHubApiError without retrying", async () => {
+    const { fetchFn, recorded } = makeFetch(() =>
+      Response.json({ message: "nope" }, { status: 403 }),
+    );
+    const client = makeClient(fetchFn);
+    const failure = await client.rerunFailedJobs("owner/repo", 980001, "scoped-actions-token").then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(GitHubApiError);
+    expect((failure as GitHubApiError).status).toBe(403);
+    expect(
+      requestsTo(recorded, "/repos/owner/repo/actions/runs/980001/rerun-failed-jobs"),
+    ).toHaveLength(1);
+  });
+});

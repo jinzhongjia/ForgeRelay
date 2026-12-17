@@ -347,6 +347,13 @@ export const StepSchema = z
      * `auto_archive: true` explicitly on new steps instead.
      */
     auto_archive: z.boolean().optional(),
+    /**
+     * Allow this CI-analysis execution to call the Hub `rerun_failed_ci`
+     * tool (Hub re-runs the failed jobs of the analysed PR CI run at most
+     * once). Valid only on `github.pull_request_ci_failed` triggers; default
+     * false.
+     */
+    rerun_failed_ci: z.boolean().optional(),
     github: AuthoredGitHubAuthoritySchema.optional(),
   })
   .strict();

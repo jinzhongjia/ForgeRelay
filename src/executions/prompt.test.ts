@@ -3,6 +3,7 @@ import {
   composeAgentPrompt,
   composedAgentPromptText,
   hubToolInstructions,
+  RERUN_FAILED_CI_INSTRUCTION,
   parseSentPrompt,
   serializeSentPrompt,
 } from "./prompt";
@@ -53,6 +54,48 @@ describe("composeAgentPrompt (issue #35)", () => {
     expect(composed.suffix).toBe(
       `\n\n${FULL_HUB_INSTRUCTIONS.replace("owner/repo#7", "owner/repo#9")}\n${GITHUB_INSTRUCTIONS}`,
     );
+  });
+
+  it("adds exactly one rerun_failed_ci sentence only when the flag is true", () => {
+    const base = composeAgentPrompt({
+      executionId: "exec-4",
+      hasSession: false,
+      stepPrompt: "step",
+      repo: "owner/repo",
+      itemNumber: 7,
+      github: false,
+    });
+    const falseFlag = composeAgentPrompt({
+      executionId: "exec-4",
+      hasSession: false,
+      stepPrompt: "step",
+      repo: "owner/repo",
+      itemNumber: 7,
+      github: false,
+      rerunFailedCi: false,
+    });
+    expect(falseFlag).toEqual(base);
+    expect(composedAgentPromptText(falseFlag)).toBe(composedAgentPromptText(base));
+
+    const enabled = composeAgentPrompt({
+      executionId: "exec-4",
+      hasSession: false,
+      stepPrompt: "step",
+      repo: "owner/repo",
+      itemNumber: 7,
+      github: false,
+      rerunFailedCi: true,
+    });
+    expect(enabled.suffix).toBe(`\n\n${FULL_HUB_INSTRUCTIONS}\n${RERUN_FAILED_CI_INSTRUCTION}`);
+    expect(enabled.suffix).toContain("rerun_failed_ci");
+    expect(enabled.suffix).toContain("not caused by the PR");
+    expect(enabled.suffix).toContain("at most once");
+    expect(enabled.suffix).toContain("do not wait for the new run");
+    expect(enabled.suffix).toContain("summary whether the re-run was started");
+    // Single fixed sentence: one period at the end, no other sentence breaks.
+    expect(RERUN_FAILED_CI_INSTRUCTION.match(/\./g)).toHaveLength(1);
+    expect(enabled.prefix).toBe(base.prefix);
+    expect(enabled.step).toBe(base.step);
   });
 
   it("uses repo or 'this task' as the task label", () => {

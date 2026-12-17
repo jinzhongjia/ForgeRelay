@@ -462,7 +462,7 @@ export function withHubToolInstructions(
   prompt: string,
   repo: string,
   itemNumber: number | null | undefined,
-  options?: { github?: boolean },
+  options?: { github?: boolean; rerunFailedCi?: boolean },
 ): string {
   return composedAgentPromptText(
     composeAgentPrompt({
@@ -472,6 +472,7 @@ export function withHubToolInstructions(
       repo,
       itemNumber,
       github: options?.github === true,
+      rerunFailedCi: options?.rerunFailedCi === true,
     }),
   );
 }
@@ -523,6 +524,7 @@ export function sendAgentPrompt(ctx: HubContext, executionId: string): string | 
       repo,
       itemNumber,
       github: githubPermissionsFromIntent(execution.launchIntent) !== null,
+      rerunFailedCi: execution.launchIntent.rerunFailedCi === true,
     });
     ctx.sql.run(
       "UPDATE executions SET sent_prompt = ? WHERE id = ?",

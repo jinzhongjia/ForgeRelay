@@ -19,7 +19,13 @@ export interface ComposeAgentPromptInput {
   repo: string;
   itemNumber: number | null | undefined;
   github: boolean;
+  /** Frozen `launch_intent.rerunFailedCi === true` (default false). */
+  rerunFailedCi?: boolean;
 }
+
+/** Fixed one-sentence instruction appended only when `rerunFailedCi` is frozen true. */
+export const RERUN_FAILED_CI_INSTRUCTION =
+  "The `rerun_failed_ci` Hub tool can request one re-run of this failed PR CI run's failed jobs — use it only when the failure was not caused by the PR (for example no runner was available), at most once, do not wait for the new run to finish, and say in your summary whether the re-run was started.";
 
 /**
  * Fixed instruction block appended to every delivered agent prompt (Fix 5):
@@ -30,7 +36,7 @@ export interface ComposeAgentPromptInput {
 export function hubToolInstructions(
   repo: string,
   itemNumber: number | null | undefined,
-  options?: { github?: boolean },
+  options?: { github?: boolean; rerunFailedCi?: boolean },
 ): string {
   const task =
     repo !== ""
@@ -47,6 +53,9 @@ export function hubToolInstructions(
       "GitHub credentials: `git push`/`git fetch` on github.com are already authenticated as the ForgeRelay GitHub App. Use `git forge-gh ...` instead of `gh ...`: the initial GH_TOKEN expires after an hour, while `forge-gh` fetches a fresh token from the Hub. Do not change git credentials or fall back to personal credentials; if GitHub authentication fails, report it.",
     );
   }
+  if (options?.rerunFailedCi === true) {
+    lines.push(RERUN_FAILED_CI_INSTRUCTION);
+  }
   return lines.join("\n");
 }
 
@@ -62,6 +71,7 @@ export function composeAgentPrompt(input: ComposeAgentPromptInput): ComposedAgen
     : "";
   const suffix = `\n\n${hubToolInstructions(input.repo, input.itemNumber, {
     github: input.github,
+    rerunFailedCi: input.rerunFailedCi === true,
   })}`;
   return { prefix, step: input.stepPrompt, suffix };
 }

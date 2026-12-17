@@ -402,6 +402,11 @@ function TriggerCard(props: {
                 if (value !== "github.pull_request_synchronized") {
                   delete target.debounce;
                 }
+                if (value !== "github.pull_request_ci_failed") {
+                  for (const rawStep of readArray(target, "steps")) {
+                    if (isRecord(rawStep)) delete rawStep["rerun_failed_ci"];
+                  }
+                }
               });
             }}
           >
@@ -716,6 +721,7 @@ function TriggerCard(props: {
                 repo: `${repo}#编号`,
                 itemNumber: null,
                 github: stepHasGithubAuthority(step()),
+                rerunFailedCi: readBoolean(step(), "rerun_failed_ci"),
               });
               return { prefix: composed.prefix, suffix: composed.suffix };
             };
@@ -967,6 +973,19 @@ function TriggerCard(props: {
                     )
                   }
                 />
+
+                <Show when={readString(trigger(), "on") === "github.pull_request_ci_failed"}>
+                  <Checkbox
+                    id={`gui-step-${props.triggerIndex}-${si()}-rerun-failed-ci`}
+                    label="允许 agent 请求 Hub 重跑失败的 CI（rerun_failed_ci）"
+                    checked={readBoolean(step(), "rerun_failed_ci")}
+                    onChange={(checked) =>
+                      mutateStep(si(), (target) =>
+                        setOptionalBoolean(target, "rerun_failed_ci", checked),
+                      )
+                    }
+                  />
+                </Show>
 
                 <fieldset class="config-fieldset">
                   <legend>会话延续（continuation）</legend>

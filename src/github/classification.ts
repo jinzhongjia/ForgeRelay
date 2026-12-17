@@ -262,7 +262,7 @@ function classifyWorkflowRun(event: NormalizedGitHubEvent): GitHubClassifiedEven
   };
 }
 
-function workflowKeyFor(run: {
+export function workflowKeyFor(run: {
   workflow_id?: number | undefined;
   path?: string | undefined;
   name?: string | undefined;

@@ -10,6 +10,8 @@ import { putPromptPartial } from "../config/partials-store";
 import { hashPromptPartialContent } from "../config/partials";
 import { base64urlEncode, sha256Bytes } from "../security/crypto";
 import { deriveCompletionToken } from "../executions/completion";
+import { compatibilityFingerprint } from "../executions/sessions";
+import { RERUN_FAILED_CI_INSTRUCTION } from "../executions/prompt";
 import { deriveGitHubCredentialToken } from "../executions/github-credential";
 import { handleMcp } from "../executions/mcp";
 import { formatHubComment } from "../hub/comment-format";
@@ -75,7 +77,13 @@ async function sendServerInfo(
   );
 }
 
-function configYaml(secondStep = false): string {
+interface ConfigYamlOptions {
+  ciRerun?: boolean;
+  ciTrigger?: boolean;
+  continuation?: Record<string, unknown>;
+}
+
+function configYaml(secondStep = false, options: ConfigYamlOptions = {}): string {
   return [
     "repo: owner/repo",
     "environments:",
@@ -86,9 +94,13 @@ function configYaml(secondStep = false): string {
     '    worktree: { mode: branch-off, newBranch: "forge/${{ event.number }}" }',
     "triggers:",
     "  - name: fix",
-    "    on: github.issue_comment_created",
+    options.ciTrigger === true
+      ? "    on: github.pull_request_ci_failed"
+      : "    on: github.issue_comment_created",
     "    max_runtime: 2h",
-    '    filters: { pattern: "@forge", from_users: [me] }',
+    options.ciTrigger === true
+      ? "    filters: { from_users: [me] }"
+      : '    filters: { pattern: "@forge", from_users: [me] }',
     "    routing: { input: device, candidates: [linux], default: linux, auto: { enabled: false } }",
     "    steps:",
     "      - id: fix",
@@ -97,6 +109,10 @@ function configYaml(secondStep = false): string {
     "        idle_timeout: 5m",
     "        startup_timeout: 30m",
     "        agent: { provider: claude, model: m1 }",
+    ...(options.continuation !== undefined
+      ? [`        continuation: ${JSON.stringify(options.continuation)}`]
+      : []),
+    ...(options.ciRerun === true ? ["        rerun_failed_ci: true"] : []),
     '        title: "Fix #${{ event.number }}"',
     "        prompt:",
     '          - text: "Do it: ${{ paseo.prompt }} in ${{ event.repo }}; CI ${{ event.workflow_name }} ${{ event.workflow_run_id }} ${{ event.workflow_run_url }} attempt ${{ event.workflow_run_attempt }} sha ${{ event.head_sha }}"',
@@ -117,10 +133,14 @@ function configYaml(secondStep = false): string {
   ].join("\n");
 }
 
-function seedProject(ctx: TestContext, secondStep = false): { projectId: string; version: number } {
+function seedProject(
+  ctx: TestContext,
+  secondStep = false,
+  options: ConfigYamlOptions = {},
+): { projectId: string; version: number } {
   const result = saveConfig(
     { sql: ctx.sql, now: ctx.now, uuid: ctx.uuid },
-    { yaml: configYaml(secondStep), author: "test", baseVersion: null },
+    { yaml: configYaml(secondStep, options), author: "test", baseVersion: null },
   );
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error("seed config failed");
@@ -132,6 +152,7 @@ interface SeedRunOptions {
   steps?: Array<{ stepId: string; executionId: string }>;
   createdOffsetMs?: number;
   waitingForDaemonId?: string | null;
+  triggerName?: string;
 }
 
 function seedRun(
@@ -151,11 +172,12 @@ function seedRun(
   ctx.sql.run(
     "INSERT INTO trigger_runs (id, receipt_id, project_id, config_version, trigger_name, status, repo_full_name, " +
       "installation_id, item_number, comment_id, inputs, prompt, context, queued_notice_sent, startup_deadline_at, deadline_at, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, 'fix', 'accepted', 'owner/repo', 42, 7, 100, '{}', 'fix it please', ?, 0, ?, ?, ?, ?)",
+      "VALUES (?, ?, ?, ?, ?, 'accepted', 'owner/repo', 42, 7, 100, '{}', 'fix it please', ?, 0, ?, ?, ?, ?)",
     runId,
     `receipt-${runId}`,
     project.projectId,
     project.version,
+    options.triggerName ?? "fix",
     JSON.stringify({
       repo: "owner/repo",
       number: 7,
@@ -2164,5 +2186,141 @@ describe("dispatcher: debounce gate (issue #32)", () => {
     expect(outcome).toBe("failed");
     expect(ctx.sql.one("SELECT id FROM executions WHERE run_id = ?", runId)).toBeUndefined();
     expect(ctx.fakes.sockets.framesFor(session.daemonId)).toEqual([]);
+  });
+});
+
+describe("dispatcher: rerun_failed_ci dispatch freeze (Hub rerun tool)", () => {
+  it("freezes rerunFailedCi, preapproves rerun_failed_ci and appends the prompt sentence only when set", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const session = await openSession(ctx);
+    await sendServerInfo(ctx, session.daemonId, session.generation);
+    const project = seedProject(ctx, false, { ciTrigger: true, ciRerun: true });
+    seedRun(ctx, project, { triggerName: "fix" });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+
+    const row = executionRow(ctx, "exec-1");
+    expect(JSON.parse(row.launch_intent)).toMatchObject({ rerunFailedCi: true });
+    const create = framesOfType(ctx, session.daemonId, "create_agent_request")[0] as Record<
+      string,
+      unknown
+    >;
+    const config = create["config"] as Record<string, unknown>;
+    const toolPolicy = config["toolPolicy"] as { preapproved: Array<Record<string, unknown>> };
+    expect(toolPolicy.preapproved).toContainEqual({
+      kind: "mcp",
+      server: "hub",
+      tool: "rerun_failed_ci",
+    });
+
+    await respondCreateOk(ctx, session.daemonId, session.generation, "exec-1");
+    const promptMessage = frames(ctx, session.daemonId)
+      .map(messageOf)
+      .find((message) => message["type"] === "send_agent_message_request");
+    expect(String(promptMessage?.["text"])).toContain(RERUN_FAILED_CI_INSTRUCTION);
+
+    // Without the flag: byte-identical old launch shape/fingerprint/prompt.
+    const plainCtx = makeTestContext();
+    const plainDispatcher = installDispatcher(plainCtx);
+    const plainSession = await openSession(plainCtx);
+    await sendServerInfo(plainCtx, plainSession.daemonId, plainSession.generation);
+    const plainProject = seedProject(plainCtx, false, { ciTrigger: true });
+    seedRun(plainCtx, plainProject, { triggerName: "fix" });
+    expect(await plainDispatcher.tryDispatch(plainCtx, "run-1")).toBe("dispatched");
+
+    const plainIntent = JSON.parse(executionRow(plainCtx, "exec-1").launch_intent) as Record<
+      string,
+      unknown
+    >;
+    expect("rerunFailedCi" in plainIntent).toBe(false);
+    const plainCreate = framesOfType(
+      plainCtx,
+      plainSession.daemonId,
+      "create_agent_request",
+    )[0] as Record<string, unknown>;
+    const plainConfig = plainCreate["config"] as Record<string, unknown>;
+    const plainPolicy = plainConfig["toolPolicy"] as {
+      preapproved: Array<Record<string, unknown>>;
+    };
+    expect(plainPolicy.preapproved).toEqual([
+      { kind: "mcp", server: "hub", tool: "reply" },
+      { kind: "mcp", server: "hub", tool: "finish_execution" },
+    ]);
+    await respondCreateOk(plainCtx, plainSession.daemonId, plainSession.generation, "exec-1");
+    const plainPrompt = frames(plainCtx, plainSession.daemonId)
+      .map(messageOf)
+      .find((message) => message["type"] === "send_agent_message_request");
+    expect(String(plainPrompt?.["text"])).not.toContain(RERUN_FAILED_CI_INSTRUCTION);
+    expect(String(plainPrompt?.["text"])).not.toContain("rerun_failed_ci");
+  });
+
+  it("old stored compiled configs without rerunFailedCi behave as false", async () => {
+    const ctx = makeTestContext();
+    const dispatcher = installDispatcher(ctx);
+    const session = await openSession(ctx);
+    await sendServerInfo(ctx, session.daemonId, session.generation);
+    const project = seedProject(ctx, false, { ciTrigger: true });
+    const revision = ctx.sql.one<{ compiled: string }>(
+      "SELECT compiled FROM config_revisions WHERE project_id = ? AND version = ?",
+      project.projectId,
+      project.version,
+    );
+    const compiled = JSON.parse(revision!.compiled) as {
+      triggers: Array<{ steps: Array<Record<string, unknown>> }>;
+    };
+    delete compiled.triggers[0]!.steps[0]!["rerunFailedCi"];
+    ctx.sql.run(
+      "UPDATE config_revisions SET compiled = ? WHERE project_id = ? AND version = ?",
+      JSON.stringify(compiled),
+      project.projectId,
+      project.version,
+    );
+    seedRun(ctx, project, { triggerName: "fix" });
+    expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+    const intent = JSON.parse(executionRow(ctx, "exec-1").launch_intent) as Record<string, unknown>;
+    expect(intent["rerunFailedCi"]).toBeUndefined();
+    const create = framesOfType(ctx, session.daemonId, "create_agent_request")[0] as Record<
+      string,
+      unknown
+    >;
+    const config = create["config"] as Record<string, unknown>;
+    expect(
+      (config["toolPolicy"] as { preapproved: Array<Record<string, unknown>> }).preapproved,
+    ).toHaveLength(2);
+  });
+
+  it("continuation fingerprint changes only when rerunFailedCi is true", async () => {
+    const fingerprintFor = async (ciRerun: boolean) => {
+      const ctx = makeTestContext();
+      const dispatcher = installDispatcher(ctx);
+      const session = await openSession(ctx);
+      await sendServerInfo(ctx, session.daemonId, session.generation);
+      const project = seedProject(ctx, false, {
+        ciTrigger: true,
+        ciRerun,
+        continuation: { mode: "key", key: "thread-1" },
+      });
+      seedRun(ctx, project, { triggerName: "fix" });
+      expect(await dispatcher.tryDispatch(ctx, "run-1")).toBe("dispatched");
+      const expected = {
+        daemonId: session.daemonId,
+        cwd: "/src/repo",
+        worktree: { mode: "branch-off", newBranch: "forge/7" },
+        agent: { provider: "claude", model: "m1" },
+        env: {},
+        background: false,
+        github: { permissions: { contents: "write", issues: "write" } },
+        ...(ciRerun ? { rerunFailedCi: true } : {}),
+      };
+      const row = ctx.sql.one<{ compatibility: string }>(
+        "SELECT compatibility FROM agent_sessions",
+      );
+      return { actual: row?.compatibility, expected: await compatibilityFingerprint(expected) };
+    };
+    const without = await fingerprintFor(false);
+    expect(without.actual).toBe(without.expected);
+    const withFlag = await fingerprintFor(true);
+    expect(withFlag.actual).toBe(withFlag.expected);
+    expect(without.actual).not.toBe(withFlag.actual);
   });
 });

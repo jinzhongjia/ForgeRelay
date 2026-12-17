@@ -74,6 +74,8 @@ export async function runRetention(ctx: HubContext): Promise<void> {
       `DELETE FROM trigger_runs WHERE status IN ${FINISHED_STATUSES} AND updated_at < ?`,
       runCutoff,
     );
+    // CI rerun claims older than 90 days age out with the run retention.
+    ctx.sql.run("DELETE FROM ci_reruns WHERE created_at < ?", runCutoff);
 
     // Receipts older than 7 days, already final, and not referenced by any
     // run from the last 90 days.

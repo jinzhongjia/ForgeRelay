@@ -42,6 +42,19 @@ export interface GitHubPullRequestDetails {
   raw: Record<string, unknown>;
 }
 
+/** Validated subset of a GitHub Actions workflow run (REST). */
+export interface GitHubWorkflowRunDetails {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  event: string | null;
+  headSha: string;
+  runAttempt: number;
+  workflowId: number | null;
+  path: string | null;
+  name: string | null;
+}
+
 export interface IssueCommentSummary {
   id: number;
   body: string;
@@ -99,6 +112,19 @@ export interface GitHubClient {
     repo: string,
     prNumber: number,
   ): Promise<GitHubPullRequestDetails | null>;
+  /** Fetch one workflow run; null on 404 or a malformed response shape. */
+  getWorkflowRun(
+    installationId: number,
+    repo: string,
+    runId: number,
+  ): Promise<GitHubWorkflowRunDetails | null>;
+  /**
+   * Request GitHub to re-run only the failed jobs of one workflow run,
+   * authenticated with the caller-supplied short-lived scoped token. Makes
+   * exactly one POST (no automatic retry) and never uses the cached
+   * installation token.
+   */
+  rerunFailedJobs(repo: string, runId: number, scopedToken: string): Promise<void>;
   /**
    * Reverse lookup used for workflow_run: open PRs in `repo` whose head is
    * `headOwner:headBranch` (the form GitHub's pulls API accepts). The result

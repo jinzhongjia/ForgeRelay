@@ -7,6 +7,7 @@ import type {
   GitHubAppBotIdentity,
   GitHubClient,
   GitHubPullRequestDetails,
+  GitHubWorkflowRunDetails,
   ReactionTarget,
 } from "./types";
 import {
@@ -25,6 +26,7 @@ export type {
   GitHubAppBotIdentity,
   GitHubClient,
   GitHubPullRequestDetails,
+  GitHubWorkflowRunDetails,
   IssueCommentSummary,
   ReactionTarget,
   RepoRef,
@@ -100,6 +102,57 @@ function pullRequestDetails(value: unknown): GitHubPullRequestDetails | null {
     headRef: stringOrNull(head["ref"]),
     headRepoFullName: stringOrNull(headRepo["full_name"]),
     raw: record,
+  };
+}
+
+function positiveSafeInteger(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/** Strictly validate a REST workflow-run response; null means malformed. */
+function workflowRunDetails(value: unknown): GitHubWorkflowRunDetails | null {
+  const record = recordOf(value);
+  const id = positiveSafeInteger(record["id"]);
+  const runAttempt = positiveSafeInteger(record["run_attempt"]);
+  const status = record["status"];
+  const headSha = record["head_sha"];
+  if (
+    id === null ||
+    runAttempt === null ||
+    typeof status !== "string" ||
+    status.length === 0 ||
+    typeof headSha !== "string" ||
+    headSha.length === 0
+  ) {
+    return null;
+  }
+  const optionalString = (key: string): { ok: boolean; value: string | null } => {
+    const raw = record[key];
+    if (raw === null || raw === undefined) return { ok: true, value: null };
+    return typeof raw === "string" ? { ok: true, value: raw } : { ok: false, value: null };
+  };
+  const conclusion = optionalString("conclusion");
+  const event = optionalString("event");
+  const path = optionalString("path");
+  const name = optionalString("name");
+  const rawWorkflowId = record["workflow_id"];
+  let workflowId: number | null = null;
+  if (rawWorkflowId !== null && rawWorkflowId !== undefined) {
+    const parsed = positiveSafeInteger(rawWorkflowId);
+    if (parsed === null) return null;
+    workflowId = parsed;
+  }
+  if (!conclusion.ok || !event.ok || !path.ok || !name.ok) return null;
+  return {
+    id,
+    status,
+    conclusion: conclusion.value,
+    event: event.value,
+    headSha,
+    runAttempt,
+    workflowId,
+    path: path.value,
+    name: name.value,
   };
 }
 
@@ -365,6 +418,36 @@ export function createGitHubClient(options: CreateGitHubClientOptions): GitHubCl
         if (isStatus(error, 404)) return null;
         throw error;
       }
+    },
+
+    async getWorkflowRun(installationId, repo, runId): Promise<GitHubWorkflowRunDetails | null> {
+      const [owner, name] = splitRepo(repo);
+      try {
+        const result = await installationRequest(
+          installationId,
+          "GET",
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs/${runId}`,
+        );
+        return workflowRunDetails(result.data);
+      } catch (error) {
+        if (isStatus(error, 404)) return null;
+        throw error;
+      }
+    },
+
+    async rerunFailedJobs(repo, runId, scopedToken): Promise<void> {
+      const [owner, name] = splitRepo(repo);
+      if (!Number.isSafeInteger(runId) || runId <= 0) {
+        throw new Error("invalid workflow run id");
+      }
+      if (scopedToken === "") throw new Error("missing scoped token");
+      await githubFetchJson({
+        fetchFn,
+        url: `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/actions/runs/${runId}/rerun-failed-jobs`,
+        method: "POST",
+        token: scopedToken,
+        now: nowMs,
+      });
     },
 
     async listOpenPullRequestsByHead(installationId, repo, headOwner, headBranch) {

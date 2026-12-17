@@ -484,6 +484,49 @@ describe("ConfigGuiForm", () => {
     expect(trigger()["debounce"]).toBeUndefined();
   });
 
+  it("shows the rerun_failed_ci checkbox only for PR CI failure triggers and previews its sentence", () => {
+    const parsed = parseGuiConfig(YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+    const trigger = () => (doc()["triggers"] as Array<Record<string, unknown>>)[0]!;
+    const step = () =>
+      (trigger()["steps"] as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+
+    expect(document.getElementById("gui-step-0-0-rerun-failed-ci")).toBeNull();
+    expect(screen.getByTestId("gui-step-0-0-hub-attachment").textContent).not.toContain(
+      "rerun_failed_ci",
+    );
+
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "github.pull_request_ci_failed" },
+    });
+    const checkbox = inputById("gui-step-0-0-rerun-failed-ci");
+    expect(checkbox).not.toBeNull();
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(checkbox);
+    expect(step()["rerun_failed_ci"]).toBe(true);
+    expect(screen.getByTestId("gui-step-0-0-hub-attachment").textContent).toContain(
+      "rerun_failed_ci",
+    );
+    fireEvent.click(inputById("gui-step-0-0-rerun-failed-ci"));
+    expect("rerun_failed_ci" in step()).toBe(false);
+
+    fireEvent.click(inputById("gui-step-0-0-rerun-failed-ci"));
+    expect(step()["rerun_failed_ci"]).toBe(true);
+    fireEvent.change(document.getElementById("gui-trigger-0-on")!, {
+      target: { value: "github.issue_comment_created" },
+    });
+    expect(document.getElementById("gui-step-0-0-rerun-failed-ci")).toBeNull();
+    expect("rerun_failed_ci" in step()).toBe(false);
+  });
+
   it("shows a collapsed read-only Hub attachment preview that follows github and continuation settings", () => {
     const parsed = parseGuiConfig(YAML);
     expect(parsed.ok).toBe(true);

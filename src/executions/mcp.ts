@@ -8,6 +8,7 @@ import {
   type FailureKind,
 } from "../failures";
 import { verifyCompletionToken } from "./completion";
+import { intentAllowsCiRerun, rerunFailedCi } from "./ci-rerun";
 import { getAgentSessionById, sessionActiveExecutionIds } from "./sessions";
 import {
   finishExecution,
@@ -78,6 +79,17 @@ export const FINISH_EXECUTION_TOOL = {
   },
 } as const;
 
+export const RERUN_FAILED_CI_TOOL = {
+  name: "rerun_failed_ci",
+  description:
+    "Asks the Hub to re-run the failed jobs of this execution's failed PR CI workflow run once; only available when the step sets rerun_failed_ci.",
+  inputSchema: {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  },
+} as const;
+
 export const EXECUTION_TOOLS = [REPLY_TOOL, FINISH_EXECUTION_TOOL];
 
 /** Session-scoped MCP tools require the executionId supplied with each prompt turn. */
@@ -95,6 +107,39 @@ export const SESSION_EXECUTION_TOOLS = EXECUTION_TOOLS.map((tool) => ({
     required: [...tool.inputSchema.required, "executionId"],
   },
 }));
+
+export const SESSION_RERUN_FAILED_CI_TOOL = {
+  ...RERUN_FAILED_CI_TOOL,
+  inputSchema: {
+    type: "object",
+    properties: {
+      executionId: {
+        type: "string",
+        description: "Execution ID supplied with the request prompt.",
+      },
+    },
+    required: ["executionId"],
+    additionalProperties: false,
+  },
+} as const;
+
+function executionToolsForLaunchIntent(
+  intent: Readonly<Record<string, unknown>> | undefined,
+): readonly unknown[] {
+  return intent !== undefined && intentAllowsCiRerun(intent)
+    ? [...EXECUTION_TOOLS, RERUN_FAILED_CI_TOOL]
+    : EXECUTION_TOOLS;
+}
+
+function sessionToolsFor(ctx: HubContext, sessionId: string): readonly unknown[] {
+  const hasRerun = sessionActiveExecutionIds(ctx, sessionId).some((executionId) => {
+    const execution = getExecution(ctx, executionId);
+    return execution !== undefined && intentAllowsCiRerun(execution.launchIntent);
+  });
+  return hasRerun
+    ? [...SESSION_EXECUTION_TOOLS, SESSION_RERUN_FAILED_CI_TOOL]
+    : SESSION_EXECUTION_TOOLS;
+}
 
 function bearerToken(request: Request): string | undefined {
   const header = request.headers.get("authorization") ?? undefined;
@@ -270,8 +315,13 @@ async function handleModernExecution(
   switch (request.method) {
     case "server/discover":
       return modernResult(request.id, modernDiscoverResult());
-    case "tools/list":
-      return modernResult(request.id, modernToolsListResult(EXECUTION_TOOLS));
+    case "tools/list": {
+      const execution = getExecution(ctx, executionId);
+      return modernResult(
+        request.id,
+        modernToolsListResult(executionToolsForLaunchIntent(execution?.launchIntent)),
+      );
+    }
     case "tools/call": {
       const outcome = await callTool(ctx, executionId, request.params);
       if (outcome.unknownTool !== null) {
@@ -298,7 +348,7 @@ async function handleModernSession(
     case "server/discover":
       return modernResult(request.id, modernDiscoverResult());
     case "tools/list":
-      return modernResult(request.id, modernToolsListResult(SESSION_EXECUTION_TOOLS));
+      return modernResult(request.id, modernToolsListResult(sessionToolsFor(ctx, sessionId)));
     case "tools/call": {
       const outcome = await invokeSessionTool(ctx, sessionId, request.params);
       if (outcome.unknownTool !== null) {
@@ -372,7 +422,9 @@ export async function handleMcp(
       // F6: echo the client's version when supported, else the newest.
       return jsonRpcResult(id, legacyInitializeResult(params));
     case "tools/list":
-      return jsonRpcResult(id, { tools: EXECUTION_TOOLS });
+      return jsonRpcResult(id, {
+        tools: executionToolsForLaunchIntent(execution.launchIntent),
+      });
     case "tools/call": {
       const outcome = await callTool(ctx, executionId, params);
       return jsonRpcResult(id, outcome.result);
@@ -435,7 +487,7 @@ export async function handleSessionMcp(
     case "initialize":
       return jsonRpcResult(id, legacyInitializeResult(params));
     case "tools/list":
-      return jsonRpcResult(id, { tools: SESSION_EXECUTION_TOOLS });
+      return jsonRpcResult(id, { tools: sessionToolsFor(ctx, sessionId) });
     case "tools/call": {
       const outcome = await invokeSessionTool(ctx, sessionId, params);
       return jsonRpcResult(id, outcome.result);
@@ -482,6 +534,31 @@ async function callTool(
 
   const name = typeof params["name"] === "string" ? params["name"] : "";
   const args = isRecord(params["arguments"]) ? params["arguments"] : {};
+
+  if (name === "rerun_failed_ci") {
+    // The list is cosmetic: re-check this execution's frozen intent on every
+    // call. Without the flag the tool is indistinguishable from an unknown tool.
+    if (!intentAllowsCiRerun(execution.launchIntent)) {
+      return { result: toolFailure(`Tool ${name} not found`), unknownTool: name };
+    }
+    const rawArguments = params["arguments"];
+    if (rawArguments !== undefined && !isRecord(rawArguments)) {
+      return toolOutcome(
+        toolFailure("Invalid arguments for tool: rerun_failed_ci takes no arguments"),
+      );
+    }
+    if (Object.keys(args).length > 0) {
+      return toolOutcome(
+        toolFailure("Invalid arguments for tool: rerun_failed_ci takes no arguments"),
+      );
+    }
+    try {
+      const outcome = await rerunFailedCi(ctx, executionId);
+      return toolOutcome(outcome.ok ? toolSuccess(outcome.message) : toolFailure(outcome.message));
+    } catch {
+      return toolOutcome(toolFailure("CI re-run failed."));
+    }
+  }
 
   if (name === "reply") {
     // Task contract is { body }; upstream's reply tool calls the same text

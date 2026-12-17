@@ -86,6 +86,8 @@ export interface CompiledStep {
   background: boolean;
   /** Step `auto_archive` (default false when omitted; see schema.ts). */
   autoArchive: boolean;
+  /** Step `rerun_failed_ci` (default false; old compiled configs omit it = false). */
+  rerunFailedCi: boolean;
   github?: CompiledGitHubAuthority;
 }
 
@@ -706,6 +708,12 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           message: `invalid step id: ${step.id}`,
         });
       }
+      if (step.rerun_failed_ci === true && trigger.on !== "github.pull_request_ci_failed") {
+        errors.push({
+          path: [...stepPath, "rerun_failed_ci"],
+          message: `trigger ${trigger.name} step ${step.id} rerun_failed_ci: true is only valid with on: github.pull_request_ci_failed`,
+        });
+      }
       if (stepIds.has(step.id)) {
         errors.push({
           path: [...stepPath, "id"],
@@ -961,6 +969,15 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         for (const name of selfRetriggerPermissions(trigger.on, permissions)) {
           retriggerPermissions.add(name);
         }
+        if (permissions["actions"] === "write") {
+          warnings.push({
+            path: [...stepPath, "github", "permissions", "actions"],
+            message:
+              `trigger ${trigger.name} step ${step.id} requests github.permissions.actions: write; ` +
+              `the agent itself would be able to cancel or delete workflow runs, disable and dispatch workflows — ` +
+              `use rerun_failed_ci: true on the step instead when the goal is re-running failed PR CI`,
+          });
+        }
       }
       if (step.github !== undefined) {
         for (const key of Object.keys(step.env ?? {})) {
@@ -1071,6 +1088,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
         ...(step.env !== undefined ? { env: { ...step.env } } : {}),
         background: step.background ?? false,
         autoArchive: step.auto_archive ?? false,
+        rerunFailedCi: step.rerun_failed_ci === true,
         ...(step.github !== undefined
           ? {
               github: {

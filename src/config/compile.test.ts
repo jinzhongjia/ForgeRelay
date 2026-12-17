@@ -1176,3 +1176,81 @@ describe("compileConfig: trigger debounce (issue #32)", () => {
     expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "debounce"], /duration/);
   });
 });
+
+describe("compileConfig: rerun_failed_ci and actions write warning", () => {
+  it("defaults rerun_failed_ci to false in compiled steps", () => {
+    const result = expectOk(compileDoc(validDoc()));
+    expect(result.config.triggers[0]!.steps[0]!.rerunFailedCi).toBe(false);
+  });
+
+  it("compiles rerun_failed_ci: true on github.pull_request_ci_failed only", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_ci_failed";
+    triggersOf(doc)[0]!["filters"] = { from_users: ["me"] };
+    stepsOf(doc)[0]!["rerun_failed_ci"] = true;
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.steps[0]!.rerunFailedCi).toBe(true);
+  });
+
+  it("errors when rerun_failed_ci is true on any other trigger event", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["rerun_failed_ci"] = true;
+    const errors = expectErrors(compileDoc(doc));
+    expectIssue(
+      errors,
+      ["triggers", 0, "steps", 0, "rerun_failed_ci"],
+      /github\.pull_request_ci_failed/,
+    );
+
+    const webhook = validDoc();
+    triggersOf(webhook)[0]!["on"] = "webhook.received";
+    delete triggersOf(webhook)[0]!["filters"];
+    stepsOf(webhook)[0]!["environment"] = "linux";
+    delete stepsOf(webhook)[0]!["github"];
+    stepsOf(webhook)[0]!["rerun_failed_ci"] = true;
+    const webhookErrors = expectErrors(compileDoc(webhook));
+    expectIssue(
+      webhookErrors,
+      ["triggers", 0, "steps", 0, "rerun_failed_ci"],
+      /github\.pull_request_ci_failed/,
+    );
+  });
+
+  it("accepts rerun_failed_ci: false on any event", () => {
+    const doc = validDoc();
+    stepsOf(doc)[0]!["rerun_failed_ci"] = false;
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.steps[0]!.rerunFailedCi).toBe(false);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("warns (not errors) when a step requests github.permissions.actions: write and suggests rerun_failed_ci", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_ci_failed";
+    stepsOf(doc)[0]!["environment"] = "linux";
+    triggersOf(doc)[0]!["filters"] = { from_users: ["me"] };
+    stepsOf(doc)[0]!["github"] = { permissions: { actions: "write", contents: "read" } };
+    const result = expectOk(compileDoc(doc));
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]!.path).toEqual([
+      "triggers",
+      0,
+      "steps",
+      0,
+      "github",
+      "permissions",
+      "actions",
+    ]);
+    expect(result.warnings[0]!.message).toContain("actions: write");
+    expect(result.warnings[0]!.message).toContain("rerun_failed_ci: true");
+  });
+
+  it("does not warn for actions: read", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["on"] = "github.pull_request_ci_failed";
+    stepsOf(doc)[0]!["environment"] = "linux";
+    stepsOf(doc)[0]!["github"] = { permissions: { actions: "read", contents: "read" } };
+    const result = expectOk(compileDoc(doc));
+    expect(result.warnings).toEqual([]);
+  });
+});

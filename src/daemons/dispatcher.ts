@@ -525,10 +525,12 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     return failBeforeSend(ctx, run, stepRun, daemon.id, "invalid_worktree_pr_number");
   }
   const publicBase = ctx.publicUrl.endsWith("/") ? ctx.publicUrl.slice(0, -1) : ctx.publicUrl;
+  const rerunFailedCi = step.rerunFailedCi === true;
   const toolPolicy = {
     preapproved: [
       { kind: "mcp", server: "hub", tool: "reply" },
       { kind: "mcp", server: "hub", tool: "finish_execution" },
+      ...(rerunFailedCi ? [{ kind: "mcp", server: "hub", tool: "rerun_failed_ci" }] : []),
     ],
   };
 
@@ -552,6 +554,7 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
           env: authoredEnv,
           background: step.background === true,
           github: step.github ?? null,
+          ...(rerunFailedCi ? { rerunFailedCi: true } : {}),
         });
   const newSessionId =
     continuationKey === null
@@ -601,6 +604,7 @@ export async function tryDispatchRun(ctx: HubContext, runId: string): Promise<Di
     // the continuation fingerprint — an archived session workspace is
     // restored on the next turn (workspace.recovery.*).
     autoArchive: step.autoArchive === true,
+    ...(rerunFailedCi ? { rerunFailedCi: true } : {}),
     ...(continuationKey !== null ? { continuationKey } : {}),
     // Frozen github intent (issue #26): the credential endpoint reads the
     // permissions from here — never from the request or a newer config.

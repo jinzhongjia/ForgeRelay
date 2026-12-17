@@ -84,6 +84,9 @@ import type { Sql } from "./sql";
 // execution (issue #35). Written once before the first send; resends reuse
 // it byte-for-byte. NULL means never composed (not sent) or a pre-v19 row
 // (reported as no_record, never regenerated for display).
+// Schema v20 (additive, idempotent): ci_reruns — at-most-once ledger for the
+// Hub `rerun_failed_ci` tool, keyed by lower-case (repo_full_name, head_sha,
+// workflow_key). Holds no tokens; rows are removed/aged by status policy.
 // All times are INTEGER epoch milliseconds; JSON columns are TEXT.
 // migrate() is idempotent: CREATE TABLE/INDEX IF NOT EXISTS everywhere,
 // and v2 columns are added only when PRAGMA shows them missing.
@@ -296,7 +299,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 `;
 
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 
 /** Column names of a table via PRAGMA (empty when the table is absent). */
 function columnNames(sql: Sql, table: string): Set<string> {
@@ -836,6 +839,30 @@ function migrateV19(sql: Sql): void {
   }
 }
 
+/**
+ * v20 migration (additive only, idempotent): Hub CI re-run ledger. The
+ * unique key makes a repo/head/workflow eligible for at most one Hub
+ * rerun_failed_ci POST; rows only hold ids, repo/workflow identity, the
+ * status (requested/started/failed) and timestamps — never tokens.
+ */
+function migrateV20(sql: Sql): void {
+  sql.script(
+    "CREATE TABLE IF NOT EXISTS ci_reruns (" +
+      "id TEXT PRIMARY KEY, " +
+      "repo_full_name TEXT NOT NULL, " +
+      "head_sha TEXT NOT NULL, " +
+      "workflow_key TEXT NOT NULL, " +
+      "workflow_run_id INTEGER NOT NULL, " +
+      "run_id TEXT NOT NULL, " +
+      "execution_id TEXT NOT NULL, " +
+      "status TEXT NOT NULL CHECK(status IN ('requested','started','failed')), " +
+      "created_at INTEGER NOT NULL, " +
+      "updated_at INTEGER NOT NULL, " +
+      "UNIQUE(repo_full_name, head_sha, workflow_key)" +
+      ");",
+  );
+}
+
 export function migrate(sql: Sql): void {
   sql.script(SCHEMA_V1);
   migrateV2(sql);
@@ -856,6 +883,7 @@ export function migrate(sql: Sql): void {
   migrateV17(sql);
   migrateV18(sql);
   migrateV19(sql);
+  migrateV20(sql);
   sql.run(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

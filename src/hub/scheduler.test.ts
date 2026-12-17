@@ -590,6 +590,18 @@ describe("runRetention", () => {
       now + DAY_MS,
       now,
     );
+    ctx.sql.run(
+      "INSERT INTO ci_reruns (id, repo_full_name, head_sha, workflow_key, workflow_run_id, run_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('ci-rerun-old', 'owner/repo', 'a', 'id:1', 1, 'run-old', 'exec-old', 'started', ?, ?)",
+      now - 91 * DAY_MS,
+      now - 91 * DAY_MS,
+    );
+    ctx.sql.run(
+      "INSERT INTO ci_reruns (id, repo_full_name, head_sha, workflow_key, workflow_run_id, run_id, execution_id, status, created_at, updated_at) " +
+        "VALUES ('ci-rerun-recent', 'owner/repo', 'b', 'id:1', 2, 'run-recent', 'exec-recent', 'started', ?, ?)",
+      now - DAY_MS,
+      now - DAY_MS,
+    );
 
     await runRetention(ctx);
 
@@ -620,6 +632,8 @@ describe("runRetention", () => {
     ).toBeDefined();
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-old'")).toBeUndefined();
     expect(ctx.sql.one("SELECT id FROM enrollment_tokens WHERE id = 'tok-new'")).toBeDefined();
+    expect(ctx.sql.one("SELECT id FROM ci_reruns WHERE id = 'ci-rerun-old'")).toBeUndefined();
+    expect(ctx.sql.one("SELECT id FROM ci_reruns WHERE id = 'ci-rerun-recent'")).toBeDefined();
     expect(Number(getMeta(ctx, "next_retention_at"))).toBe(now + DAY_MS);
   });
 

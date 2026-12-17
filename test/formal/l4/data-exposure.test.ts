@@ -668,6 +668,35 @@ const EXPECTED: Record<string, TableSpec> = {
     api: [],
     debug: [],
   },
+  // v20 Hub CI rerun ledger: operational ids/identity/status only; exported
+  // in full by the debug allowlist (no token is ever stored there).
+  ci_reruns: {
+    columns: [
+      "id",
+      "repo_full_name",
+      "head_sha",
+      "workflow_key",
+      "workflow_run_id",
+      "run_id",
+      "execution_id",
+      "status",
+      "created_at",
+      "updated_at",
+    ],
+    api: [],
+    debug: [
+      "id",
+      "repo_full_name",
+      "head_sha",
+      "workflow_key",
+      "workflow_run_id",
+      "run_id",
+      "execution_id",
+      "status",
+      "created_at",
+      "updated_at",
+    ],
+  },
 };
 
 describe("L4 data exposure: classification completeness", () => {
@@ -748,6 +777,7 @@ const PRESENCE_TOKEN: Record<string, { panel?: string; debug?: string }> = {
   "meta.key": { debug: '"schema_version"' },
   "audit_log.id": {},
   "trigger_webhooks.enabled": { panel: '"enabled":true,"triggerActive"' },
+  "ci_reruns.status": { debug: '"status":"started"' },
 };
 /** Columns seeded NULL (or otherwise unobservable) — presence checks skipped. */
 const SKIP_PRESENCE = new Set(["sessions.revoked_at", "recovery_codes.used_at", "audit_log.id"]);
@@ -1167,6 +1197,18 @@ async function seedCanaries(ctx: TestContext): Promise<{
     run_id: C("webhook_requests", "run_id"),
     receipt_id: C("webhook_requests", "receipt_id"),
     created_at: N("webhook_requests", "created_at"),
+  });
+  ins(ctx, "ci_reruns", {
+    id: C("ci_reruns", "id"),
+    repo_full_name: C("ci_reruns", "repo_full_name"),
+    head_sha: C("ci_reruns", "head_sha"),
+    workflow_key: C("ci_reruns", "workflow_key"),
+    workflow_run_id: N("ci_reruns", "workflow_run_id"),
+    run_id: C("ci_reruns", "run_id"),
+    execution_id: C("ci_reruns", "execution_id"),
+    status: "started",
+    created_at: N("ci_reruns", "created_at"),
+    updated_at: N("ci_reruns", "updated_at"),
   });
 
   // Prompt-partial canaries: the path canary is a single valid relative

@@ -2,6 +2,7 @@ import type { HubContext, HubSecrets, SocketTransport } from "../src/hub/context
 import type {
   GitHubClient,
   GitHubPullRequestDetails,
+  GitHubWorkflowRunDetails,
   IssueCommentSummary,
 } from "../src/github/types";
 import type { ClassifyInput, ClassifyResult, DeviceClassifier } from "../src/ai/types";
@@ -50,6 +51,7 @@ export interface GitHubFakeResults {
   appBotLogin: string;
   listPullRequestFiles: string[];
   pullRequests: GitHubPullRequestDetails[];
+  workflowRuns: GitHubWorkflowRunDetails[];
   mintScopedToken: { token: string; expiresAt: number };
   botIdentity: { slug: string; userId: number };
   listInstallations: Array<{
@@ -155,6 +157,7 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     appBotLogin: "forge-relay[bot]",
     listPullRequestFiles: [],
     pullRequests: [],
+    workflowRuns: [],
     mintScopedToken: { token: "test-installation-token", expiresAt: now() + 3_600_000 },
     botIdentity: { slug: "forge-relay-test", userId: 987654 },
     listInstallations: [],
@@ -200,6 +203,13 @@ function makeFakeGitHub(now: () => number): FakeGitHubClient {
     async getPullRequest(installationId, repo, prNumber) {
       record("getPullRequest", [installationId, repo, prNumber]);
       return results.pullRequests.find((pr) => pr.number === prNumber) ?? null;
+    },
+    async getWorkflowRun(installationId, repo, runId) {
+      record("getWorkflowRun", [installationId, repo, runId]);
+      return results.workflowRuns.find((run) => run.id === runId) ?? null;
+    },
+    async rerunFailedJobs(repo, runId, scopedToken): Promise<void> {
+      record("rerunFailedJobs", [repo, runId, scopedToken]);
     },
     async listOpenPullRequestsByHead(installationId, repo, headOwner, headBranch) {
       record("listOpenPullRequestsByHead", [installationId, repo, headOwner, headBranch]);

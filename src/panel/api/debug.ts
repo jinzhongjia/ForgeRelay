@@ -204,6 +204,19 @@ export const DEBUG_EXPORT_COLUMNS: Record<string, readonly string[]> = {
   github_repositories: ["installation_id", "repository_id", "full_name", "enabled"],
   delivery_checks: ["delivery_guid", "checked_at"],
   audit_log: ["id", "at", "actor", "action", "target", "detail"],
+  // v20 at-most-once CI rerun ledger: ids/status only, never any token.
+  ci_reruns: [
+    "id",
+    "repo_full_name",
+    "head_sha",
+    "workflow_key",
+    "workflow_run_id",
+    "run_id",
+    "execution_id",
+    "status",
+    "created_at",
+    "updated_at",
+  ],
 };
 
 /** Meta keys that may be exported: schema version, sync status, next-run times. */
