@@ -203,8 +203,13 @@ export const en = {
   "dropReason.ci_pr_ambiguous": "Matching PR is ambiguous",
   "dropReason.ci_pr_head_moved": "PR has newer commits",
   "dropReason.stale_push": "Stale push",
+  "dropReason.pull_request_closed": "Pull request closed",
+  "dropReason.pull_request_converted_to_draft": "Pull request converted to draft",
+  "dropReason.draft_pull_request": "Draft pull request",
 
   "errorCode.stopped_by_user": "Stopped by user",
+  "errorCode.pull_request_closed": "Pull request closed",
+  "errorCode.pull_request_converted_to_draft": "Pull request converted to draft",
   "errorCode.superseded_by_newer_message": "Superseded by a newer message",
   "errorCode.superseded_by_newer_push": "Superseded by a newer push",
   "errorCode.cancelled_by_panel": "Cancelled while queued",
@@ -1152,6 +1157,8 @@ export const en = {
   "gui.titleOptional": "Title (optional)",
   "gui.trigger": "Trigger",
   "gui.triggerEvent": "Trigger event",
+  "gui.triggerEventHelp":
+    "Draft PRs do not start pull_request_created, pull_request_synchronized or pull_request_ci_failed work; explicit comment/label triggers still run on drafts. When a draft becomes ready, pull_request_created triggers also run for ready_for_review (review_dedup still prevents reviewing the same head SHA twice per trigger). Converted-to-draft cancels unfinished automatic PR runs like close.",
   "gui.triggerTitle": "Trigger · {name}",
   "gui.triggers": "Triggers",
   "gui.useRoutingDefault": "Select",

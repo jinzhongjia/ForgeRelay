@@ -199,8 +199,13 @@ export const zhCN: Catalog = {
   "dropReason.ci_pr_ambiguous": "对应 PR 不唯一",
   "dropReason.ci_pr_head_moved": "PR 已有新提交",
   "dropReason.stale_push": "过期推送",
+  "dropReason.pull_request_closed": "PR 已关闭",
+  "dropReason.pull_request_converted_to_draft": "PR 已转为草稿",
+  "dropReason.draft_pull_request": "草稿 PR",
 
   "errorCode.stopped_by_user": "已被手动停止",
+  "errorCode.pull_request_closed": "PR 已关闭",
+  "errorCode.pull_request_converted_to_draft": "PR 已转为草稿",
   "errorCode.superseded_by_newer_message": "已被新消息取代",
   "errorCode.superseded_by_newer_push": "已被更新的推送取代",
   "errorCode.cancelled_by_panel": "已取消排队",
@@ -1078,6 +1083,8 @@ export const zhCN: Catalog = {
   "gui.titleOptional": "标题（可选）",
   "gui.trigger": "触发器",
   "gui.triggerEvent": "触发事件",
+  "gui.triggerEventHelp":
+    "草稿 PR 不会启动 github.pull_request_created、pull_request_synchronized 或 pull_request_ci_failed 的自动工作；评论/标签等显式触发在草稿上仍会运行。草稿标记就绪（ready_for_review）时，pull_request_created 触发器也会匹配（review_dedup 仍保证同一触发器不会对同一 head SHA 重复 review）。PR 转为草稿（converted_to_draft）会像关闭一样取消未完成的自动 PR run。",
   "gui.triggerTitle": "触发器 · {name}",
   "gui.triggers": "触发器",
   "gui.useRoutingDefault": "请选择",

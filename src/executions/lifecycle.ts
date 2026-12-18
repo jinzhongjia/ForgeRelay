@@ -328,6 +328,10 @@ export function tryExtendExecutionDeadline(ctx: HubContext, executionId: string)
 export const SUPERSEDED_REASON = "superseded_by_newer_message";
 /** Error code stored on runs/executions stopped manually from the panel (issue #25). */
 export const STOPPED_BY_USER_REASON = "stopped_by_user";
+/** Error code stored on automatic PR runs cancelled when the PR closes or merges. */
+export const PULL_REQUEST_CLOSED_REASON = "pull_request_closed";
+/** Error code stored on automatic PR runs cancelled when a PR is converted to draft. */
+export const PULL_REQUEST_CONVERTED_TO_DRAFT_REASON = "pull_request_converted_to_draft";
 
 export interface SupersedeExecutionOptions {
   /** Keep an in-flight create_agent RPC answerable so a manual stop can cancel the agent it creates. */

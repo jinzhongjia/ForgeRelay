@@ -686,7 +686,12 @@ function TriggerCard(props: {
             onInput={(event) => onValue("name", event.currentTarget.value)}
           />
         </Field>
-        <Field label={t("gui.triggerEvent")} id={`gui-trigger-${props.triggerIndex}-on`} required>
+        <Field
+          label={t("gui.triggerEvent")}
+          id={`gui-trigger-${props.triggerIndex}-on`}
+          help={t("gui.triggerEventHelp")}
+          required
+        >
           <Select
             id={`gui-trigger-${props.triggerIndex}-on`}
             value={readString(trigger(), "on")}

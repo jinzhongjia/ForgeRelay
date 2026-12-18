@@ -164,6 +164,8 @@ triggers:
 - 每台设备配置 `max_concurrent`（默认 1）。超过上限的 run 在 HubDO 里按 FIFO 排队，前一个结束后由同一个 Alarm 循环取下一个。
 - 面板设备页显示每台设备的运行中与排队列表，可取消排队项（置 `rejected` 并留痕）。
 - 面板活动页可手动停止执行中的 run（`POST /panel/api/runs/:id/stop`，审计 `run.stop`）：同一事务把 run、活动执行和未完成步骤置 `cancelled`/`stopped_by_user`，持久记录待发的 daemon `cancel_agent_request` 并投递中文停止评论与 👎；取消最多重试 5 次且不超过停止后 30 分钟（离线等重连，已有更新 turn/其它活动执行时永久跳过），不影响 run/执行终态；`auto_archive` 等取消到达终态后再归档。超时不会自动触发停止。
+- **PR 关闭/合并自动取消**：已签名 `pull_request` 的 `closed` 事件（无论是否合并）在同一事务内取消同仓库同 PR 号、触发器为自动 PR 事件（`github.pull_request_created` / `ready_for_review` / `synchronized` / `ci_failed`）的所有未结束 run（含排队、等待离线设备、防抖等待与运行中），置 `cancelled`/`pull_request_closed`、取消剩余步骤、删除 wakeup，运行中的执行按手动停止同样释放租约、规划归档、发送待办的 agent 取消并派发该设备下一项排队工作；显式评论/标签/issue/webhook/schedule 启动的 run 保持运行。不评论、不点 👎，只移除被取消 run 的 👀；每个被取消 run 写一条 actor `github`、action `run.cancel_pr_closed` 审计，取消到任意 run 则 receipt 为 `processed`，否则为 `dropped`/`pull_request_closed`。该处理在仓库禁用检查与触发器匹配之前执行且不做防循环文本检查（payload 无有效 PR 号则忽略）；重复投递/重放/并发幂等、终态 run 与关闭后新接受的 run 不受影响，重新打开无动作。
+- **草稿 PR 与转为草稿**：当 PR 为草稿（`pull_request.draft === true`；`github.pull_request_ci_failed` 使用 Hub 已获取的 PR draft 标志）时，自动 PR 事件 `github.pull_request_created`、`github.pull_request_synchronized` 与 `github.pull_request_ci_failed` 不创建 run，receipt 为 `dropped`/`draft_pull_request`，不评论也不加 reaction；显式评论/标签在草稿 PR 上照常工作。草稿标记 ready（`ready_for_review`）时，`on: github.pull_request_created` 的触发器也会匹配运行（与 `on: github.pull_request_ready_for_review` 的触发器各自独立），`review_dedup` 仍保证同一触发器对同一 head SHA 不会重复 review。`converted_to_draft` 与 `closed` 一样取消同仓库同 PR 号未完成的自动 PR run（错误码 `pull_request_converted_to_draft`，不评论、不点 👎、移除 👀）。
 - AI 路由的输入里带排队深度，所以在两台设备都合适时，倾向于选空闲的那台。
 
 ### 3.5 回帖反馈

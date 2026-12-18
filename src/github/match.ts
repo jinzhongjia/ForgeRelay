@@ -51,13 +51,29 @@ export interface MatchedTriggerEvent {
   trigger: MatchedTriggerDefinition;
 }
 
+/**
+ * Event names a trigger `on` may match. A PR becoming ready also matches
+ * triggers on `github.pull_request_created` ("review new PRs" means "review
+ * when it is ready"); `review_dedup` still keys on the head SHA per trigger.
+ */
+export function triggerEventNamesFor(
+  eventType: string,
+  semanticEvent: string | undefined,
+): Set<string | undefined> {
+  const names = new Set<string | undefined>([`github.${eventType}`, semanticEvent]);
+  if (semanticEvent === "github.pull_request_ready_for_review") {
+    names.add("github.pull_request_created");
+  }
+  return names;
+}
+
 export function matchTriggers(
   config: { triggers: readonly MatchedTriggerDefinition[] },
   event: NormalizedGitHubEvent,
   connectionId?: string | null,
 ): MatchedTriggerEvent[] {
   const classified = classifyGitHubEvent(event);
-  const eventNames = new Set([`github.${event.type}`, classified.semanticEvent]);
+  const eventNames = triggerEventNamesFor(event.type, classified.semanticEvent);
   const matches: MatchedTriggerEvent[] = [];
 
   for (const trigger of config.triggers) {

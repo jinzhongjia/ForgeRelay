@@ -4,8 +4,12 @@ import { getPartialContentMap } from "../config/partials-store";
 import { daemonSlugWarnings, getActiveConfig, getProjectByRepo } from "../config/store";
 import { isRecord, normalizeGitHubEvent } from "../github/events";
 import type { NormalizedGitHubEvent } from "../github/events";
-import { classifyGitHubEvent, type GitHubClassifiedEvent } from "../github/classification";
-import { matchTriggers } from "../github/match";
+import {
+  classifyGitHubEvent,
+  isDraftBlockedEvent,
+  type GitHubClassifiedEvent,
+} from "../github/classification";
+import { matchTriggers, triggerEventNamesFor } from "../github/match";
 import {
   matchesInputFilters,
   parseInvocation,
@@ -260,23 +264,25 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
   const slugWarnings = daemonSlugWarnings(config, knownActiveDaemonSlugs(ctx));
   const allWarnings = [...(warnings ?? []), ...slugWarnings];
 
+  const beforeMatchDropReason: string | undefined =
+    workflowDropReason ?? (isDraftBlockedEvent(classification) ? "draft_pull_request" : undefined);
   const matchedNames =
-    workflowDropReason === undefined
+    beforeMatchDropReason === undefined
       ? new Set(matchTriggers(config, event).map((match) => match.trigger.name))
       : new Set<string>();
-  const eventNames = new Set([`github.${event.type}`, classification.semanticEvent]);
+  const eventNames = triggerEventNamesFor(event.type, classification.semanticEvent);
 
   const perTrigger: SimulatePerTrigger[] = [];
   for (const trigger of config.triggers) {
     if (!matchedNames.has(trigger.name)) {
       const reason = !eventNames.has(trigger.on)
         ? `event type mismatch: trigger is on ${trigger.on}`
-        : workflowDropReason !== undefined
-          ? `dropped before matching: ${workflowDropReason}`
+        : beforeMatchDropReason !== undefined
+          ? `dropped before matching: ${beforeMatchDropReason}`
           : "filters do not match";
       const reasonCode: SimulateReasonCode = !eventNames.has(trigger.on)
         ? "event_type_mismatch"
-        : workflowDropReason !== undefined
+        : beforeMatchDropReason !== undefined
           ? "dropped_before_matching"
           : "filters_do_not_match";
       perTrigger.push({
@@ -286,8 +292,8 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
         reasonCode,
         ...(!eventNames.has(trigger.on)
           ? { reasonParams: { triggerOn: trigger.on } }
-          : workflowDropReason !== undefined
-            ? { reasonParams: { reason: workflowDropReason } }
+          : beforeMatchDropReason !== undefined
+            ? { reasonParams: { reason: beforeMatchDropReason } }
             : {}),
         invocation: null,
         routing: null,
@@ -349,5 +355,5 @@ export async function simulate(ctx: HubContext, input: SimulateInput): Promise<S
     });
   }
 
-  return resultWithOptionalFields(classification, perTrigger, workflowDropReason, allWarnings);
+  return resultWithOptionalFields(classification, perTrigger, beforeMatchDropReason, allWarnings);
 }

@@ -1,6 +1,10 @@
 import type { HubContext } from "./context";
 import { isRecord, normalizeGitHubEvent, readGitHubTriggerUrl } from "../github/events";
-import { classifyGitHubEvent, type GitHubClassifiedEvent } from "../github/classification";
+import {
+  classifyGitHubEvent,
+  isDraftBlockedEvent,
+  type GitHubClassifiedEvent,
+} from "../github/classification";
 import { matchTriggers } from "../github/match";
 import {
   PULL_REQUEST_CI_FAILED_EVENT,
@@ -36,6 +40,16 @@ import {
 import { enqueueTerminalNotifications, processDueNotifications } from "./notifications";
 import { SCHEDULE_TICK_EVENT, WEBHOOK_RECEIVED_EVENT } from "../config/compile";
 import { processWebhookReceipt } from "../webhooks/process";
+import {
+  PULL_REQUEST_CLOSED_REASON,
+  PULL_REQUEST_CONVERTED_TO_DRAFT_REASON,
+} from "../executions/lifecycle";
+import {
+  cancelAutomaticRunsForPullRequest,
+  isPullRequestCancellationPayload,
+  readPullRequestCancelAction,
+  readPullRequestCancellationTarget,
+} from "../executions/pr-close";
 
 // Receipt processing (design §2.3, plan §7): classify → match → parse
 // invocation → route → accept run in one transaction → reactions/notices.
@@ -531,6 +545,29 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       return;
     }
 
+    // A signed pull_request closed/merged or converted_to_draft delivery
+    // stops automatic PR work for that repo + PR before the repo-enable
+    // check, loop guard and trigger matching (a PR body carrying the reply
+    // marker must not defeat the cancellation, and surviving states such as
+    // disabled repos still stop old runs).
+    if (receipt.event_name === "pull_request" && isPullRequestCancellationPayload(payload)) {
+      const action = readPullRequestCancelAction(payload);
+      const reason =
+        action === "converted_to_draft"
+          ? PULL_REQUEST_CONVERTED_TO_DRAFT_REASON
+          : PULL_REQUEST_CLOSED_REASON;
+      const target = readPullRequestCancellationTarget(payload);
+      const cancelledCount =
+        target === null ? 0 : await cancelAutomaticRunsForPullRequest(ctx, target, reason);
+      if (cancelledCount > 0) {
+        markReceipt(ctx, receiptId, "processed", null);
+      } else {
+        markReceipt(ctx, receiptId, "dropped", reason);
+      }
+      deletePendingWork(ctx, receiptId);
+      return;
+    }
+
     let event = normalizeGitHubEvent(receipt.event_name, receipt.delivery_id, payload, ctx.now);
     if (event === undefined) {
       dropReceipt(ctx, receiptId, "invalid_event");
@@ -546,6 +583,14 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
     }
 
     let classified = classifyGitHubEvent(event);
+
+    // Draft PRs create no run for automatic created/synchronized (and CI
+    // failed after resolution below) events. Explicit comment/label triggers
+    // are not blocked.
+    if (isDraftBlockedEvent(classified)) {
+      dropReceipt(ctx, receiptId, "draft_pull_request");
+      return;
+    }
 
     // Per-repository enable switch (Fix 2c, design §8 GitHub page): a known
     // repo that is disabled never reaches matching. No row -> allowed, so a
@@ -595,6 +640,11 @@ export async function processReceipt(ctx: HubContext, receiptId: string): Promis
       }
       event = resolution.event;
       classified = classifyGitHubEvent(event);
+      // CI draft flag comes from the PR the Hub fetched during resolution.
+      if (isDraftBlockedEvent(classified)) {
+        dropReceipt(ctx, receiptId, "draft_pull_request");
+        return;
+      }
       // The loop guard normally runs on the initial payload above. For CI
       // the PR title/body only becomes available after resolution, so apply
       // the same guard to the enriched text before any matching.

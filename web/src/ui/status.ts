@@ -111,6 +111,8 @@ export function routingSourceLabelFor(raw: string, t: TranslateStatus): string {
 
 const ERROR_CODE_KEYS: Readonly<Record<string, TranslationKey>> = {
   stopped_by_user: "errorCode.stopped_by_user",
+  pull_request_closed: "errorCode.pull_request_closed",
+  pull_request_converted_to_draft: "errorCode.pull_request_converted_to_draft",
   superseded_by_newer_message: "errorCode.superseded_by_newer_message",
   superseded_by_newer_push: "errorCode.superseded_by_newer_push",
   cancelled_by_panel: "errorCode.cancelled_by_panel",
@@ -172,6 +174,9 @@ const DROP_REASON_MAP: Readonly<Record<string, StatusMeta>> = {
   ci_pr_ambiguous: meta("dropReason.ci_pr_ambiguous", "warning"),
   ci_pr_head_moved: meta("dropReason.ci_pr_head_moved", "warning"),
   stale_push: meta("dropReason.stale_push", "neutral"),
+  pull_request_closed: meta("dropReason.pull_request_closed", "neutral"),
+  pull_request_converted_to_draft: meta("dropReason.pull_request_converted_to_draft", "neutral"),
+  draft_pull_request: meta("dropReason.draft_pull_request", "neutral"),
   error: meta("dropReason.error", "danger"),
 };
 

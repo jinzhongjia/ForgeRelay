@@ -101,6 +101,20 @@ export function classifyGitHubEvent(event: NormalizedGitHubEvent): GitHubClassif
   return emptyClassification();
 }
 
+/**
+ * Draft pull requests never start automatic PR work for the events that
+ * normally react to new commits/PRs or failed CI. `ready_for_review` and
+ * explicit comment/label events are not blocked.
+ */
+export function isDraftBlockedEvent(classified: GitHubClassifiedEvent): boolean {
+  if (classified.pullRequest?.draft !== true) return false;
+  return (
+    classified.semanticEvent === "github.pull_request_created" ||
+    classified.semanticEvent === "github.pull_request_synchronized" ||
+    classified.semanticEvent === "github.pull_request_ci_failed"
+  );
+}
+
 function classifyIssue(event: NormalizedGitHubEvent): GitHubClassifiedEvent {
   const payload = IssuesPayloadSchema.parse(event.payload);
   const item = payload.issue === undefined ? null : itemFor("issue", payload.issue);
