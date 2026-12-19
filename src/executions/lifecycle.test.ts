@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeTestContext, type TestContext } from "../../test/helpers";
 import { reactToRunOutcome } from "../hub/replies";
 import { writeI18nPreferences } from "../i18n/preferences";
+import { createLease, runLeaseRevocations } from "./leases";
 import {
   ACTIVITY_WINDOW_MS,
   DEADLINE_EXTENSION_MS,
@@ -289,7 +290,8 @@ describe("reaction lifecycle on run terminal states", () => {
     const ctx = makeTestContext();
     const runId = seedRun(ctx);
     // Issue #29: inactive execution (activity outside the window) still
-    // fails with step_hard_timeout at the hard deadline.
+    // fails at the hard deadline; a live socket keeps step_hard_timeout.
+    ctx.fakes.sockets.setConnected("daemon-1", 1);
     const executionId = seedExecution(ctx, runId, {
       hardDeadlineAt: ctx.now() - 1,
       lastActivityAt: ctx.now() - ACTIVITY_WINDOW_MS - 1,
@@ -558,6 +560,7 @@ describe("issue #29 automatic deadline extension", () => {
 
   it("inactive > 30 min fails with step_hard_timeout at the hard deadline", async () => {
     const ctx = makeTestContext();
+    ctx.fakes.sockets.setConnected("daemon-1", 1);
     const runId = seedRun(ctx);
     const hard = ctx.now() - 1;
     const executionId = seedExecution(ctx, runId, {
@@ -571,6 +574,62 @@ describe("issue #29 automatic deadline extension", () => {
     // Not extended: the deadline stays where it was.
     expect(after.hard_deadline_at).toBe(hard);
     expect(ctx.fakes.logs.filter((l) => l.event === "execution.deadline_extended")).toEqual([]);
+  });
+
+  it("hard timeout reports device_offline without a live socket and step_hard_timeout with one, localized, and releases leases", async () => {
+    const cases = [
+      {
+        locale: "en" as const,
+        online: false,
+        code: "device_offline",
+        text: "device went offline before the task finished",
+      },
+      {
+        locale: "zh-CN" as const,
+        online: false,
+        code: "device_offline",
+        text: "设备离线，任务未完成",
+      },
+      {
+        locale: "en" as const,
+        online: true,
+        code: "step_hard_timeout",
+        text: "step timed out: the agent stopped responding (the device may be offline or asleep)",
+      },
+      {
+        locale: "zh-CN" as const,
+        online: true,
+        code: "step_hard_timeout",
+        text: "步骤超时：agent 没有响应（设备可能离线或休眠）",
+      },
+    ];
+    for (const entry of cases) {
+      const ctx = makeTestContext();
+      writeI18nPreferences(ctx.sql, { panelPreference: "system", githubLocale: entry.locale });
+      if (entry.online) ctx.fakes.sockets.setConnected("daemon-1", 1);
+      const runId = seedRun(ctx);
+      const executionId = seedExecution(ctx, runId, {
+        hardDeadlineAt: ctx.now() - 1,
+        lastActivityAt: ctx.now() - ACTIVITY_WINDOW_MS - 1,
+      });
+      await createLease(ctx, executionId, 42, "lease-token", ctx.now() + 3_600_000);
+
+      await expireDueExecutions(ctx);
+
+      expect(execState(ctx, executionId)).toMatchObject({ status: "failed", error: entry.code });
+      expect(commentBodies(ctx)[0] ?? "").toContain(entry.text);
+      expect(
+        ctx.sql.one<{ revoking: number }>(
+          "SELECT revoking FROM token_leases WHERE execution_id = ?",
+          executionId,
+        ),
+      ).toEqual({ revoking: 1 });
+      await runLeaseRevocations(ctx);
+      expect(
+        ctx.sql.one("SELECT execution_id FROM token_leases WHERE execution_id = ?", executionId),
+      ).toBeUndefined();
+      expect(githubCalls(ctx, "revokeToken")).toEqual([["lease-token"]]);
+    }
   });
 
   it("run deadline with no live execution still times out", async () => {
@@ -622,7 +681,7 @@ describe("issue #29 automatic deadline extension", () => {
     await expireDueExecutions(ctx);
     const after = execState(ctx, old);
     expect(after.status).toBe("failed");
-    expect(after.error).toBe("step_hard_timeout");
+    expect(after.error).toBe("device_offline");
   });
 
   it("activity throttle: many events write at most once per minute", async () => {

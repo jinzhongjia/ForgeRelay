@@ -166,6 +166,8 @@ triggers:
 - 面板活动页可手动停止执行中的 run（`POST /panel/api/runs/:id/stop`，审计 `run.stop`）：同一事务把 run、活动执行和未完成步骤置 `cancelled`/`stopped_by_user`，持久记录待发的 daemon `cancel_agent_request` 并投递中文停止评论与 👎；取消最多重试 5 次且不超过停止后 30 分钟（离线等重连，已有更新 turn/其它活动执行时永久跳过），不影响 run/执行终态；`auto_archive` 等取消到达终态后再归档。超时不会自动触发停止。
 - **PR 关闭/合并自动取消**：已签名 `pull_request` 的 `closed` 事件（无论是否合并）在同一事务内取消同仓库同 PR 号、触发器为自动 PR 事件（`github.pull_request_created` / `ready_for_review` / `synchronized` / `ci_failed`）的所有未结束 run（含排队、等待离线设备、防抖等待与运行中），置 `cancelled`/`pull_request_closed`、取消剩余步骤、删除 wakeup，运行中的执行按手动停止同样释放租约、规划归档、发送待办的 agent 取消并派发该设备下一项排队工作；显式评论/标签/issue/webhook/schedule 启动的 run 保持运行。不评论、不点 👎，只移除被取消 run 的 👀；每个被取消 run 写一条 actor `github`、action `run.cancel_pr_closed` 审计，取消到任意 run 则 receipt 为 `processed`，否则为 `dropped`/`pull_request_closed`。该处理在仓库禁用检查与触发器匹配之前执行且不做防循环文本检查（payload 无有效 PR 号则忽略）；重复投递/重放/并发幂等、终态 run 与关闭后新接受的 run 不受影响，重新打开无动作。
 - **草稿 PR 与转为草稿**：当 PR 为草稿（`pull_request.draft === true`；`github.pull_request_ci_failed` 使用 Hub 已获取的 PR draft 标志）时，自动 PR 事件 `github.pull_request_created`、`github.pull_request_synchronized` 与 `github.pull_request_ci_failed` 不创建 run，receipt 为 `dropped`/`draft_pull_request`，不评论也不加 reaction；显式评论/标签在草稿 PR 上照常工作。草稿标记 ready（`ready_for_review`）时，`on: github.pull_request_created` 的触发器也会匹配运行（与 `on: github.pull_request_ready_for_review` 的触发器各自独立），`review_dedup` 仍保证同一触发器对同一 head SHA 不会重复 review。`converted_to_draft` 与 `closed` 一样取消同仓库同 PR 号未完成的自动 PR run（错误码 `pull_request_converted_to_draft`，不评论、不点 👎、移除 👀）。
+- **成功评论开关（`success_comment`）**：触发器级可选严格布尔字段（与 `review_dedup` 相邻），默认 `true`；编译结果在 true 时省略 `successComment`（旧配置输出逐字节不变，旧编译配置缺省按 true 行为）。`success_comment: false` 只抑制 run 以 `succeeded` 结束时 Hub 的终态 GitHub 评论（包括后续步骤被条件跳过时最后实际执行步骤的 summary 评论）；成功 reaction 与 👀 移除、状态转换、定时触发器的 baseline 提升、仍存入并在面板显示的 execution summary、agent 的 `reply` 消息、以及所有失败/超时/条件求值失败/拒绝评论和 👎 都保持不变。判断在既有终态事务内完成，使用该 run 自己固定的配置版本而非当前生效版本（运行中改配置不影响），重放/重试/DO 重启不会补发评论，读不到触发器配置时默认发评论。该字段在所有触发器上都被接受；`schedule.tick` / `webhook.received` 没有评论目标，按无害 no-op 处理（编译照常，不报错）。面板配置表单在 review dedup 旁提供复选框（中英文，默认勾选，未勾选才写 `success_comment: false`，编辑无关字段不添加该键）。
+- **workspace 自动归档（`auto_archive`）**：执行终态（成功或失败）且其 run 终态后，按 `executions` 上的 `archive_state`（NULL/pending/sent/done/failed/skipped）、`archive_due_at`、`archive_attempts` 持久化一次 `archive_workspace_request`；离线不发也不消耗 attempt（due 置 NULL 等重连），continuation 只在最后一个活动 turn 结束后归档（最新 auto_archive turn 拥有该 session 的唯一待归档，旧 pending 变 skipped），agent 主动 `finish_execution` 后等待 idle 或 60s grace，手动停止的 agent cancel 未到终态前等待，已有 in-flight RPC 不重发。RPC 超时或丢失（无应答）不是最终失败：前 3 次发送保持原来的 30s 重试节奏；第 3 次之后回到 `pending`，`archive_due_at` 从现在起 5 分钟，之后每次翻倍并封顶 60 分钟（attempt 数很大也不溢出，send 返回 null 同样按此退避）。只有 daemon 明确拒绝，或距执行进入终态已满 7 天（`ARCHIVE_MAX_AGE_MS`）才置 `failed` 并记 `execution.archive_gave_up` 警告（不改变 run 结果）；7 天检查也适用于离线欠账（due 为 NULL），过期行绝不发送，Alarm 同时调度退避时刻与 7 天到期时刻，任何 sweep 都不会留下到期却原地不动的行导致 Alarm 空转。新设备会话（`session-v1` 的 `server_info` 之后以及 legacy ready）会把该 daemon 上 `archive_attempts > 0` 的 pending 行立即置为到期并重发已丢失的 `sent` 行（不论 attempt 数），随后 sweep；`archive_attempts = 0` 的行保留 grace 期限；其他调用 `runWorkspaceArchives` 的路径不绕过退避。终态时间取 `executions.updated_at` 与 `step_runs.updated_at` 的较早者（后者在执行终态事务内同刻写入，且不会被迟到 `create_agent` 应答等更新 `executions.updated_at` 的行为重置），归档/取消/活动记账本身都不改这两个时间。
 - AI 路由的输入里带排队深度，所以在两台设备都合适时，倾向于选空闲的那台。
 
 ### 3.5 回帖反馈
@@ -176,7 +178,7 @@ triggers:
 | 自动指派 | 回帖设备与原因，附改派方式 |
 | 参数被拒（`device=foo`、缺必填参数、重复参数） | 回帖 `formatInvocationRejection` 的原因和合法取值 |
 | 目标设备离线 | 回帖"已排队，设备上线后执行"（同一 run 只回一次） |
-| 超过 `startup_timeout` 或 `max_runtime`（首次检查；agent 近 30 分钟内有活动时硬截止每次延长 30 分钟、无总上限，见 §9 I7） | 回帖失败原因 |
+| 超过 `startup_timeout` 或 `max_runtime`（首次检查；agent 近 30 分钟内有活动时硬截止每次延长 30 分钟、无总上限，硬截止失败按设备是否有 live socket 区分 `device_offline` / `step_hard_timeout`，见 §9 I7） | 回帖失败原因 |
 | 完成 | 回帖结果与 PR 链接 |
 
 ### 3.6 一个事件命中多个触发器
@@ -440,7 +442,7 @@ Hub 在发送给 agent 的提示词里附加的内容必须可见、可追溯，
 - **I4 运行至多一次**：`trigger_runs` 唯一键 + steps / wakeups 的唯一键，三层 `INSERT … ON CONFLICT DO NOTHING`，重复处理结果相同。
 - **I5 路由稳定**：路由决策按 run 只写一次；之后的任何重试都读已存决策。AI 的不确定性只影响第一次决策，不影响幂等。
 - **I6 agent 至多创建一次**：`executionId` 是 intent 的确定性函数并先落库；`create_agent` 以它作为 `idempotencyKey`，daemon 侧按 key 去重。
-- **I7 有界终止**：每个 run 有 `startup_timeout` 和 `max_runtime`，存为绝对时间并进入 Alarm 时间表；设备永远不上线时，run 在截止时刻被置为 `timed_out` 并回帖，不会无限挂起。注（issue #29）：`max_runtime` 是首次截止检查的时刻——agent 近 30 分钟内有活动（`agent_update` running/initializing、任意 `agent_stream`、已鉴权的 Hub MCP 调用）时，硬截止每次延长 30 分钟、无总上限，run 截止在同一事务内同步延长；无活动时仍按原逻辑以 `step_hard_timeout` 失败，启动/空闲超时不变。
+- **I7 有界终止**：每个 run 有 `startup_timeout` 和 `max_runtime`，存为绝对时间并进入 Alarm 时间表；设备永远不上线时，run 在截止时刻被置为 `timed_out` 并回帖，不会无限挂起。注（issue #29）：`max_runtime` 是首次截止检查的时刻——agent 近 30 分钟内有活动（`agent_update` running/initializing、任意 `agent_stream`、已鉴权的 Hub MCP 调用）时，硬截止每次延长 30 分钟、无总上限，run 截止在同一事务内同步延长；无活动时仍按原逻辑失败，启动/空闲超时不变。硬截止失败时若该执行的 daemon 没有 live socket（`ctx.sockets.connected(daemonId) === undefined`）错误码为 `device_offline`（回帖原因"设备离线，任务未完成"），否则为 `step_hard_timeout`（回帖原因"步骤超时：agent 没有响应（设备可能离线或休眠）"）；`expireRunDeadlines`/`run_timeout` 不变，启动和空闲超时原因也不变。面板错误码目录与 Activity 原因筛选同步包含 `device_offline`。
 - **I8 跨休眠的 RPC 对账**：发 RPC 前先在 SQLite 写 pending 行；socket 附带代际号；回复只在"代际一致、pending 行存在且状态为已发送"时生效，否则丢弃。
 - **I9 白名单默认拒绝**：未声明发送者范围的触发器在编译期被拒；即使绕过，运行期 `admitsActor` 依然拒绝。
 - **I10 最小 token**：token 作用域不超过触发器声明的仓库与权限，有效期 ≤1 小时，执行终态后撤销；撤销持续失败时到期自然失效。

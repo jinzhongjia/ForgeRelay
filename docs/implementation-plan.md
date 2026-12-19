@@ -194,6 +194,7 @@ triggers:
     inputs: { extra: { type: string, required: false } }
     routing: { input: device, label_prefix: "device:", candidates: [linux, win], default: linux, auto: { enabled: true, min_confidence: 0.6 } }
     review_dedup: false                # true → UNIQUE(repo, pr, head_sha, trigger) for PR events
+    success_comment: false             # optional boolean, default true; false omits the success comment
     debounce: 30s                      # optional, pull_request_synchronized only: 10s..15m push debounce (issue #32)
     steps:
       - id: fix

@@ -689,6 +689,61 @@ function triggerSteps(doc: JsonRecord): unknown[] {
   return trigger["steps"] as unknown[];
 }
 
+describe("ConfigGuiForm success_comment", () => {
+  it("shows the checkbox checked by default, only writes false on uncheck, and preserves existing false", () => {
+    const parsed = parseGuiConfig(YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [doc, setDoc] = createSignal<JsonRecord>(parsed.doc);
+    const apply = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(doc())) as JsonRecord;
+      mutator(draft);
+      setDoc(draft);
+    };
+    render(() => <ConfigGuiForm doc={doc()} onChange={apply} />);
+    const trigger = () => (doc()["triggers"] as Array<Record<string, unknown>>)[0]!;
+    const checkbox = () => inputById("gui-trigger-0-success-comment");
+
+    expect(checkbox().checked).toBe(true);
+    expect("success_comment" in trigger()).toBe(false);
+
+    // Editing unrelated fields must not add the key.
+    fireEvent.input(inputById("gui-trigger-0-name"), { target: { value: "renamed" } });
+    expect("success_comment" in trigger()).toBe(false);
+
+    fireEvent.click(checkbox());
+    expect(checkbox().checked).toBe(false);
+    expect(trigger()["success_comment"]).toBe(false);
+    expect(formatGuiConfig(doc())).toContain("success_comment: false");
+
+    fireEvent.click(checkbox());
+    expect(checkbox().checked).toBe(true);
+    expect("success_comment" in trigger()).toBe(false);
+    expect(formatGuiConfig(doc())).not.toContain("success_comment");
+
+    // An existing explicit false is shown unchecked and survives unrelated edits.
+    const falseYaml = `${YAML.replace(
+      "    max_runtime: 2h\n",
+      "    max_runtime: 2h\n    success_comment: false\n",
+    )}`;
+    const parsedFalse = parseGuiConfig(falseYaml);
+    expect(parsedFalse.ok).toBe(true);
+    if (!parsedFalse.ok) return;
+    const [docFalse, setDocFalse] = createSignal<JsonRecord>(parsedFalse.doc);
+    const applyFalse = (mutator: (draft: JsonRecord) => void) => {
+      const draft = JSON.parse(JSON.stringify(docFalse())) as JsonRecord;
+      mutator(draft);
+      setDocFalse(draft);
+    };
+    cleanup();
+    render(() => <ConfigGuiForm doc={docFalse()} onChange={applyFalse} />);
+    const triggerFalse = () => (docFalse()["triggers"] as Array<Record<string, unknown>>)[0]!;
+    expect(checkbox().checked).toBe(false);
+    fireEvent.input(inputById("gui-trigger-0-name"), { target: { value: "still-false" } });
+    expect(triggerFalse()["success_comment"]).toBe(false);
+  });
+});
+
 describe("ConfigGuiForm schedule event", () => {
   it("switches to Schedule, creates defaults, removes inapplicable fields and preserves custom rules", () => {
     const parsed = parseGuiConfig(YAML);

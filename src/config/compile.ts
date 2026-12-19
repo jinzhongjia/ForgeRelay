@@ -137,6 +137,8 @@ export interface CompiledTrigger {
   inputs: Record<string, CompiledInput>;
   routing?: CompiledRouting;
   reviewDedup: boolean;
+  /** Trigger `success_comment` (default true; omitted when true, absent = true). */
+  successComment?: boolean;
   /** Issue #32: push debounce delay; null when omitted (absent in older compiled configs = null). */
   debounceMs: number | null;
   /** Issue #8: schedule recurrence; absent on non-schedule triggers and old compiled configs. */
@@ -1506,6 +1508,7 @@ export function compileConfig(yamlText: string, options?: CompileConfigOptions):
           }
         : {}),
       reviewDedup: trigger.review_dedup ?? false,
+      ...(trigger.success_comment === false ? { successComment: false } : {}),
       debounceMs:
         trigger.debounce !== undefined
           ? parseDurationMs(trigger.debounce, `trigger ${trigger.name} debounce`)

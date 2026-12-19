@@ -301,4 +301,54 @@ describe("workspace auto-archive (issue #3)", () => {
     expect(archiveRequests(h)).toHaveLength(1);
     expect(executionArchiveState(h, second.id)).toBe("done");
   });
+
+  it("replays the dead-device incident: 3 unanswered sends back off, next-day session sends one RPC and completes", async () => {
+    const h = await createHarness({ connect: ["linux"], yaml: configWithAutoArchive({}) });
+    await deliver(h, "d-1", "@forge hang");
+    const execution = h.executions()[0]!;
+    await h.replyCreateAgent("linux", execution.id, "agent-dead");
+    await h.replyPrompt("linux", execution.id);
+    await h.sendAgentUpdate("linux", "agent-dead", "running");
+    // Half-dead socket: the daemon row/socket still looks connected, but no
+    // frame (including archive_workspace_request) is ever answered.
+    h.advance(2 * 60 * 60_000 + 1_000);
+    await h.tick();
+
+    expect(h.runs()[0]?.status).toBe("failed");
+    expect(h.executions()[0]?.error).toBe("step_hard_timeout");
+    expect(archiveRequests(h)).toHaveLength(1);
+    expect(executionArchiveState(h, execution.id)).toBe("sent");
+
+    // Three unanswered sends at the 30 s RPC timeout cadence: after the
+    // third timeout the archive backs off as pending, not failed.
+    h.advance(30_001);
+    await h.tick();
+    expect(archiveRequests(h)).toHaveLength(2);
+    h.advance(30_001);
+    await h.tick();
+    expect(archiveRequests(h)).toHaveLength(3);
+    h.advance(30_001);
+    await h.tick();
+    expect(archiveRequests(h)).toHaveLength(3);
+    expect(executionArchiveState(h, execution.id)).toBe("pending");
+    expect(h.fakes.logs.some((entry) => entry.event === "execution.archive_gave_up")).toBe(false);
+
+    // Next day the device boots with a fresh session generation: the owed
+    // archive is resent exactly once, even though it is well past the backoff.
+    h.advance(24 * 60 * 60_000);
+    await h.connectDaemon("linux");
+    expect(archiveRequests(h)).toHaveLength(4);
+    const request = archiveRequests(h)[3]!;
+    await h.reply(
+      "linux",
+      String(request["requestId"]),
+      { error: null },
+      "archive_workspace_response",
+    );
+    expect(executionArchiveState(h, execution.id)).toBe("done");
+    expect(archiveRequests(h)).toHaveLength(4);
+
+    const failureComments = h.commentBodies().filter((body) => body.includes("Execution failed"));
+    expect(failureComments).toHaveLength(1);
+  });
 });

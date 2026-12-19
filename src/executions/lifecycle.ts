@@ -727,6 +727,8 @@ function localizedFailureReason(locale: SupportedLocale, reason: string): string
       return translateGitHubMessage(locale, "github.run.reason.run_timeout");
     case "startup_timeout":
       return translateGitHubMessage(locale, "github.run.reason.startup_timeout");
+    case "device_offline":
+      return translateGitHubMessage(locale, "github.run.reason.device_offline");
     case "step_hard_timeout":
       return translateGitHubMessage(locale, "github.run.reason.step_hard_timeout");
     case "step_idle_timeout":
@@ -1085,9 +1087,13 @@ export async function finishExecution(
   );
 }
 
-export function deadlineReasonFor(kind: "startup" | "hard" | "idle"): string {
+export function deadlineReasonFor(
+  kind: "startup" | "hard" | "idle",
+  context?: { deviceOffline?: boolean },
+): string {
   if (kind === "startup") return "startup_timeout";
-  if (kind === "hard") return "step_hard_timeout";
+  if (kind === "hard")
+    return context?.deviceOffline === true ? "device_offline" : "step_hard_timeout";
   return "step_idle_timeout";
 }
 
@@ -1097,10 +1103,15 @@ export function deadlineReasonFor(kind: "startup" | "hard" | "idle"): string {
  * extension (startup/idle behave exactly as before); at the hard
  * deadline an eligible execution (recent activity, or an idle deadline
  * still armed in the future) is extended instead of failed, and only
- * an ineligible one fails with step_hard_timeout.
+ * an ineligible one fails. A hard-deadline failure is device_offline when
+ * the execution's daemon has no live socket, otherwise step_hard_timeout.
  */
 export async function expireDueExecutions(ctx: HubContext): Promise<void> {
   const now = ctx.now();
+  const hardReason = (execution: ExecutionRecord): string =>
+    deadlineReasonFor("hard", {
+      deviceOffline: ctx.sockets.connected(execution.daemonId) === undefined,
+    });
   const rows = ctx.sql.all<ExecutionRow>(
     `SELECT ${EXECUTION_COLUMNS} FROM executions WHERE status NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY hard_deadline_at ASC, id ASC`,
   );
@@ -1127,11 +1138,11 @@ export async function expireDueExecutions(ctx: HubContext): Promise<void> {
       } else if (isIdleDeadlineDue(current, now)) {
         await failExecution(ctx, execution.id, deadlineReasonFor("idle"));
       } else if (current.hardDeadlineAt <= now) {
-        await failExecution(ctx, execution.id, deadlineReasonFor("hard"));
+        await failExecution(ctx, execution.id, hardReason(current));
       }
       continue;
     }
-    await failExecution(ctx, execution.id, deadlineReasonFor("hard"));
+    await failExecution(ctx, execution.id, hardReason(execution));
   }
 }
 

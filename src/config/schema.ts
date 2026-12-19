@@ -21,7 +21,7 @@ import { z } from "zod";
 //    apply and are rejected as unknown keys.
 //
 // ForgeRelay additions over upstream: top-level `repo`, environment
-// `profile`, trigger `routing`, trigger `review_dedup`. Every object is
+// `profile`, trigger `routing`, trigger `review_dedup`, trigger `success_comment`. Every object is
 // `.strict()`, so unknown keys are errors rather than being silently dropped.
 
 export type JsonPrimitive = string | number | boolean | null;
@@ -416,6 +416,12 @@ export const AuthoredTriggerSchema = z
     routing: RoutingSchema.optional(),
     /** True → one run per (repo, PR, head SHA, trigger) for PR events (design §4.3). */
     review_dedup: z.boolean().optional(),
+    /**
+     * Post the Hub's terminal comment when a run succeeds (default true).
+     * false suppresses only that success comment; reactions, stored summary,
+     * failure/timeout/condition/rejection comments and replies are unchanged.
+     */
+    success_comment: z.boolean().optional(),
     /** Optional push debounce duration (issue #32), pull_request_synchronized only. */
     debounce: z.string().min(1).optional(),
     /** Schedule recurrence (issue #8); required for schedule.tick and invalid otherwise. */

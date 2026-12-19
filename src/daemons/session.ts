@@ -8,7 +8,7 @@ import {
   handleAgentUpdate,
   listLiveExecutionsByAgentId,
 } from "../executions/lifecycle";
-import { markArchiveDueOnIdle } from "../executions/archive";
+import { markArchiveDueOnIdle, prepareWorkspaceArchivesForConnect } from "../executions/archive";
 
 // WebSocket session semantics (plan §5) ported from upstream
 // `.reference/hub/src/daemons/registry.ts`:
@@ -208,6 +208,7 @@ export async function markSessionReady(
     ctx.now(),
     daemonId,
   );
+  prepareWorkspaceArchivesForConnect(ctx, daemonId);
   try {
     await ctx.dispatcher.onConnected(ctx, daemonId, generation);
   } catch (error) {
@@ -215,6 +216,11 @@ export async function markSessionReady(
       daemonId,
       error: error instanceof Error ? error.message : String(error),
     });
+  }
+  // Sweep even when onConnected returns early (a legacy session has no
+  // agent-RPC features, so dispatchWaitingRuns is not dispatchable).
+  if (getDaemonRow(ctx, daemonId)?.generation === generation) {
+    runWorkspaceArchives(ctx, daemonId);
   }
 }
 
@@ -337,6 +343,7 @@ export async function handleFrame(
         );
       }
     });
+    prepareWorkspaceArchivesForConnect(ctx, daemonId);
     try {
       await ctx.dispatcher.onConnected(ctx, daemonId, generation);
     } catch (error) {
@@ -344,6 +351,11 @@ export async function handleFrame(
         daemonId,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+    // Fresh device session: sweep after acknowledging server_info even if
+    // the connected handler bailed early (also idempotent when it swept).
+    if (getDaemonRow(ctx, daemonId)?.generation === generation) {
+      runWorkspaceArchives(ctx, daemonId);
     }
     return;
   }

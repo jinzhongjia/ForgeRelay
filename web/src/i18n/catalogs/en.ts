@@ -215,7 +215,9 @@ export const en = {
   "errorCode.cancelled_by_panel": "Cancelled while queued",
   "errorCode.run_timeout": "Run timed out",
   "errorCode.startup_timeout": "Startup timed out",
-  "errorCode.step_hard_timeout": "Step timed out",
+  "errorCode.device_offline": "Device went offline before the task finished",
+  "errorCode.step_hard_timeout":
+    "Step timed out: the agent stopped responding (the device may be offline or asleep)",
   "errorCode.step_idle_timeout": "Step idle timeout",
   "errorCode.agent_interrupted": "Agent interrupted",
   "errorCode.agent_create_failed": "Agent creation failed",
@@ -1137,6 +1139,7 @@ export const en = {
   "gui.repoHelp": "Format: owner/name",
   "gui.requiredLabels": "Required labels (labels)",
   "gui.reviewDedupe": "Review deduplication (run only once per PR head SHA)",
+  "gui.successComment": "Post a GitHub comment when a run succeeds (success_comment)",
   "gui.routing": "Routing",
   "gui.routingDeviceInput": "Device parameter name (input)",
   "gui.routingEnable": "Enable routing (explicit device or AI automatic selection)",

@@ -11,11 +11,17 @@ import { sessionActiveExecutionIds } from "./sessions";
 //   NULL      step did not opt in (auto_archive false/omitted)
 //   pending   archive owed; send once archive_due_at <= now (NULL due =
 //             wait: the daemon is offline, or another turn of the same
-//             continuation session is still active)
+//             continuation session is still active). A lost/timed-out
+//             request returns here too: the first ARCHIVE_MAX_ATTEMPTS
+//             sends keep the short ARCHIVE_RETRY_DELAY_MS cadence, then
+//             further attempts back off 5 min, doubling per attempt and
+//             capped at 60 min, until ARCHIVE_MAX_AGE_MS (7 days) after the
+//             execution became terminal
 //   sent      archive_workspace_request in flight (pending_rpcs row)
 //   done      daemon acknowledged the archive
-//   failed    daemon rejected it (old daemon / unknown request / error) or
-//             every attempt was lost — logged, never fails the run
+//   failed    daemon rejected it (old daemon / unknown request / error), or
+//             ARCHIVE_MAX_AGE_MS passed since the execution became terminal
+//             — logged, never fails the run
 //   skipped   nothing to archive here (no workspace, or a later turn of the
 //             same continuation session owns the cleanup)
 //
@@ -43,12 +49,27 @@ import { sessionActiveExecutionIds } from "./sessions";
 //     pending/sent), the archive waits until the cancel reaches a final
 //     state (done/failed/skipped). A workspace that only becomes known from
 //     the late create_agent response is therefore not marked skipped.
+//   - "no answer" is not final: an unacknowledged send (RPC timed out or
+//     lost on a dead device / reconnect) goes back to pending with backoff;
+//     only a daemon rejection or the 7-day max age is final. The age check
+//     also settles rows owed while offline, and an expired row is never sent;
+//   - a fresh device session (session-v1 server_info or legacy ready) makes
+//     that daemon's pending rows with archive_attempts > 0 due at once and
+//     resends lost `sent` rows, whatever their attempt count. Rows with
+//     archive_attempts = 0 keep their agent-reported grace period. Other
+//     callers of runWorkspaceArchives (alarms, completion sweeps) must not
+//     bypass the backoff;
+//   - no archive state may make the alarm spin: every due row a sweep
+//     visits either advances, gets a future due time, or is settled.
 
 export const ARCHIVE_RPC_KIND = "archive_workspace";
 export const ARCHIVE_RPC_TIMEOUT_MS = 30_000;
 export const ARCHIVE_AGENT_FINISH_GRACE_MS = 60_000;
 export const ARCHIVE_MAX_ATTEMPTS = 3;
 export const ARCHIVE_RETRY_DELAY_MS = 30_000;
+export const ARCHIVE_BACKOFF_BASE_MS = 5 * 60_000;
+export const ARCHIVE_BACKOFF_MAX_MS = 60 * 60_000;
+export const ARCHIVE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 
 export type ArchiveState = "pending" | "sent" | "done" | "failed" | "skipped";
 
@@ -60,6 +81,21 @@ export interface ArchivePlanInput {
   agentSessionId: string | null;
   workspaceId: string | null;
   launchIntent: { autoArchive?: unknown; [key: string]: unknown };
+}
+
+/**
+ * Delay after the `attempts`-th unanswered archive send.
+ * The first ARCHIVE_MAX_ATTEMPTS sends keep today's timing
+ * (ARCHIVE_RETRY_DELAY_MS); from attempt 3 on the delay is 5 min, doubling
+ * per further attempt and capped at 60 min. The exponent is clamped so very
+ * large attempt counts cannot overflow.
+ */
+export function archiveRetryDelayMs(attempts: number): number {
+  if (!Number.isFinite(attempts)) return ARCHIVE_BACKOFF_MAX_MS;
+  if (attempts < ARCHIVE_MAX_ATTEMPTS) return ARCHIVE_RETRY_DELAY_MS;
+  // 5 min * 2^4 = 80 min already exceeds the 60 min cap.
+  const doublings = Math.min(Math.max(0, Math.floor(attempts) - ARCHIVE_MAX_ATTEMPTS), 4);
+  return Math.min(ARCHIVE_BACKOFF_MAX_MS, ARCHIVE_BACKOFF_BASE_MS * 2 ** doublings);
 }
 
 /**
@@ -162,6 +198,35 @@ export function markArchiveDueOnIdle(ctx: HubContext, daemonId: string, agentId:
   return updated.changes > 0;
 }
 
+/**
+ * Fresh device session hook (session-v1 server_info and legacy ready): make
+ * a daemon's backed-off pending archives due immediately, and turn lost
+ * `sent` rows back into pending so they are resent on this connect whatever
+ * their attempt count. Rows with archive_attempts = 0 are untouched (their
+ * agent-reported grace period is preserved). Only the connect path calls
+ * this; non-connect sweeps must respect the backoff.
+ */
+export function prepareWorkspaceArchivesForConnect(ctx: HubContext, daemonId: string): void {
+  const now = ctx.now();
+  ctx.sql.transaction(() => {
+    ctx.sql.run(
+      "UPDATE executions SET archive_due_at = ? WHERE daemon_id = ? " +
+        "AND archive_state = 'pending' AND archive_attempts > 0",
+      now,
+      daemonId,
+    );
+    ctx.sql.run(
+      "UPDATE executions SET archive_state = 'pending', archive_due_at = ? WHERE daemon_id = ? " +
+        "AND archive_state = 'sent' AND NOT EXISTS (" +
+        "SELECT 1 FROM pending_rpcs p WHERE p.execution_id = executions.id AND p.kind = ? AND p.status = 'sent'" +
+        ")",
+      now,
+      daemonId,
+      ARCHIVE_RPC_KIND,
+    );
+  });
+}
+
 /** Sends one archive_workspace_request; returns the requestId or null when offline. */
 export type ArchiveSender = (
   ctx: HubContext,
@@ -179,6 +244,7 @@ interface ArchiveRow {
   archive_due_at: number | null;
   archive_attempts: number;
   cancel_state: string | null;
+  terminal_at: number;
 }
 
 function setArchive(
@@ -214,7 +280,10 @@ function setArchive(
  * Send every archive that is owed and due (optionally for one daemon).
  * Safe to call repeatedly (alarm, reconnect, run completion): 'sent' rows
  * with a live pending RPC are left alone; 'sent' rows whose RPC was lost
- * (reconnect) or timed out are retried up to ARCHIVE_MAX_ATTEMPTS.
+ * (reconnect) or timed out are retried on the short cadence for the first
+ * ARCHIVE_MAX_ATTEMPTS sends and backed off after that until the 7-day max
+ * age settles them as failed. Reconnect resets happen in
+ * prepareWorkspaceArchivesForConnect, not here.
  */
 export function processWorkspaceArchives(
   ctx: HubContext,
@@ -224,13 +293,42 @@ export function processWorkspaceArchives(
   const now = ctx.now();
   const rows = ctx.sql.all<ArchiveRow>(
     "SELECT e.id, e.daemon_id, e.workspace_id, e.agent_session_id, e.archive_state, " +
-      "e.archive_due_at, e.archive_attempts, e.cancel_state FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
+      "e.archive_due_at, e.archive_attempts, e.cancel_state, " +
+      // Terminal timestamp: executions.updated_at is stamped at the terminal
+      // transition, but a late create_agent answer for a stopped execution
+      // (rpc.ts) bumps it again. step_runs.updated_at is stamped in the same
+      // terminal transaction and never moved by archive/cancel/activity code,
+      // so take the earlier of the two (falling back to executions for rows
+      // without a step_runs row). Archive/cancel bookkeeping itself never
+      // touches either column.
+      "MIN(e.updated_at, COALESCE(s.updated_at, e.updated_at)) AS terminal_at " +
+      "FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
+      "LEFT JOIN step_runs s ON s.id = e.step_run_id " +
       `WHERE e.archive_state IN ('pending', 'sent') AND r.status IN ${RUN_TERMINAL_SQL}` +
       (daemonId !== undefined ? " AND e.daemon_id = ?" : "") +
       " ORDER BY e.updated_at ASC, e.id ASC",
     ...(daemonId !== undefined ? [daemonId] : []),
   );
   for (const row of rows) {
+    // Max age applies to every owed row, including ones waiting offline
+    // (due_at NULL): an expired row is never sent again.
+    if (now - row.terminal_at >= ARCHIVE_MAX_AGE_MS) {
+      setArchive(
+        ctx,
+        row.id,
+        row.archive_state as ArchiveState,
+        "failed",
+        null,
+        row.archive_attempts,
+      );
+      ctx.log("warn", "execution.archive_gave_up", {
+        executionId: row.id,
+        daemonId: row.daemon_id,
+        attempts: row.archive_attempts,
+        reason: "expired",
+      });
+      continue;
+    }
     // Issue #25: a manual stop cancels the agent before archiving; wait for
     // the cancel to settle (its final transition wakes archive_due_at).
     if (
@@ -254,12 +352,7 @@ export function processWorkspaceArchives(
       if (inFlight !== undefined) continue;
       // Lost on reconnect or timed out without an answer.
       if (attempts >= ARCHIVE_MAX_ATTEMPTS) {
-        setArchive(ctx, row.id, "sent", "failed", null);
-        ctx.log("warn", "execution.archive_gave_up", {
-          executionId: row.id,
-          daemonId: row.daemon_id,
-          attempts,
-        });
+        setArchive(ctx, row.id, "sent", "pending", now + archiveRetryDelayMs(attempts), attempts);
         continue;
       }
       setArchive(ctx, row.id, "sent", "pending", null);
@@ -292,14 +385,7 @@ export function processWorkspaceArchives(
     attempts += 1;
     const requestId = send(ctx, row.daemon_id, row.workspace_id, row.id);
     if (requestId === null) {
-      setArchive(
-        ctx,
-        row.id,
-        "pending",
-        attempts >= ARCHIVE_MAX_ATTEMPTS ? "failed" : "pending",
-        attempts >= ARCHIVE_MAX_ATTEMPTS ? null : now + ARCHIVE_RETRY_DELAY_MS,
-        attempts,
-      );
+      setArchive(ctx, row.id, "pending", "pending", now + archiveRetryDelayMs(attempts), attempts);
       continue;
     }
     setArchive(ctx, row.id, "pending", "sent", null, attempts);
@@ -330,12 +416,25 @@ export function recordArchiveResponse(
   });
 }
 
-/** Earliest due archive whose run is terminal (alarm scheduling). */
+/**
+ * Earliest time the alarm must wake for archives: a pending retry due time,
+ * or the 7-day expiry of any still-owed row (including offline rows with
+ * due_at NULL, so nothing stays owed forever). A due row a sweep cannot
+ * change is either cleared (offline/active) or settled, so this never spins.
+ */
 export function nextArchiveTimerAt(ctx: HubContext): number | null {
   const row = ctx.sql.one<{ earliest: number | null }>(
-    "SELECT MIN(e.archive_due_at) AS earliest FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
+    "SELECT MIN(d) AS earliest FROM (" +
+      "SELECT e.archive_due_at AS d FROM executions e JOIN trigger_runs r ON r.id = e.run_id " +
       `WHERE e.archive_state = 'pending' AND e.archive_due_at IS NOT NULL AND r.status IN ${RUN_TERMINAL_SQL} ` +
-      `AND (e.cancel_state IS NULL OR e.cancel_state IN ${CANCEL_FINAL_SQL})`,
+      `AND (e.cancel_state IS NULL OR e.cancel_state IN ${CANCEL_FINAL_SQL}) ` +
+      "UNION ALL " +
+      "SELECT MIN(e.updated_at, COALESCE(s.updated_at, e.updated_at)) + ? AS d FROM executions e " +
+      "JOIN trigger_runs r ON r.id = e.run_id LEFT JOIN step_runs s ON s.id = e.step_run_id " +
+      `WHERE e.archive_state IN ('pending', 'sent') AND r.status IN ${RUN_TERMINAL_SQL} ` +
+      `AND (e.cancel_state IS NULL OR e.cancel_state IN ${CANCEL_FINAL_SQL})` +
+      ")",
+    ARCHIVE_MAX_AGE_MS,
   );
   if (row === undefined || row.earliest === null) return null;
   return row.earliest;

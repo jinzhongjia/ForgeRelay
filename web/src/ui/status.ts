@@ -118,6 +118,7 @@ const ERROR_CODE_KEYS: Readonly<Record<string, TranslationKey>> = {
   cancelled_by_panel: "errorCode.cancelled_by_panel",
   run_timeout: "errorCode.run_timeout",
   startup_timeout: "errorCode.startup_timeout",
+  device_offline: "errorCode.device_offline",
   step_hard_timeout: "errorCode.step_hard_timeout",
   step_idle_timeout: "errorCode.step_idle_timeout",
   agent_interrupted: "errorCode.agent_interrupted",

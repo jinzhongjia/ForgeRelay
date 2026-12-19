@@ -40,9 +40,11 @@ import type { Sql } from "./sql";
 // reads them live at dispatch.
 // Schema v10 (additive): workspace auto-archive bookkeeping on executions —
 // archive_state (NULL = not applicable | 'pending' | 'sent' | 'done' |
-// 'failed' | 'skipped'), archive_due_at (epoch ms; earliest time the
-// archive_workspace_request may be sent) and archive_attempts (sends so
-// far). Persisted so DO eviction / daemon reconnect never archives twice.
+// 'failed' | 'skipped'; pending also covers backed-off unanswered sends,
+// failed is a daemon rejection or the 7-day max age since terminal),
+// archive_due_at (epoch ms; earliest time the archive_workspace_request may
+// be sent; NULL while offline/held) and archive_attempts (sends so far).
+// Persisted so DO eviction / daemon reconnect never archives twice.
 // Schema v11: widen the trigger_runs and executions status CHECKs with
 // 'cancelled' (steering a live continuation supersedes older executions).
 // Schema v12 (additive): inbound webhook triggers (`webhook.received`) —

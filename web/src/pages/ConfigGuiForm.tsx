@@ -627,6 +627,7 @@ function TriggerCard(props: {
   };
   const eventLabel = (eventName: string) =>
     eventName === "schedule.tick" ? t("gui.eventSchedule") : eventName;
+  const canPostSuccessComment = () => readString(trigger(), "on").startsWith("github.");
 
   const envOptions = (current: string) => {
     const options = [...props.environmentNames];
@@ -778,6 +779,22 @@ function TriggerCard(props: {
           checked={readBoolean(trigger(), "review_dedup")}
           onChange={(checked) =>
             mutateTrigger((target) => setOptionalBoolean(target, "review_dedup", checked))
+          }
+        />
+      </Show>
+
+      <Show when={canPostSuccessComment()}>
+        <Checkbox
+          id={`gui-trigger-${props.triggerIndex}-success-comment`}
+          label={t("gui.successComment")}
+          checked={trigger()["success_comment"] !== false}
+          onChange={(checked) =>
+            mutateTrigger((target) => {
+              // Default is true: keep the YAML clean by omitting the key when
+              // checked and writing an explicit false only when unchecked.
+              if (checked) delete target.success_comment;
+              else target.success_comment = false;
+            })
           }
         />
       </Show>

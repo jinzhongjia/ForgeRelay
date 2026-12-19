@@ -225,7 +225,12 @@ function failConditionTransaction(
   return { status: "condition_failed", runId };
 }
 
-function completeTransaction(ctx: HubContext, runId: string, now: number): AdvanceSkippedResult {
+function completeTransaction(
+  ctx: HubContext,
+  runId: string,
+  now: number,
+  includeSuccessComment: boolean,
+): AdvanceSkippedResult {
   const updated = ctx.sql.run(
     "UPDATE trigger_runs SET status = 'succeeded', error = NULL, updated_at = ? " +
       "WHERE id = ? AND status IN ('accepted', 'queued', 'running')",
@@ -250,16 +255,21 @@ function completeTransaction(ctx: HubContext, runId: string, now: number): Advan
     // No step ever ran: no comment; callers must clear the 👀 reaction.
     return { status: "completed", runId, clearReactionOnly: true };
   }
-  const locale = githubLocaleOf(ctx.sql);
-  const summary = last.summary;
-  const body =
-    summary !== null && summary.trim() !== ""
-      ? summary
-      : translateGitHubMessage(locale, "github.run.completedFallback");
-  enqueueTerminalNotifications(ctx, runId, {
-    comment: { body, kind: "completed", executionId: last.execution_id },
-    reaction: "+1",
-  });
+  if (includeSuccessComment) {
+    const locale = githubLocaleOf(ctx.sql);
+    const summary = last.summary;
+    const body =
+      summary !== null && summary.trim() !== ""
+        ? summary
+        : translateGitHubMessage(locale, "github.run.completedFallback");
+    enqueueTerminalNotifications(ctx, runId, {
+      comment: { body, kind: "completed", executionId: last.execution_id },
+      reaction: "+1",
+    });
+  } else {
+    // success_comment: false — still replace 👀 with 👍, just no comment.
+    enqueueTerminalNotifications(ctx, runId, { reaction: "+1" });
+  }
   return { status: "completed", runId, clearReactionOnly: false };
 }
 
@@ -338,5 +348,8 @@ export function advancePastSkippedSteps(ctx: HubContext, runId: string): Advance
     return { status: "pending", stepRun };
   }
 
-  return completeTransaction(ctx, runId, now);
+  // Use the run's own compiled config version (not the active one); a missing
+  // revision/trigger or an old compiled config without the field posts (true).
+  const includeSuccessComment = trigger?.successComment !== false;
+  return completeTransaction(ctx, runId, now, includeSuccessComment);
 }

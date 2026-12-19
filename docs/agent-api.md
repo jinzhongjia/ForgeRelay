@@ -99,7 +99,7 @@ curl -s https://hub.example.com/api/v1/projects/<projectId>/config -H "Authoriza
 | Endpoint | Scope | Returns |
 | --- | --- | --- |
 | `GET /api/v1/whoami` | any config scope | `{name, scopes, expiresAt}` |
-| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including trigger `review_dedup`/`debounce`, `schedule.tick` + strict `schedule` block with RFC 5545 subset, and step `continuation`, `title`, `background`, `auto_archive`, `rerun_failed_ci`, `if`, `output.schema`, and prompt `include` blocks), the supported trigger events (9 semantic GitHub events, `webhook.received`, `schedule.tick`), a starter config, and the existing partial paths (`partials: string[]`). Step `if` routes execution after earlier step outputs (`steps.<id>.outputs.<field>`); it is a routing/cost optimization for model output read from untrusted text, not a permission boundary — triggers are still authorized by `filters.from_users`/`author_associations` and each step's `github` permissions. |
+| `GET /api/v1/reference` | `config:read` | `{schemaReference, events, starterYaml, partials}` — the full YAML schema text (including trigger `review_dedup`/`debounce`/`success_comment`, `schedule.tick` + strict `schedule` block with RFC 5545 subset, and step `continuation`, `title`, `background`, `auto_archive`, `rerun_failed_ci`, `if`, `output.schema`, and prompt `include` blocks), the supported trigger events (9 semantic GitHub events, `webhook.received`, `schedule.tick`), a starter config, and the existing partial paths (`partials: string[]`). Step `if` routes execution after earlier step outputs (`steps.<id>.outputs.<field>`); it is a routing/cost optimization for model output read from untrusted text, not a permission boundary — triggers are still authorized by `filters.from_users`/`author_associations` and each step's `github` permissions. |
 | `GET /api/v1/projects` | `config:read` | `{projects:[{id, repo, activeVersion, updatedAt}]}` |
 | `GET /api/v1/projects/:id/config` | `config:read` | `{projectId, repo, version, yaml}` (404 if none) |
 | `GET /api/v1/projects/:id/revisions` | `config:read` | `{revisions:[{version, author, note, createdAt}]}` |
@@ -123,6 +123,19 @@ never path segments: a partial may itself be named e.g.
 even then. `?revisions` and `?version=N` together are a 400. The panel
 API (`/panel/api/partials`, session + CSRF for mutations) exposes the
 same three operations with the same query scheme.
+
+Trigger-level `success_comment` is an optional boolean defaulting to `true`.
+`success_comment: false` suppresses only the Hub's terminal GitHub comment of
+a run that ends `succeeded` (including the last executed step's summary when
+later steps were skipped); the success reaction/👀 removal, status
+transitions, schedule baseline promotion, stored execution summary, agent
+`reply` messages, and all failure, timeout, condition-failure and rejection
+comments with 👎 are unchanged. The decision uses the run's own config
+version (a mid-run config edit cannot change it) and is made inside the
+terminal transaction; an unreadable trigger config or a pre-existing
+compiled config without the field defaults to posting. It is accepted on
+every trigger; on `schedule.tick` and `webhook.received` (no comment target)
+it is a harmless no-op.
 
 Structured output (issue #23): a step that declares `output: { schema: ... }`
 must pass a matching `output` argument to `finish_execution` when reporting

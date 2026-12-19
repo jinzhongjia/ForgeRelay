@@ -951,6 +951,36 @@ describe("compileConfig: review_dedup event restriction (R9)", () => {
   });
 });
 
+describe("compileConfig: trigger success_comment", () => {
+  it("defaults to true and omits the compiled key so existing output is byte-identical", () => {
+    const omitted = expectOk(compileDoc(validDoc()));
+    expect(omitted.config.triggers[0]!.successComment).toBeUndefined();
+    expect("successComment" in omitted.config.triggers[0]!).toBe(false);
+    expect(JSON.stringify(omitted.config)).not.toContain("successComment");
+
+    const explicitTrue = validDoc();
+    triggersOf(explicitTrue)[0]!["success_comment"] = true;
+    const withTrue = expectOk(compileDoc(explicitTrue));
+    expect("successComment" in withTrue.config.triggers[0]!).toBe(false);
+    expect(JSON.stringify(withTrue.config)).toBe(JSON.stringify(omitted.config));
+  });
+
+  it("compiles success_comment: false as successComment: false", () => {
+    const doc = validDoc();
+    triggersOf(doc)[0]!["success_comment"] = false;
+    const result = expectOk(compileDoc(doc));
+    expect(result.config.triggers[0]!.successComment).toBe(false);
+  });
+
+  it("rejects non-boolean success_comment", () => {
+    for (const value of ["false", 0, null]) {
+      const doc = validDoc();
+      triggersOf(doc)[0]!["success_comment"] = value;
+      expectIssue(expectErrors(compileDoc(doc)), ["triggers", 0, "success_comment"], /boolean/i);
+    }
+  });
+});
+
 describe("compileConfig: unsupported upstream features", () => {
   it("rejects trigger values", () => {
     const doc = validDoc();

@@ -209,6 +209,17 @@ describe("schedule.tick config compile", () => {
     ).toBe(true);
   });
 
+  it("accepts success_comment harmlessly on schedule.tick triggers", () => {
+    const withFalse = compileDoc({ success_comment: false });
+    expect(withFalse.ok).toBe(true);
+    if (withFalse.ok) expect(withFalse.config.triggers[0]?.successComment).toBe(false);
+    const withTrue = compileDoc({ success_comment: true });
+    expect(withTrue.ok).toBe(true);
+    if (withTrue.ok) {
+      expect("successComment" in withTrue.config.triggers[0]!).toBe(false);
+    }
+  });
+
   it("rejects filters, review_dedup, debounce, routing input/label, required inputs and PR-only worktrees", () => {
     expect(errorsFor({ filters: { pattern: "@a" } }, "filters")).toBe(true);
     expect(errorsFor({ review_dedup: true }, "review_dedup")).toBe(true);

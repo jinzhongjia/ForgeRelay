@@ -35,7 +35,9 @@ export const githubEn = {
   "github.run.failureUnknown": "failed",
   "github.run.reason.run_timeout": "run timed out",
   "github.run.reason.startup_timeout": "startup timed out",
-  "github.run.reason.step_hard_timeout": "step timed out",
+  "github.run.reason.device_offline": "device went offline before the task finished",
+  "github.run.reason.step_hard_timeout":
+    "step timed out: the agent stopped responding (the device may be offline or asleep)",
   "github.run.reason.step_idle_timeout": "step idle timeout",
   "github.run.reason.condition_evaluation_failed": "step condition could not be evaluated",
   "github.run.reason.step_output_unavailable":
